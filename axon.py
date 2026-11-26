@@ -1,0 +1,1157 @@
+#!/usr/bin/env python3
+"""Axon prototype: parser, type/effect checker, interpreter with contracts,
+content hasher, property tester and optional renderer. No dependencies."""
+import sys, json, hashlib, random, difflib
+
+sys.setrecursionlimit(50000)
+
+
+class Sym(str): pass
+class Str(str): pass
+
+
+class AxError(Exception):
+    def __init__(self, code, msg, path=None, fix=None, **extra):
+        super().__init__(msg)
+        self.d = {"code": code, "message": msg}
+        if path is not None: self.d["path"] = path
+        if fix: self.d["fix"] = fix
+        self.d.update(extra)
+
+
+class AxFail(Exception):
+    """Raised by the explicit (fail msg) effect."""
+
+
+# ---------------------------------------------------------------- parsing
+
+def _atom(w):
+    if w == "true": return True
+    if w == "false": return False
+    try: return int(w)
+    except ValueError: return Sym(w)
+
+
+def tokenize(src):
+    toks, i, line = [], 0, 1
+    while i < len(src):
+        c = src[i]
+        if c == "\n": line += 1; i += 1
+        elif c.isspace(): i += 1
+        elif c == ";":
+            while i < len(src) and src[i] != "\n": i += 1
+        elif c in "()": toks.append((c, line)); i += 1
+        elif c == '"':
+            j, buf = i + 1, []
+            while j < len(src) and src[j] != '"':
+                if src[j] == "\\" and j + 1 < len(src):
+                    j += 1; buf.append({"n": "\n", "t": "\t"}.get(src[j], src[j]))
+                else: buf.append(src[j])
+                j += 1
+            if j >= len(src): raise AxError("E_PARSE", "unterminated string", line=line)
+            toks.append((Str("".join(buf)), line)); i = j + 1
+        else:
+            j = i
+            while j < len(src) and not src[j].isspace() and src[j] not in '();"': j += 1
+            toks.append((_atom(src[i:j]), line)); i = j
+    return toks
+
+
+def _is(t, ch): return type(t) is str and t == ch
+
+
+def parse(src):
+    toks, pos = tokenize(src), 0
+
+    def read():
+        nonlocal pos
+        if pos >= len(toks): raise AxError("E_PARSE", "unexpected end of input")
+        t, line = toks[pos]; pos += 1
+        if _is(t, "("):
+            out = []
+            while True:
+                if pos >= len(toks): raise AxError("E_PARSE", "missing ')'", line=line)
+                if _is(toks[pos][0], ")"): pos += 1; return out
+                out.append(read())
+        if _is(t, ")"): raise AxError("E_PARSE", "unexpected ')'", line=line)
+        return t
+
+    forms = []
+    while pos < len(toks): forms.append(read())
+    return forms
+
+
+def show(e):
+    if isinstance(e, list): return "(" + " ".join(show(x) for x in e) + ")"
+    if isinstance(e, bool): return "true" if e else "false"
+    if isinstance(e, Str): return json.dumps(str(e))
+    return str(e)
+
+
+def vshow(v, limit=None):
+    if v is None: return "unit"
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, str): return json.dumps(v)
+    if isinstance(v, Con):
+        return "(" + " ".join([v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
+    if isinstance(v, list):
+        if not v: return "(nil ?)"
+        more = f" ...+{len(v) - limit} more" if limit and len(v) > limit else ""
+        return "(list " + " ".join(vshow(x, limit) for x in v[:limit or len(v)]) + more + ")"
+    return str(v)
+
+
+def dshow(v):
+    """Values inside diagnostics are truncated so errors stay small."""
+    return vshow(v, 8)
+
+
+# ---------------------------------------------------------------- types & module
+
+BASE = {"Int", "Bool", "Str", "Unit"}
+EFFECTS = {"io", "fail"}
+
+# User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
+TYPES = {}
+CTORS = {}  # Ctor -> TypeName
+
+
+class Con:
+    """Runtime value of a user-defined type."""
+    __slots__ = ("ctor", "fields")
+
+    def __init__(self, ctor, fields): self.ctor, self.fields = ctor, tuple(fields)
+    def __eq__(self, o): return isinstance(o, Con) and self.ctor == o.ctor and self.fields == o.fields
+    def __hash__(self): return hash((self.ctor, self.fields))
+
+
+def parse_type(t, path):
+    if isinstance(t, Sym) and t in BASE: return str(t)
+    if isinstance(t, Sym) and t in TYPES: return ("Adt", str(t))
+    if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
+        return ("List", parse_type(t[1], path))
+    raise AxError("E_TYPE_SYNTAX", f"unknown type {show(t)}", path,
+                  fix=suggest(t, list(BASE) + list(TYPES)) if isinstance(t, Sym) else
+                  "use Int, Bool, Str, Unit, (List T) or a declared type")
+
+
+def tstr(t):
+    if isinstance(t, str): return t
+    return t[1] if t[0] == "Adt" else f"(List {tstr(t[1])})"
+
+
+def is_kw(x): return isinstance(x, Sym) and x.startswith(":") and len(x) > 1
+
+
+def needs_named(params):
+    ts = [t for _, t in params]
+    return any(ts.count(t) > 1 for t in ts)
+
+
+def resolve_args(e, params, path, who):
+    """Map a call's arguments to the callee's parameters, in declaration order.
+    Returns [(expr, path)]. Named form: (f :p1 v1 :p2 v2), any order. Positional form
+    is rejected when two parameters share a type, because a swap would type-check."""
+    args, names = e[1:], [p for p, _ in params]
+    if any(is_kw(a) for a in args):
+        if len(args) % 2 or not all(is_kw(args[i]) for i in range(0, len(args), 2)):
+            raise AxError("E_FORM", f"named call to '{who}' must be :name value pairs", path)
+        got = {}
+        for i in range(0, len(args), 2):
+            n = str(args[i][1:])
+            if n not in names:
+                raise AxError("E_UNBOUND", f"'{who}' has no parameter '{n}'", f"{path}/{i + 1}",
+                              fix=suggest(n, names), parameters=names)
+            if n in got: raise AxError("E_FORM", f"argument '{n}' given twice", f"{path}/{i + 1}")
+            got[n] = (args[i + 1], f"{path}/{i + 2}")
+        missing = [n for n in names if n not in got]
+        if missing: raise AxError("E_ARITY", f"call to '{who}' is missing argument(s): {', '.join(missing)}", path)
+        return [got[n] for n in names]
+    if len(args) != len(params):
+        raise AxError("E_ARITY", f"'{who}' takes {len(params)} argument(s), got {len(args)}", path,
+                      parameters=[f"{n}: {tstr(t)}" for n, t in params])
+    if needs_named(params):
+        shared = sorted({tstr(t) for _, t in params if [x for _, x in params].count(t) > 1})
+        call = "(" + who + " " + " ".join(f":{n} {show(a)}" for n, a in zip(names, args)) + ")"
+        raise AxError("E_NAMED_REQUIRED", f"'{who}' has several parameters of type {', '.join(shared)}; "
+                      "positional arguments could be swapped without a type error", path,
+                      fix=f"write {call}  (check that each value goes to the intended parameter)")
+    return [(a, f"{path}/{i + 1}") for i, a in enumerate(args)]
+
+
+def callee_params(mod, h):
+    """(params, return type, effects) for a user function or a constructor, else None."""
+    if h in mod.fns: f = mod.fns[h]; return f.params, f.ret, f.effects
+    if h in CTORS: return TYPES[CTORS[h]][h], ("Adt", CTORS[h]), set()
+    return None
+
+
+def case_parts(c, path):
+    if not (isinstance(c, list) and len(c) == 3 and isinstance(c[0], Sym) and c[0] == "case"
+            and isinstance(c[1], list) and c[1] and all(isinstance(x, Sym) for x in c[1])):
+        raise AxError("E_FORM", "match case must be (case (Ctor binder...) BODY)", path)
+    return str(c[1][0]), [str(b) for b in c[1][1:]], c[2]
+
+
+ARITH = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b}
+PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # precondition: b != 0
+CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
+       ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
+SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_"}
+OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result"}
+
+LOOP_CLAUSES = ("vars", "invariant", "decreases", "until", "with", "next", "result")
+
+
+def loop_parts(e, path):
+    """Validate a (loop ...) form; returns ([(name, type_expr, init, path)], {clause: (index, items)})."""
+    cl = {}
+    for i, c in enumerate(e[1:], 1):
+        if not isinstance(c, list) or not c or not isinstance(c[0], Sym) or c[0] not in LOOP_CLAUSES:
+            raise AxError("E_FORM", f"unknown loop clause {show(c)}", f"{path}/{i}",
+                          fix="loop clauses: " + ", ".join(LOOP_CLAUSES))
+        if c[0] in cl: raise AxError("E_FORM", f"duplicate loop clause ({c[0]} ...)", f"{path}/{i}")
+        cl[str(c[0])] = (i, c[1:])
+    for req in ("vars", "decreases", "until", "next", "result"):
+        if req not in cl:
+            raise AxError("E_MISSING_CLAUSE", f"loop lacks ({req} ...)", path,
+                          fix="every loop needs (decreases MEASURE): a non-negative Int that "
+                              "strictly decreases each iteration" if req == "decreases" else None)
+    for one in ("decreases", "until", "result"):
+        if len(cl[one][1]) != 1:
+            raise AxError("E_FORM", f"({one} EXPR) takes exactly one expression", f"{path}/{cl[one][0]}")
+    vi, vs = cl["vars"]
+    lvars = []
+    for j, v in enumerate(vs, 1):
+        vp = f"{path}/{vi}/{j}"
+        if not (isinstance(v, list) and len(v) == 3 and isinstance(v[0], Sym)):
+            raise AxError("E_FORM", "loop variable must be (NAME TYPE INIT)", vp)
+        lvars.append((v[0], v[1], v[2], vp))
+    wi, ws = cl.get("with", (0, []))
+    for j, w in enumerate(ws, 1):
+        if not (isinstance(w, list) and len(w) == 2 and isinstance(w[0], Sym)):
+            raise AxError("E_FORM", "with binding must be (NAME EXPR)", f"{path}/{wi}/{j}")
+    if len(cl["next"][1]) != len(lvars):
+        raise AxError("E_ARITY", f"(next ...) must give {len(lvars)} value(s), one per loop variable, "
+                      f"got {len(cl['next'][1])}", f"{path}/{cl['next'][0]}")
+    return lvars, cl
+RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
+
+FN_CLAUSES = ("params", "returns", "effects", "requires", "ensures", "doc", "body")
+
+
+class Fn:
+    def __init__(self, **kw): self.__dict__.update(kw)
+
+
+class Module:
+    def __init__(self, name, fns, tests, types=None):
+        self.name, self.fns, self.tests, self.types = name, fns, tests, types or {}
+
+
+def suggest(name, cands):
+    m = difflib.get_close_matches(str(name), [str(c) for c in cands], n=1)
+    return f"did you mean '{m[0]}'?" if m else None
+
+
+def parse_fn(f):
+    if len(f) < 2 or not isinstance(f[1], Sym):
+        raise AxError("E_FORM", "fn needs a name: (fn NAME clauses...)", "fn:?")
+    name = str(f[1]); p = f"fn:{name}"
+    if name in RESERVED: raise AxError("E_RESERVED", f"'{name}' is a reserved name", p)
+    cl = {}
+    for c in f[2:]:
+        if not isinstance(c, list) or not c or not isinstance(c[0], Sym) or c[0] not in FN_CLAUSES:
+            raise AxError("E_FORM", f"unknown clause {show(c)}", p, fix="clauses: " + ", ".join(FN_CLAUSES))
+        if c[0] in cl: raise AxError("E_FORM", f"duplicate clause ({c[0]} ...)", p)
+        cl[str(c[0])] = c[1:]
+    for req in ("params", "returns", "effects", "body"):
+        if req not in cl:
+            raise AxError("E_MISSING_CLAUSE", f"fn '{name}' lacks ({req} ...); it is mandatory", p,
+                          fix="write (effects) explicitly for pure functions" if req == "effects" else None)
+    params, seen = [], set()
+    for i, prm in enumerate(cl["params"]):
+        pp = f"{p}/params[{i}]"
+        if not (isinstance(prm, list) and len(prm) == 2 and isinstance(prm[0], Sym)):
+            raise AxError("E_FORM", "parameter must be (NAME TYPE)", pp)
+        if prm[0] in seen or prm[0] in RESERVED or prm[0].startswith(":"):
+            raise AxError("E_FORM", f"bad or duplicate parameter name '{prm[0]}'", pp)
+        seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp)))
+    if len(cl["returns"]) != 1: raise AxError("E_FORM", "(returns T) takes one type", p)
+    effs = set()
+    for e in cl["effects"]:
+        if e not in EFFECTS:
+            raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p, fix=suggest(e, EFFECTS))
+        effs.add(str(e))
+    if len(cl["body"]) != 1: raise AxError("E_FORM", "(body EXPR) takes exactly one expression", p)
+    doc = cl.get("doc", [Str("")])
+    return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p), effects=effs,
+              requires=cl.get("requires", []), ensures=cl.get("ensures", []),
+              doc=str(doc[0]) if doc else "", body=cl["body"][0])
+
+
+def load_types(forms):
+    """First pass: register all type names (so types may be recursive), then their constructors."""
+    TYPES.clear(); CTORS.clear()
+    decls = [(i, f) for i, f in enumerate(forms) if isinstance(f, list) and f and f[0] == "type"]
+    for i, f in decls:
+        if len(f) < 3 or not isinstance(f[1], Sym) or not f[1][:1].isupper():
+            raise AxError("E_FORM", "(type Name (Ctor (field Type)...)...) with a capitalized Name and "
+                          "at least one constructor", f"form[{i}]")
+        if f[1] in TYPES or f[1] in BASE: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
+        TYPES[str(f[1])] = {}
+    for i, f in decls:
+        tn = str(f[1])
+        for j, c in enumerate(f[2:], 2):
+            cp = f"type:{tn}/{j}"
+            if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0][:1].isupper()):
+                raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
+            if c[0] in CTORS or c[0] in TYPES:
+                raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp)
+            fields, seen = [], set()
+            for k, fd in enumerate(c[1:], 1):
+                if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)) or fd[0] in seen:
+                    raise AxError("E_FORM", "field must be (name Type) with a unique name", f"{cp}/{k}")
+                seen.add(fd[0]); fields.append((str(fd[0]), parse_type(fd[1], f"{cp}/{k}")))
+            TYPES[tn][str(c[0])] = fields; CTORS[str(c[0])] = tn
+
+
+def load(src):
+    fns, tests, modname = {}, [], "main"
+    forms = parse(src)
+    load_types(forms)
+    for i, f in enumerate(forms):
+        p = f"form[{i}]"
+        if not isinstance(f, list) or not f or not isinstance(f[0], Sym):
+            raise AxError("E_FORM", "top-level form must be (module ..), (type ..), (fn ..) or (test ..)", p)
+        if f[0] == "module": modname = str(f[1])
+        elif f[0] == "type": pass
+        elif f[0] == "fn":
+            fn = parse_fn(f)
+            if fn.name in fns: raise AxError("E_DUPLICATE", f"fn '{fn.name}' defined twice", f"fn:{fn.name}")
+            if fn.name in CTORS or fn.name in TYPES:
+                raise AxError("E_DUPLICATE", f"'{fn.name}' is already a type or constructor", f"fn:{fn.name}")
+            fns[fn.name] = fn
+        elif f[0] == "test":
+            if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
+            tests.append((str(f[1]), f[2]))
+        else:
+            raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
+    return Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()})
+
+
+# ---------------------------------------------------------------- checker
+
+def U(*ds):
+    r = {}
+    for d in ds:
+        for k, v in d.items(): r.setdefault(k, v)
+    return r
+
+
+def join(a, b):
+    if a == "Never": return b
+    if b == "Never": return a
+    return a if a == b else None
+
+
+class Checker:
+    """Types are monomorphic and fully annotated at fn boundaries; effects are
+    inferred per expression (with the path of their first origin) and compared
+    to the declared set."""
+
+    def __init__(self, mod): self.mod, self.errors, self.warnings = mod, [], []
+
+    def want(self, got, want, path, what):
+        if got != "Never" and got != want:
+            raise AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
+
+    def elem(self, t, path, what):
+        if t == "Never": return "Never"
+        if isinstance(t, tuple): return t[1]
+        raise AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
+
+    def tc(self, e, env, path):
+        if isinstance(e, bool): return "Bool", {}
+        if isinstance(e, int): return "Int", {}
+        if isinstance(e, Str): return "Str", {}
+        if isinstance(e, Sym):
+            if e == "unit": return "Unit", {}
+            if e in env: return env[e], {}
+            raise AxError("E_UNBOUND", f"unbound name '{e}'", path, fix=suggest(e, env))
+        if not isinstance(e, list) or not e: raise AxError("E_FORM", "empty expression ()", path)
+        h, args = e[0], e[1:]
+        if not isinstance(h, Sym): raise AxError("E_FORM", f"call head must be a name, got {show(h)}", path)
+        P = lambda i: f"{path}/{i}"
+        sub = lambda i, en=None: self.tc(e[i], env if en is None else en, P(i))
+
+        def arity(n):
+            if len(args) != n:
+                raise AxError("E_ARITY", f"'{h}' takes {n} argument(s), got {len(args)}", path)
+
+        if h == "loop":
+            lvars, cl = loop_parts(e, path)
+            env2, effs = dict(env), {}
+            for n, t, init, vp in lvars:
+                if n in RESERVED or n in env2:
+                    raise AxError("E_SHADOW", f"loop variable '{n}' is reserved or already bound", vp,
+                                  fix="choose a fresh name")
+                ty = parse_type(t, vp)
+                it_, ie = self.tc(init, env, vp + "/2")
+                self.want(it_, ty, vp + "/2", f"initial value of '{n}'")
+                env2[n] = ty; effs = U(effs, ie)
+            ii, invs = cl.get("invariant", (0, []))
+            for k, inv in enumerate(invs, 1): self.contract(inv, env2, f"{path}/{ii}/{k}")
+            di, (dec,) = cl["decreases"]
+            dt, de = self.tc(dec, env2, f"{path}/{di}/1")
+            self.want(dt, "Int", f"{path}/{di}/1", "decreases measure")
+            if de: raise AxError("E_IMPURE_CONTRACT", "decreases measure must be pure", f"{path}/{di}/1")
+            ui, (until,) = cl["until"]
+            ut, ue = self.tc(until, env2, f"{path}/{ui}/1"); self.want(ut, "Bool", f"{path}/{ui}/1", "until")
+            wi, ws = cl.get("with", (0, []))
+            env3 = dict(env2)
+            for k, (wn, wx) in enumerate(ws, 1):
+                if wn in RESERVED or wn in env3:
+                    raise AxError("E_SHADOW", f"'{wn}' is reserved or already bound", f"{path}/{wi}/{k}")
+                wt, we = self.tc(wx, env3, f"{path}/{wi}/{k}/1")
+                env3[wn] = wt; effs = U(effs, we)
+            ni, nexts = cl["next"]
+            for k, (nx, (n, _, _, _)) in enumerate(zip(nexts, lvars), 1):
+                nt, ne = self.tc(nx, env3, f"{path}/{ni}/{k}")
+                self.want(nt, env2[n], f"{path}/{ni}/{k}", f"next value of '{n}'"); effs = U(effs, ne)
+            ri, (res,) = cl["result"]
+            rt, re_ = self.tc(res, env2, f"{path}/{ri}/1")
+            return rt, U(effs, ue, re_)
+        if h == "if":
+            arity(3)
+            ct, ce = sub(1); self.want(ct, "Bool", P(1), "if condition")
+            (tt, te), (ft, fe) = sub(2), sub(3)
+            t = join(tt, ft)
+            if t is None: raise AxError("E_TYPE", f"if branches differ: {tstr(tt)} vs {tstr(ft)}", path)
+            return t, U(ce, te, fe)
+        if h == "let":
+            arity(3)
+            if not isinstance(e[1], Sym) or e[1] in RESERVED:
+                raise AxError("E_FORM", "(let NAME VALUE BODY) needs a non-reserved name", P(1))
+            if e[1] in env:
+                raise AxError("E_SHADOW", f"'{e[1]}' is already bound; shadowing is not allowed", P(1),
+                              fix="choose a fresh name")
+            vt, ve = sub(2)
+            bt, be = sub(3, {**env, e[1]: vt})
+            return bt, U(ve, be)
+        if h == "do":
+            if not args: raise AxError("E_ARITY", "(do e1 ... en) needs at least one expression", path)
+            t, effs = None, {}
+            for i in range(1, len(e)):
+                t, ef = sub(i); effs = U(effs, ef)
+            return t, effs
+        if h == "fail":
+            arity(1); t, ef = sub(1); self.want(t, "Str", P(1), "fail message")
+            return "Never", U(ef, {"fail": path})
+        if h == "nil":
+            arity(1); return ("List", parse_type(e[1], P(1))), {}
+        if h == "list":
+            if not args: raise AxError("E_FORM", "(list) needs elements", path, fix="use (nil T) for an empty list")
+            t0, effs = sub(1)
+            for i in range(2, len(e)):
+                t, ef = sub(i); effs = U(effs, ef)
+                if t != t0: raise AxError("E_TYPE", f"list elements differ: {tstr(t0)} vs {tstr(t)}", P(i))
+            return ("List", t0), effs
+
+        if h == "match":
+            if len(args) < 2: raise AxError("E_FORM", "(match EXPR (case (Ctor binder...) BODY)...)", path)
+            st, effs = sub(1)
+            if not (isinstance(st, tuple) and st[0] == "Adt"):
+                raise AxError("E_TYPE", f"match needs a value of a declared type, got {tstr(st)}", P(1))
+            ctors, seen, rt = TYPES[st[1]], set(), "Never"
+            for i in range(2, len(e)):
+                cp = P(i)
+                ctor, binders, body = case_parts(e[i], cp)
+                if ctor not in ctors:
+                    raise AxError("E_TYPE", f"'{ctor}' is not a constructor of {st[1]}", f"{cp}/1",
+                                  fix=suggest(ctor, ctors), constructors=list(ctors))
+                if ctor in seen: raise AxError("E_REDUNDANT_CASE", f"case '{ctor}' appears twice", cp)
+                fields = ctors[ctor]
+                if len(binders) != len(fields):
+                    raise AxError("E_ARITY", f"pattern '{ctor}' needs {len(fields)} binder(s)", f"{cp}/1",
+                                  fix=f"({ctor}{''.join(' ' + f for f, _ in fields)})")
+                env2 = dict(env)
+                for b, (_, ft) in zip(binders, fields):
+                    if b == "_": continue
+                    if b in RESERVED or b in env2 or b in CTORS or is_kw(b):
+                        raise AxError("E_SHADOW", f"binder '{b}' is reserved or already bound", f"{cp}/1",
+                                      fix="choose a fresh name, or _ to ignore the field")
+                    env2[b] = ft
+                bt, be = self.tc(body, env2, f"{cp}/2")
+                j = join(rt, bt)
+                if j is None: raise AxError("E_TYPE", f"match cases differ: {tstr(rt)} vs {tstr(bt)}", f"{cp}/2")
+                rt, effs = j, U(effs, be); seen.add(ctor)
+            missing = [c for c in ctors if c not in seen]
+            if missing:
+                raise AxError("E_NONEXHAUSTIVE", f"match on {st[1]} does not handle: {', '.join(missing)}", path,
+                              fix="add " + " ".join(f"(case ({c}{''.join(' ' + f for f, _ in ctors[c])}) ...)"
+                                                    for c in missing))
+            return rt, effs
+
+        cp_ = callee_params(self.mod, h)
+        if cp_ is not None:
+            params, ret, ceffs = cp_
+            effs = {}
+            for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h), params):
+                t, ef = self.tc(x, env, xp)
+                self.want(t, pt, xp, f"argument '{pn}' of '{h}'"); effs = U(effs, ef)
+            return ret, U(effs, {k: path for k in ceffs})
+        for i, a in enumerate(args, 1):
+            if is_kw(a):
+                raise AxError("E_FORM", f"builtin '{h}' takes positional arguments only", P(i)) \
+                    if h in RESERVED else AxError("E_UNBOUND", f"unknown function '{h}'", path,
+                                                  fix=suggest(h, list(self.mod.fns) + list(CTORS)))
+
+        ts, effs = [], {}
+        for i in range(1, len(e)):
+            t, ef = sub(i); ts.append(t); effs = U(effs, ef)
+
+        def sig(argt, ret, extra=None):
+            arity(len(argt))
+            for i, (t, w) in enumerate(zip(ts, argt)): self.want(t, w, P(i + 1), f"argument {i + 1} of '{h}'")
+            return ret, U(effs, extra or {})
+
+        if h in ARITH or h in PARTIAL: return sig(["Int", "Int"], "Int")
+        if h in CMP: return sig(["Int", "Int"], "Bool")
+        if h in ("and", "or"): return sig(["Bool", "Bool"], "Bool")
+        if h == "not": return sig(["Bool"], "Bool")
+        if h == "concat": return sig(["Str", "Str"], "Str")
+        if h == "print": return sig(["Str"], "Unit", {"io": path})
+        if h == "show": arity(1); return "Str", effs
+        if h == "=":
+            arity(2)
+            if join(ts[0], ts[1]) is None:
+                raise AxError("E_TYPE", f"'=' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
+            return "Bool", effs
+        if h == "range": return sig(["Int"], ("List", "Int"))
+        if h == "len": arity(1); self.elem(ts[0], P(1), "len"); return "Int", effs
+        if h == "get":
+            arity(2); el = self.elem(ts[0], P(1), "get"); self.want(ts[1], "Int", P(2), "index")
+            return el, effs
+        if h == "set":
+            arity(3); el = self.elem(ts[0], P(1), "set"); self.want(ts[1], "Int", P(2), "index")
+            self.want(ts[2], el, P(3), "new element")
+            return ts[0], effs
+        if h == "push":
+            arity(2); el = self.elem(ts[0], P(1), "push"); self.want(ts[1], el, P(2), "pushed element")
+            return ts[0], effs
+        raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
+                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
+
+    def contract(self, e, env, path):
+        t, effs = self.tc(e, env, path); self.want(t, "Bool", path, "contract")
+        if effs: raise AxError("E_IMPURE_CONTRACT", f"contracts must be pure, found {sorted(effs)}", path)
+
+    def check_fn(self, fn):
+        p = f"fn:{fn.name}"
+        env = dict(fn.params)
+        for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
+        for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
+        t, effs = self.tc(fn.body, env, f"{p}/body")
+        self.want(t, fn.ret, f"{p}/body", "return value")
+        extra = set(effs) - fn.effects
+        if extra:
+            k = sorted(extra)[0]
+            raise AxError("E_EFFECT", f"body performs undeclared effect '{k}'", effs[k],
+                          fix=f"declare it: (effects {' '.join(sorted(fn.effects | extra))})",
+                          declared=sorted(fn.effects), inferred=sorted(effs))
+        for k in sorted(fn.effects - set(effs)):
+            self.warnings.append({"code": "W_UNUSED_EFFECT", "path": p,
+                                  "message": f"effect '{k}' is declared but never performed",
+                                  "fix": f"remove it: (effects {' '.join(sorted(set(effs)))})"})
+
+    def check(self):
+        ok = set()
+        for fn in self.mod.fns.values():
+            try: self.check_fn(fn); ok.add(fn.name)
+            except AxError as err: self.errors.append(err.d)
+        for name, e in self.mod.tests:
+            try:
+                t, effs = self.tc(e, {}, f"test:{name}")
+                self.want(t, "Bool", f"test:{name}", "test")
+                if "io" in effs: raise AxError("E_EFFECT", "tests may not perform io", f"test:{name}")
+            except AxError as err: self.errors.append(err.d)
+        return ok
+
+
+# ---------------------------------------------------------------- interpreter
+
+class Interp:
+    MAX_DEPTH = 3000
+
+    def __init__(self, mod, out=sys.stdout): self.mod, self.depth, self.out, self.stack = mod, 0, out, []
+
+    def ev(self, e, env, path):
+        if isinstance(e, bool) or isinstance(e, int): return e
+        if isinstance(e, Str): return str(e)
+        if isinstance(e, Sym): return None if e == "unit" else env[e]
+        h = e[0]
+        if h == "if": return self.ev(e[2], env, path + "/2") if self.ev(e[1], env, path + "/1") \
+            else self.ev(e[3], env, path + "/3")
+        if h == "let": return self.ev(e[3], {**env, e[1]: self.ev(e[2], env, path + "/2")}, path + "/3")
+        if h == "do":
+            r = None
+            for i in range(1, len(e)): r = self.ev(e[i], env, f"{path}/{i}")
+            return r
+        if h == "fail": raise AxFail(self.ev(e[1], env, path + "/1"))
+        if h == "loop": return self.loop(e, env, path)
+        if h == "nil": return []
+        if h == "and": return self.ev(e[1], env, path + "/1") and self.ev(e[2], env, path + "/2")
+        if h == "or": return self.ev(e[1], env, path + "/1") or self.ev(e[2], env, path + "/2")
+        if h == "match":
+            v = self.ev(e[1], env, path + "/1")
+            for i in range(2, len(e)):
+                _, pat, body = e[i]
+                if pat[0] == v.ctor:
+                    env2 = dict(env)
+                    for b, fv in zip(pat[1:], v.fields):
+                        if b != "_": env2[b] = fv
+                    return self.ev(body, env2, f"{path}/{i}/2")
+        cp_ = callee_params(self.mod, h)
+        if cp_ is not None:
+            key = id(e)
+            if key not in self.mod.__dict__.setdefault("argcache", {}):
+                self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h))
+            vals = [self.ev(x, env, xp) for x, xp in self.mod.argcache[key][1]]
+            return Con(h, vals) if h in CTORS else self.call(h, vals, path)
+        a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
+        if h == "list": return a
+        if h in ARITH: return ARITH[h](*a)
+        if h == "range":
+            if a[0] < 0:
+                raise AxError("E_REQUIRES", "precondition of builtin 'range' violated: n >= 0", path, args=[dshow(a[0])])
+            return list(range(a[0]))
+        if h in PARTIAL:
+            if a[1] == 0:
+                raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
+                              args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
+            return PARTIAL[h](*a)
+        if h in CMP: return CMP[h](*a)
+        if h == "not": return not a[0]
+        if h == "=": return a[0] == a[1]
+        if h == "concat": return a[0] + a[1]
+        if h == "show": return a[0] if isinstance(a[0], str) else vshow(a[0])
+        if h == "print": print(a[0], file=self.out); return None
+        if h == "len": return len(a[0])
+        if h == "get":
+            if not 0 <= a[1] < len(a[0]):
+                raise AxError("E_REQUIRES", "precondition of builtin 'get' violated: 0 <= index < len",
+                              path, args=[dshow(x) for x in a])
+            return a[0][a[1]]
+        if h == "push": return a[0] + [a[1]]
+        if h == "set":
+            if not 0 <= a[1] < len(a[0]):
+                raise AxError("E_REQUIRES", "precondition of builtin 'set' violated: 0 <= index < len",
+                              path, args=[dshow(x) for x in a])
+            r = list(a[0]); r[a[1]] = a[2]
+            return r
+        raise AxError("E_INTERNAL", f"cannot evaluate '{h}'", path)
+
+    def loop(self, e, env, path):
+        """Iterative (constant stack). Invariants are checked before every iteration; the
+        measure must be >= 0 and strictly decrease whenever the loop continues."""
+        lvars, cl = loop_parts(e, path)
+        env2 = dict(env)
+        for n, _, init, vp in lvars: env2[n] = self.ev(init, env, vp + "/2")
+        ii, invs = cl.get("invariant", (0, []))
+        di, (dec,) = cl["decreases"]
+        ui, (until,) = cl["until"]
+        wi, ws = cl.get("with", (0, []))
+        ni, nexts = cl["next"]
+        ri, (res,) = cl["result"]
+        state = lambda: {str(n): dshow(env2[n]) for n, _, _, _ in lvars}
+        prev, prev_state, step = None, None, 0
+        while True:
+            for k, inv in enumerate(invs, 1):
+                if not self.ev(inv, env2, f"{path}/{ii}/{k}"):
+                    raise AxError("E_INVARIANT", f"loop invariant violated: {show(inv)}", f"{path}/{ii}/{k}",
+                                  iteration=step, state=state(), previous_state=prev_state,
+                                  fix="fix the initial values" if step == 0 else "fix (next ...) or the invariant")
+            if self.ev(until, env2, f"{path}/{ui}/1"): return self.ev(res, env2, f"{path}/{ri}/1")
+            m = self.ev(dec, env2, f"{path}/{di}/1")
+            if m < 0 or (prev is not None and m >= prev):
+                why = f"is negative ({m})" if m < 0 else f"did not decrease ({prev} -> {m})"
+                raise AxError("E_DECREASES", f"loop measure {show(dec)} {why}: the loop may not terminate",
+                              f"{path}/{di}/1", iteration=step, state=state(), previous_state=prev_state,
+                              fix="make (next ...) make progress, or fix the measure / until condition")
+            prev, prev_state = m, state()
+            env3 = dict(env2)
+            for k, (wn, wx) in enumerate(ws, 1): env3[wn] = self.ev(wx, env3, f"{path}/{wi}/{k}/1")
+            new = [self.ev(nx, env3, f"{path}/{ni}/{k}") for k, nx in enumerate(nexts, 1)]
+            for (n, _, _, _), v in zip(lvars, new): env2[n] = v
+            step += 1
+
+    def call(self, name, args, site="<entry>"):
+        fn = self.mod.fns[name]
+        env = {p: v for (p, _), v in zip(fn.params, args)}
+        shown = {p: dshow(v) for p, v in env.items()}
+        for i, r in enumerate(fn.requires):
+            if not self.ev(r, env, f"fn:{name}/requires[{i}]"):
+                raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {show(r)}", site,
+                              callee=f"fn:{name}/requires[{i}]", args=shown,
+                              fix="the caller must establish this condition")
+        self.depth += 1
+        self.stack.append((name, shown))
+        if self.depth > self.MAX_DEPTH:
+            # Blame the function that dominates the stack, not the one that happened to hit the limit.
+            names = [n for n, _ in self.stack]
+            culprit = max(set(names), key=names.count)
+            recent = [a for n, a in self.stack if n == culprit][-3:]
+            raise AxError("E_DEPTH", f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep",
+                          f"fn:{culprit}", recent_calls=recent,
+                          fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
+                              "something strictly decreases on every recursive call")
+        try: res = self.ev(fn.body, env, f"fn:{name}/body")
+        finally: self.depth -= 1; self.stack.pop()
+        env["result"] = res
+        for i, r in enumerate(fn.ensures):
+            if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
+                raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {show(r)}",
+                              f"fn:{name}/ensures[{i}]", args=shown, result=dshow(res),
+                              fix="the function body is wrong, or the contract is")
+        return res
+
+
+# ---------------------------------------------------------------- content hashing
+
+class Hasher:
+    """Hash = sha256 of the canonical form: names of params/locals become
+    positional indices, calls to other fns become their hashes, docs are excluded.
+    Renaming anything therefore never changes a hash."""
+
+    def __init__(self, mod): self.mod, self.memo, self.stack = mod, {}, []
+
+    def h(self, name):
+        if name in self.memo: return self.memo[name]
+        if name in self.stack: return None
+        self.stack.append(name)
+        fn = self.mod.fns[name]
+        sc = {p: f"$p{i}" for i, (p, _) in enumerate(fn.params)}
+        canon = ["fn", [tstr(t) for _, t in fn.params], tstr(fn.ret), sorted(fn.effects),
+                 [self.c(r, sc, name) for r in fn.requires],
+                 [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
+                 self.c(fn.body, sc, name)]
+        self.stack.pop()
+        d = "#" + hashlib.sha256(json.dumps(canon).encode()).hexdigest()[:12]
+        self.memo[name] = d
+        return d
+
+    def c(self, e, sc, me):
+        if isinstance(e, bool): return ["b", e]
+        if isinstance(e, int): return ["i", e]
+        if isinstance(e, Str): return ["s", str(e)]
+        if isinstance(e, Sym): return sc.get(e, str(e))
+        h = e[0]
+        if h == "let":
+            return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
+        if h == "nil": return ["nil", tstr(parse_type(e[1], ""))]
+        if h == "loop":
+            lvars, cl = loop_parts(e, "")
+            sc2 = dict(sc)
+            inits = [[tstr(parse_type(t, "")), self.c(init, sc, me)] for _, t, init, _ in lvars]
+            for n, _, _, _ in lvars: sc2[n] = f"$l{len(sc2)}"
+            g = lambda k, scope: [self.c(x, scope, me) for x in cl.get(k, (0, []))[1]]
+            sc3, withs = dict(sc2), []
+            for wn, wx in cl.get("with", (0, []))[1]:
+                withs.append(self.c(wx, sc3, me)); sc3[wn] = f"$l{len(sc3)}"
+            return ["loop", inits, g("invariant", sc2), g("decreases", sc2), g("until", sc2),
+                    withs, g("next", sc3), g("result", sc2)]
+        if h == "match":
+            cases = []
+            for c in e[2:]:
+                ctor, binders, body = c[1][0], c[1][1:], c[2]
+                sc2 = dict(sc)
+                for b in binders: sc2[b] = f"$l{len(sc2)}"
+                cases.append([str(ctor), self.c(body, sc2, me)])
+            return ["match", self.c(e[1], sc, me), sorted(cases)]
+        head = str(h)
+        cp_ = callee_params(self.mod, h)
+        if cp_ is not None:
+            try: args = [x for x, _ in resolve_args(e, cp_[0], "", h)]  # named -> declaration order
+            except AxError: args = e[1:]
+            if h in CTORS: head = f"ctor:{CTORS[h]}.{h}"
+            elif h == me: head = "@self"
+            else:
+                hh = self.h(h)
+                head = "@" + hh if hh else "@cycle:" + h  # prototype limitation: mutual recursion
+            return [head] + [self.c(x, sc, me) for x in args]
+        return [head] + [self.c(x, sc, me) for x in e[1:]]
+
+
+# ---------------------------------------------------------------- property testing
+
+def gen(t, rnd, depth=0):
+    if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
+    if t == "Bool": return rnd.random() < 0.5
+    if t == "Str": return rnd.choice(["", "a", "ab", "Hello", "".join(rnd.choice("xyz ") for _ in range(4))])
+    if t == "Unit": return None
+    if t[0] == "Adt":
+        ctors = TYPES[t[1]]
+        names = list(ctors)
+        if depth > 3:  # bound recursive types: prefer constructors that don't mention the type itself
+            flat = [c for c in names if not any(t[1] in tstr(ft) for _, ft in ctors[c])]
+            names = flat or names
+        c = rnd.choice(names)
+        return Con(c, [gen(ft, rnd, depth + 1) for _, ft in ctors[c]])
+    return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice([0, 1, 2, 3, 5, 8]))]
+
+
+WEAK_COVERAGE = 0.9
+
+
+def prop_test(mod, fn, n=300, seed=0):
+    if "io" in fn.effects: return {"fn": fn.name, "status": "skipped", "reason": "performs io"}
+    rnd, tried, rejected = random.Random(seed), 0, 0
+    while tried < n and rejected < n * 20:
+        args = [gen(t, rnd) for _, t in fn.params]
+        it = Interp(mod)
+        env = {p: v for (p, _), v in zip(fn.params, args)}
+        try:
+            if not all(it.ev(r, env, "") for r in fn.requires): rejected += 1; continue
+        except (AxError, AxFail): rejected += 1; continue
+        tried += 1
+        try: it.call(fn.name, args)
+        except AxFail: continue  # allowed: fn declares the fail effect (checker guarantees it)
+        except AxError as err:
+            return {"fn": fn.name, "status": "counterexample",
+                    "input": {p: dshow(v) for p, v in env.items()}, "error": err.d}
+    res = {"fn": fn.name, "status": "passed", "cases": tried}
+    ratio = rejected / max(1, tried + rejected)
+    if ratio > WEAK_COVERAGE or tried < n:
+        res["warning"] = {
+            "code": "W_WEAK_COVERAGE", "path": f"fn:{fn.name}/requires",
+            "message": f"{ratio:.0%} of generated inputs were rejected by requires; only {tried} cases ran, "
+                       "so 'passed' means little",
+            "fix": "test through a harness function that builds valid inputs (e.g. sorts a random list), "
+                   "or weaken the precondition"}
+    return res
+
+
+# ---------------------------------------------------------------- call graph & context
+
+def refs(e, out):
+    """Collect names of user functions and types referenced by an expression."""
+    if isinstance(e, list) and e:
+        h = e[0]
+        if isinstance(h, Sym):
+            if h in CTORS: out.add(("type", CTORS[h]))
+            elif not h in RESERVED: out.add(("fn", str(h)))
+        for x in e[1:]: refs(x, out)
+    elif isinstance(e, Sym) and e in TYPES: out.add(("type", str(e)))
+    return out
+
+
+def fn_refs(fn, part="all"):
+    out = set()
+    exprs = fn.requires + fn.ensures + ([fn.body] if part == "all" else [])
+    for x in exprs: refs(x, out)
+    for _, t in fn.params + [("", fn.ret)]:
+        for tn in TYPES:
+            if tn in tstr(t).replace("(", " ").replace(")", " ").split(): out.add(("type", tn))
+    return out
+
+
+def type_sexpr(tn):
+    return "(type " + tn + " " + " ".join(
+        "(" + " ".join([c] + [f"({f} {tstr(t)})" for f, t in fs]) + ")" for c, fs in TYPES[tn].items()) + ")"
+
+
+def header_sexpr(fn, hs):
+    parts = [f"(fn {fn.name}", "  (params " + " ".join(f"({p} {tstr(t)})" for p, t in fn.params) + ")",
+             f"  (returns {tstr(fn.ret)}) (effects{''.join(' ' + x for x in sorted(fn.effects))})"]
+    if fn.requires: parts.append("  (requires " + " ".join(show(r) for r in fn.requires) + ")")
+    if fn.ensures: parts.append("  (ensures " + " ".join(show(r) for r in fn.ensures) + ")")
+    if fn.doc: parts.append(f"  (doc {json.dumps(fn.doc)})")
+    return "\n".join(parts) + f")  ; {hs.h(fn.name)}"
+
+
+def lexemes(text): return len(tokenize(text))
+
+
+def context(mod, name, src):
+    """Everything needed to edit `name` without reading other bodies: its own definition, the
+    headers of its direct callees (their contracts summarize them), headers of functions those
+    contracts mention (transitively), the types involved, and the direct callers."""
+    hs, fn = Hasher(mod), mod.fns[name]
+    direct = {n for k, n in fn_refs(fn) if k == "fn" and n in mod.fns and n != name}
+    headers, todo, types = [], sorted(direct), {n for k, n in fn_refs(fn) if k == "type"}
+    seen = set(todo)
+    while todo:
+        n = todo.pop(0); headers.append(n)
+        for k, m in fn_refs(mod.fns[n], part="header"):
+            if k == "type": types.add(m)
+            elif m in mod.fns and m not in seen and m != name: seen.add(m); todo.append(m)
+    callers = sorted(f for f, g in mod.fns.items() if f != name and ("fn", name) in fn_refs(g))
+    out = ["; --- callee headers (bodies omitted; contracts are the interface)"]
+    for n in headers:
+        g = mod.fns[n]
+        if g.ensures: out.append(header_sexpr(g, hs))
+        else:  # without a postcondition the body is the only specification, so include it
+            h_ = header_sexpr(g, hs)
+            out.append(h_[:-len(f"  ; {hs.h(n)}") - 1] + f"\n  (body {show(g.body)}))  ; {hs.h(n)} "
+                       "(no ensures: body included as its specification)")
+            for k, m in fn_refs(g):
+                if k == "type": types.add(m)
+                elif m in mod.fns and m not in seen and m != name: seen.add(m); headers.append(m)
+    out = [f"; context for {name}"] + [type_sexpr(t) for t in sorted(types)] + out
+    out += ["; --- target (full definition)", header_sexpr(fn, hs)[:-len(f"  ; {hs.h(name)}") - 1]
+            + f"\n  (body {show(fn.body)}))  ; {hs.h(name)}"]
+    out += [f"; --- called by: {', '.join(f'{c} {hs.h(c)}' for c in callers) or '(none)'}"]
+    text = "\n".join(out)
+    return text + f"\n; size: {lexemes(text)} lexemes vs {lexemes(src)} for the whole file\n"
+
+
+# ---------------------------------------------------------------- mutation testing
+
+MUT_HEAD = {"+": ["-"], "-": ["+"], "*": ["+"], "<": ["<=", ">"], "<=": ["<", ">="],
+            ">": [">=", "<"], ">=": [">", "<="], "and": ["or"], "or": ["and"]}
+
+
+def mutants(e, p):
+    """Yield (path, description, new_tree) for every single-point mutation of e.
+    Contracts, loop invariants and measures are never mutated: they are the judges."""
+    if isinstance(e, bool): yield p, f"{show(e)} -> {show(not e)}", (not e); return
+    if isinstance(e, int):
+        for d in (1, -1): yield p, f"{e} -> {e + d}", e + d
+        return
+    if not isinstance(e, list) or not e: return
+    h = e[0]
+    if isinstance(h, Sym) and h in MUT_HEAD:
+        for r in MUT_HEAD[h]: yield p, f"{h} -> {r}", [Sym(r)] + e[1:]
+    if h == "=": yield p, "(= a b) -> (not (= a b))", [Sym("not"), e]
+    if h == "if": yield p, "swap then/else branches", [e[0], e[1], e[3], e[2]]
+    if h in ("invariant", "decreases", "nil"): return
+    for i in range(1, len(e)):
+        for sp, d, r in mutants(e[i], f"{p}/{i}"):
+            yield sp, d, e[:i] + [r] + e[i + 1:]
+
+
+def mutation_test(mod, names, n=40):
+    good = Checker(mod).check()
+    callers = {f: {g for g, gf in mod.fns.items() if g != f and ("fn", f) in fn_refs(gf)} for f in mod.fns}
+    results = []
+    for name in names:
+        fn = mod.fns[name]
+        if "io" in fn.effects or name not in good:
+            results.append({"fn": name, "status": "skipped",
+                            "reason": "performs io" if "io" in fn.effects else "does not type-check"})
+            continue
+        # The mutated function itself, then everything that (transitively) depends on it.
+        judges, todo = [name], [name]
+        while todo:
+            for c in sorted(callers[todo.pop()]):
+                if c not in judges: judges.append(c); todo.append(c)
+        killed = static = 0
+        survivors = []
+        for sp, desc, body in mutants(fn.body, f"fn:{name}/body"):
+            m = Module(mod.name, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})}, mod.tests, mod.types)
+            ck = Checker(m); mgood = ck.check()
+            if ck.errors: static += 1; continue
+            dead = False
+            for tn, te in m.tests:
+                try: dead = not Interp(m).ev(te, {}, "")
+                except (AxError, AxFail): dead = True
+                if dead: break
+            for j in judges:
+                if dead: break
+                if j in mgood: dead = prop_test(m, m.fns[j], n=n)["status"] == "counterexample"
+            if dead: killed += 1
+            else: survivors.append({"path": sp, "mutation": desc})
+        total = killed + static + len(survivors)
+        res = {"fn": name, "mutants": total, "killed": killed + static, "survived": len(survivors),
+               "score": round((killed + static) / total, 2) if total else 1.0}
+        if survivors:
+            res["survivors"] = survivors
+            res["fix"] = ("no contract, test or caller noticed these changes: strengthen (ensures ...), "
+                          "add a (test ...), or confirm the mutant is equivalent")
+        results.append(res)
+    return results
+
+
+# ---------------------------------------------------------------- optional renderer
+
+INFIX = {"+": "+", "-": "-", "*": "*", "div": "/", "mod": "%", "<": "<", "<=": "<=",
+         ">": ">", ">=": ">=", "=": "==", "and": "and", "or": "or"}
+
+
+def rx(e):
+    if isinstance(e, bool): return "true" if e else "false"
+    if isinstance(e, Str): return json.dumps(str(e))
+    if not isinstance(e, list): return str(e)
+    h = e[0]
+    if h in INFIX: return f"({rx(e[1])} {INFIX[h]} {rx(e[2])})"
+    if h == "not": return f"not {rx(e[1])}"
+    if h == "if": return f"({rx(e[2])} if {rx(e[1])} else {rx(e[3])})"
+    if h == "let": return f"(let {e[1]} = {rx(e[2])} in {rx(e[3])})"
+    if h == "list": return "[" + ", ".join(rx(x) for x in e[1:]) + "]"
+    if h == "nil": return f"[]: {tstr(parse_type(e[1], ''))}"
+    if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
+    if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
+    if h == "do": return "{ " + "; ".join(rx(x) for x in e[1:]) + " }"
+    if h == "loop":
+        out = []; rs(e, 0, False, out); return "(" + " | ".join(x.strip() for x in out) + ")"
+    if h == "match":
+        return "(match " + rx(e[1]) + " | " + " | ".join(
+            f"{c[1][0]}({', '.join(c[1][1:])}) -> {strip(rx(c[2]))}" for c in e[2:]) + ")"
+    if any(is_kw(a) for a in e[1:]):
+        return f"{h}(" + ", ".join(f"{e[i][1:]}={strip(rx(e[i + 1]))}" for i in range(1, len(e) - 1, 2)) + ")"
+    return f"{h}(" + ", ".join(rx(x) for x in e[1:]) + ")"
+
+
+def strip(s): return s[1:-1] if s.startswith("(") and s.endswith(")") else s
+
+
+def rs(e, ind, tail, out):
+    pad = "    " * ind
+    if isinstance(e, list) and e and e[0] == "let":
+        out.append(f"{pad}{e[1]} = {strip(rx(e[2]))}"); rs(e[3], ind, tail, out)
+    elif isinstance(e, list) and e and e[0] == "if":
+        out.append(f"{pad}if {strip(rx(e[1]))}:"); rs(e[2], ind + 1, tail, out)
+        els = e[3]
+        while isinstance(els, list) and els and els[0] == "if":
+            out.append(f"{pad}elif {strip(rx(els[1]))}:"); rs(els[2], ind + 1, tail, out); els = els[3]
+        out.append(f"{pad}else:"); rs(els, ind + 1, tail, out)
+    elif isinstance(e, list) and e and e[0] == "do":
+        for x in e[1:-1]: rs(x, ind, False, out)
+        rs(e[-1], ind, tail, out)
+    elif isinstance(e, list) and e and e[0] == "loop":
+        lvars, cl = loop_parts(e, "")
+        out.append(f"{pad}loop " + ", ".join(f"{n}: {tstr(parse_type(t, ''))} = {strip(rx(i))}"
+                                             for n, t, i, _ in lvars) + ":")
+        for inv in cl.get("invariant", (0, []))[1]: out.append(f"{pad}    invariant {strip(rx(inv))}")
+        out.append(f"{pad}    decreases {strip(rx(cl['decreases'][1][0]))}")
+        out.append(f"{pad}    until {strip(rx(cl['until'][1][0]))} -> "
+                   f"{'return ' if tail else ''}{strip(rx(cl['result'][1][0]))}")
+        for wn, wx in cl.get("with", (0, []))[1]: out.append(f"{pad}    with {wn} = {strip(rx(wx))}")
+        out.append(f"{pad}    next " + ", ".join(f"{n} = {strip(rx(x))}"
+                                                 for (n, _, _, _), x in zip(lvars, cl["next"][1])))
+    elif isinstance(e, list) and e and e[0] == "match":
+        out.append(f"{pad}match {strip(rx(e[1]))}:")
+        for c in e[2:]:
+            out.append(f"{pad}    case {c[1][0]}({', '.join(c[1][1:])}):"); rs(c[2], ind + 2, tail, out)
+    elif isinstance(e, list) and e and e[0] == "fail":
+        out.append(f"{pad}fail {rx(e[1])}")
+    else:
+        out.append(f"{pad}{'return ' if tail else ''}{strip(rx(e))}")
+
+
+def render(mod):
+    hs, out = Hasher(mod), [f"# module {mod.name}   (rendered view; the .ax file is the source of truth)", ""]
+    for tn, ctors in mod.types.items():
+        out.append(f"type {tn} = " + " | ".join(
+            f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" for c, fs in ctors.items()))
+    if mod.types: out.append("")
+    for fn in mod.fns.values():
+        if fn.doc: out.append(f"# {fn.doc}")
+        ps = ", ".join(f"{p}: {tstr(t)}" for p, t in fn.params)
+        effs = ", ".join(sorted(fn.effects)) or "pure"
+        out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}   [{effs}]   {hs.h(fn.name)}")
+        for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
+        for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
+        rs(fn.body, 1, True, out); out.append("")
+    for name, e in mod.tests: out.append(f"test {name}: {strip(rx(e))}")
+    return "\n".join(out).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------- CLI
+
+def emit(obj): print(json.dumps(obj, indent=2))
+
+
+def main(argv):
+    usage = "usage: axon.py (check|test|mutate|context|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    if len(argv) < 2: print(usage, file=sys.stderr); return 2
+    cmd, path = argv[0], argv[1]
+    try:
+        src = open(path).read()
+        mod = load(src)
+    except AxError as err:
+        emit({"ok": False, "errors": [err.d]}); return 1
+    if cmd == "render": sys.stdout.write(render(mod)); return 0
+    ck = Checker(mod); good = ck.check()
+    hs = Hasher(mod)
+    if cmd == "rust":
+        if ck.errors: emit({"ok": False, "errors": ck.errors,
+                            "message": "only modules that pass `check` can be transpiled"}); return 1
+        if len(argv) < 3:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: rust FILE OUTDIR"}]}); return 1
+        import axon_rust  # noqa: E402  (shares this module's state: see sys.modules alias below)
+        try: emit(axon_rust.transpile(mod, argv[2])); return 0
+        except AxError as err: emit({"ok": False, "errors": [err.d]}); return 1
+    if cmd == "context":
+        if len(argv) < 3 or argv[2] not in mod.fns:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: context FILE FN",
+                                           "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
+        sys.stdout.write(context(mod, argv[2], src)); return 0
+    if cmd == "mutate":
+        if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
+        names = argv[2:] or list(mod.fns)
+        bad = [n for n in names if n not in mod.fns]
+        if bad: emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                               "fix": suggest(bad[0], mod.fns)}]}); return 1
+        res = mutation_test(mod, names)
+        tested = [r for r in res if "mutants" in r]
+        tot = sum(r["mutants"] for r in tested); kil = sum(r["killed"] for r in tested)
+        emit({"ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
+              "mutants": tot, "killed": kil, "functions": res})
+        return 0
+    if cmd == "hash":
+        by = {}
+        for n in mod.fns: by.setdefault(hs.h(n), []).append(n)
+        emit({"hashes": {n: hs.h(n) for n in mod.fns},
+              "duplicates": [v for v in by.values() if len(v) > 1]}); return 0
+    if cmd == "check":
+        emit({"ok": not ck.errors, "errors": ck.errors, "warnings": ck.warnings,
+              "functions": {n: hs.h(n) for n in sorted(good)}})
+        return 0 if not ck.errors else 1
+    if cmd == "test":
+        res = {"errors": ck.errors, "warnings": ck.warnings, "unit_tests": [], "properties": []}
+        bad_test_paths = {e.get("path") for e in ck.errors}
+        for name, e in mod.tests:
+            if f"test:{name}" in bad_test_paths: continue
+            try:
+                ok = Interp(mod).ev(e, {}, f"test:{name}")
+                res["unit_tests"].append({"test": name, "status": "passed" if ok else "failed"})
+            except (AxError, AxFail) as err:
+                res["unit_tests"].append({"test": name, "status": "error",
+                                          "error": err.d if isinstance(err, AxError) else str(err)})
+        for n in mod.fns:
+            if n in good:
+                p = prop_test(mod, mod.fns[n])
+                if "warning" in p: res["warnings"].append(p.pop("warning"))
+                res["properties"].append(p)
+        res["ok"] = (not ck.errors and all(t["status"] == "passed" for t in res["unit_tests"])
+                     and all(p["status"] != "counterexample" for p in res["properties"]))
+        emit(res); return 0 if res["ok"] else 1
+    if cmd == "run":
+        if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
+        if len(argv) < 3 or argv[2] not in mod.fns:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "name a function to run",
+                                           "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
+        fn = mod.fns[argv[2]]
+        try:
+            exprs = [parse(a)[0] for a in argv[3:]]
+            if len(exprs) != len(fn.params):
+                raise AxError("E_ARITY", f"'{fn.name}' takes {len(fn.params)} argument(s)", "<cli>")
+            for i, (x, (pn, pt)) in enumerate(zip(exprs, fn.params)):
+                t, _ = ck.tc(x, {}, f"<cli>/{i}"); ck.want(t, pt, f"<cli>/{i}", f"argument '{pn}'")
+            it = Interp(mod)
+            r = it.call(fn.name, [it.ev(x, {}, "<cli>") for x in exprs])
+            emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret)}); return 0
+        except AxFail as f:
+            emit({"ok": False, "failed": str(f)}); return 1
+        except AxError as err:
+            emit({"ok": False, "errors": [err.d]}); return 1
+    print(usage, file=sys.stderr); return 2
+
+
+if __name__ == "__main__":
+    # When run as a script this module is `__main__`; make `import axon` (used by the Rust
+    # backend) return this same module instead of a second copy with separate state.
+    sys.modules.setdefault("axon", sys.modules[__name__])
+    sys.exit(main(sys.argv[1:]))

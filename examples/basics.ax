@@ -1,0 +1,48 @@
+(module basics)
+
+(fn abs
+  (params (x Int)) (returns Int) (effects)
+  (ensures (>= result 0) (or (= result x) (= result (- 0 x))))
+  (body (if (< x 0) (- 0 x) x)))
+
+(fn gcd
+  (params (a Int) (b Int)) (returns Int) (effects)
+  (requires (>= a 0) (>= b 0))
+  (ensures (>= result 0))
+  (doc "Euclid. Termination: b strictly decreases.")
+  (body (if (= b 0) a (gcd :a b :b (mod a b)))))
+
+(fn sum-from
+  (params (xs (List Int)) (i Int)) (returns Int) (effects)
+  (requires (>= i 0) (<= i (len xs)))
+  (body (if (= i (len xs)) 0 (+ (get xs i) (sum-from xs (+ i 1))))))
+
+(fn sum
+  (params (xs (List Int))) (returns Int) (effects)
+  (body (sum-from xs 0)))
+
+(fn safe-div
+  (params (a Int) (b Int)) (returns Int) (effects fail)
+  (body (if (= b 0) (fail "division by zero") (div a b))))
+
+(fn fizz
+  (params (n Int)) (returns Str) (effects)
+  (requires (> n 0))
+  (body (if (= (mod n 15) 0) "FizzBuzz"
+          (if (= (mod n 3) 0) "Fizz"
+            (if (= (mod n 5) 0) "Buzz" (show n))))))
+
+(fn fizzbuzz
+  (params (i Int) (n Int)) (returns Unit) (effects io)
+  (requires (> i 0))
+  (body (if (> i n) unit (do (print (fizz i)) (fizzbuzz :i (+ i 1) :n n)))))
+
+(test gcd-12-18 (= (gcd :a 12 :b 18) 6))
+(test sum-3 (= (sum (list 1 2 3)) 6))
+(test sum-empty (= (sum (nil Int)) 0))
+(test fizz-15 (= (fizz 15) "FizzBuzz"))
+; added after mutation testing reported fizz at 0.33
+(test fizz-3  (= (fizz 3) "Fizz"))
+(test fizz-5  (= (fizz 5) "Buzz"))
+(test fizz-7  (= (fizz 7) "7"))
+(test fizz-30 (= (fizz 30) "FizzBuzz"))

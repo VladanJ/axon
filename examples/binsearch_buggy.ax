@@ -1,0 +1,40 @@
+(module binsearch-buggy)
+; The two bugs from binsearch.c, written with loops.
+
+(fn is-sorted
+  (params (xs (List Int))) (returns Bool) (effects)
+  (body (loop (vars (i Int 0))
+          (decreases (- (len xs) i))
+          (until (or (>= (+ i 1) (len xs)) (> (get xs i) (get xs (+ i 1)))))
+          (next (+ i 1))
+          (result (>= (+ i 1) (len xs))))))
+
+; BUG (bsearch_oob): closed interval [lo, hi] but hi starts at len -> may read xs[len].
+(fn bsearch-oob
+  (params (xs (List Int)) (key Int)) (returns Int) (effects)
+  (requires (is-sorted xs))
+  (body (loop (vars (lo Int 0) (hi Int (len xs)) (found Int -1))
+          (decreases (+ (- hi lo) 1))
+          (until (or (> lo hi) (>= found 0)))
+          (with (mid (div (+ lo hi) 2)) (v (get xs mid)))
+          (next (if (< v key) (+ mid 1) lo)
+                (if (> v key) (- mid 1) hi)
+                (if (= v key) mid -1))
+          (result found))))
+
+; BUG (bsearch_hang): lo = mid instead of mid + 1.
+(fn bsearch-hang
+  (params (xs (List Int)) (key Int)) (returns Int) (effects)
+  (requires (is-sorted xs))
+  (body (loop (vars (lo Int 0) (hi Int (len xs)) (found Int -1))
+          (invariant (>= lo 0) (<= lo hi) (<= hi (len xs)))
+          (decreases (- hi lo))
+          (until (or (>= lo hi) (>= found 0)))
+          (with (mid (+ lo (div (- hi lo) 2))) (v (get xs mid)))
+          (next (if (< v key) mid lo)
+                (if (> v key) mid hi)
+                (if (= v key) mid -1))
+          (result found))))
+
+(test oob-above-all  (= (bsearch-oob (list 1 3 5 7 9) 42) -1))
+(test hang           (= (bsearch-hang (list 1 3 5 7 9) 9) 4))

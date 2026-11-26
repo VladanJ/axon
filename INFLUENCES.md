@@ -1,0 +1,213 @@
+# Influences
+
+Axon has almost no original ideas. Its value is in **which** proven ideas were combined, and in judging each one by a single criterion: *does it make an LLM author more efficient or more correct?*
+
+Below, each language lists what was borrowed, how Axon uses it, and what was deliberately **not** taken. Features marked *(planned)* are in the design but not yet in the prototype.
+
+---
+
+## Lisp family: Lisp, Scheme, Clojure, Racket
+
+| Borrowed | In Axon |
+|---|---|
+| S-expressions as the only syntax | All code is `(head args...)`: no precedence, no indentation rules, unambiguous parsing |
+| Code is data | The program is a tree, so diagnostics address nodes by path (`fn:clamp/body/3/2`) |
+| Prefix operators | `(+ a b)`, `(<= lo hi)`: the structure is always explicit |
+| Kebab-case identifiers | `sum-from`, `is-sorted` |
+| Persistent (immutable) collections, from Clojure | `push` returns a new list; values are never mutated |
+| `do` for sequencing, from Clojure (`progn`/`begin` elsewhere) | `(do e1 ... en)` |
+| Contracts with **blame**, from Racket | A `requires` violation blames the *caller* (path = call site); an `ensures` violation blames the *function* |
+
+**Not taken:** macros (they destroy locality: code no longer means what it says), dynamic typing, `nil` punning.
+
+## Unison
+
+| Borrowed | In Axon |
+|---|---|
+| Content-addressed code: a definition *is* the hash of its normalized AST | `hash(fn)` = SHA-256 of the canonical form; names and docs excluded |
+| Dependencies referenced by hash, not name | Calls inside a hashed body become `@<callee-hash>` |
+| Renaming is free; duplicates are detectable | `axon.py hash` reports `max-of` and `bigger` as the same function |
+| A codebase as a database, not text files *(planned)* | A content-addressed store with structural edits |
+
+## Eiffel
+
+| Borrowed | In Axon |
+|---|---|
+| Design by Contract | `(requires ...)` / `(ensures ...)` on every function |
+| `Result` as the name of the return value in postconditions | `result` in `ensures` |
+| Runtime checking of contracts | Every call checks its contracts |
+
+## Dafny (also Why3, Boogie)
+
+| Borrowed | In Axon |
+|---|---|
+| `requires` / `ensures` as part of the signature, meant for machine verification | The same keywords and meaning |
+| Loop `invariant` | `(invariant ...)` in `loop`, checked every iteration |
+| `decreases` termination measures | Mandatory `(decreases M)` in every loop; `E_DECREASES` when it fails to shrink |
+| Pure, first-order specification functions | Helpers like `is-sorted` and `is-permutation` used inside contracts |
+| Static proof with an SMT solver (Z3) *(planned)* | A `verify` command to replace testing with proofs |
+
+## SPARK / Ada
+
+| Borrowed | In Axon |
+|---|---|
+| A deliberately restricted language subset so everything is verifiable | No exceptions, no aliasing, no mutation, no implicit conversions |
+| `Pre` / `Post` contracts plus loop invariants and variants | The same trio: `requires/ensures`, `invariant`, `decreases` |
+
+## Koka (also Eff, Frank)
+
+| Borrowed | In Axon |
+|---|---|
+| Effect types in function signatures | Mandatory `(effects ...)`, where `(effects)` = pure |
+| Effect **inference** for bodies, checked against the declaration | The checker infers effects, including callees', and reports the first offending node |
+| Effect polymorphism for higher-order functions *(planned)* | Effects that flow through `map`/`fold` |
+| User-defined effects and handlers *(planned)* | `state`, `async`, and custom effects |
+
+## Haskell
+
+| Borrowed | In Axon |
+|---|---|
+| Purity by default; effects visible in types | Pure unless declared; contracts and tests may not do I/O |
+| **QuickCheck**: property-based testing from types | `axon.py test` generates typed inputs for every function, filtered by `requires` |
+| Exhaustive pattern matching *(planned)* | ADTs with mandatory full coverage |
+
+**Not taken:** laziness (hard to predict), typeclasses and implicit resolution (hidden behavior), point-free style (too dense to reason about reliably).
+
+## F\* and Lean
+
+| Borrowed | In Axon |
+|---|---|
+| Specifications and code in one language | Contracts are ordinary Axon expressions |
+| Termination by well-founded measure (Lean's `termination_by`, F\*'s `decreases`) | Loop measures; `decreases` for recursive functions *(planned)* |
+| Effects and verification combined (F\*) | Effects are checked together with contracts |
+
+## Rust
+
+| Borrowed | In Axon |
+|---|---|
+| No `null` | Not in the language |
+| Stable, documented error codes (`E0308`) | `E_TYPE`, `E_EFFECT`, `E_DECREASES`, ... |
+| Diagnostics that suggest the fix ("help: ...") | The `fix` field in every diagnostic, where computable |
+| Machine-readable compiler output (`--error-format=json`) | All Axon tool output is JSON |
+| Explicit over implicit: no implicit numeric conversions | Same |
+
+**Since v0.3 Rust is also Axon's compilation target** (see RUST_BACKEND.md): `Result` + `?` for `fail`, `#[derive]`d enums for sum types, `Rc::make_mut` for in-place updates of uniquely owned values, `overflow-checks = true` in release, Cargo features to keep contracts in release, and `cargo test` for Axon tests.
+
+**Not taken (and reversed):** Rust *allows* shadowing (`let x = x + 1`); Axon **forbids** it (`E_SHADOW`), because one name with two meanings in a scope is a classic source of LLM confusion. The borrow checker isn't needed without mutation. Linear/unique types for a future `state` effect are under consideration.
+
+## Elm
+
+| Borrowed | In Axon |
+|---|---|
+| Compiler errors designed for the reader, with concrete suggestions | "did you mean 'sum-from'?" |
+| No runtime exceptions in well-typed code | Failure only through the declared `fail` effect |
+| One obvious way to do things | One form per concept, e.g. a single `let` shape |
+
+## Zig
+
+| Borrowed | In Axon |
+|---|---|
+| "No hidden control flow" | No exceptions, no operator overloading, no destructors, no `break`/`continue`; the only loop exit is `until` |
+| "No hidden allocations" (as a spirit) | Every effect is visible in the header |
+
+## Go
+
+| Borrowed | In Axon |
+|---|---|
+| A single canonical format (`gofmt`) | The canonical S-expression form is also what gets hashed |
+| A small language with few concepts | The whole core fits in one page of SPEC.md |
+
+## Python
+
+| Borrowed | In Axon |
+|---|---|
+| Arbitrary-precision integers | `Int` is unbounded, so the `(lo+hi)/2` overflow bug cannot occur |
+| Floor division and modulo semantics | `div` and `mod` |
+| Readable block syntax | The `render` command's human-readable view looks Python-like |
+
+## WebAssembly (text format)
+
+| Borrowed | In Axon |
+|---|---|
+| S-expressions as the canonical textual form of a low-level, machine-first IR | The same stance: the textual form is a faithful serialization of the tree |
+| Compilation target *(planned)* | Compile Axon to WASM for portability |
+
+## Functional loop forms: Scheme named `let`, Clojure `loop/recur`, SISAL/Lucid
+
+| Borrowed | In Axon |
+|---|---|
+| Iteration as rebinding loop variables, not mutation | `(next ...)` gives new values for all variables **simultaneously** |
+| A loop that yields a value | `(result ...)` |
+
+## ML family: Standard ML, OCaml, F#, and Rust/Swift enums
+
+| Borrowed | In Axon |
+|---|---|
+| Algebraic data types (sum types with typed fields) | `(type Found (At (index Int)) (Missing))` |
+| Exhaustiveness checking of pattern matches | `E_NONEXHAUSTIVE`, with skeleton cases in the `fix` |
+| Redundant-case detection | `E_REDUNDANT_CASE` |
+| `_` to ignore a field | `(case (Node l _ r) ...)` |
+| Capitalized constructors (OCaml/Haskell) | Constructors and types must be capitalized |
+| Option/Result instead of sentinels (Rust `Option`, OCaml `option`) | `bsearch` returns `Found` instead of `-1` |
+
+**Not taken (deliberately stricter):** the wildcard/default case `| _ -> ...`. ML and Rust allow it, and it silently absorbs newly added constructors. Axon has no catch-all, so adding a constructor breaks every `match` until it is handled. Also not taken (yet): type parameters.
+
+## Named arguments: Smalltalk, Objective-C, Swift, Ada, OCaml labels, Python keyword arguments
+
+| Borrowed | In Axon |
+|---|---|
+| Argument labels at call sites (Smalltalk/Swift `clamp(x:lo:hi:)`) | `(clamp :x s :lo 0 :hi 100)` |
+| Named association in any order (Ada `F(Lo => 0, Hi => 9)`, Python `f(lo=0, hi=9)`) | Named arguments in any order, resolved to declaration order |
+| Keyword syntax `:name` (Common Lisp, Clojure) | `:lo`, `:hi` |
+
+**Axon's own twist:** named arguments are *required* exactly when a callee has two or more parameters of the same type, the only case where a swap is invisible to the type checker. Swift makes labels mandatory everywhere (more tokens); Python and Ada make them always optional (no protection). Axon spends the tokens only where they prevent a bug.
+
+## Mutation testing: Mothra (1980s), PIT (Java), mutmut (Python), Stryker (JS/C#)
+
+| Borrowed | In Axon |
+|---|---|
+| Mutation analysis (DeMillo, Lipton and Sayward, 1978): a test suite is adequate if it "kills" small faulty variants | `axon.py mutate` |
+| Standard operators: arithmetic, relational, logical, constant replacement, branch swap | Same set (SPEC §6.2) |
+| Mutation score | `score` per function and overall |
+
+**Axon's own twist:** the judges are not only unit tests but the *contracts* and the property tests of every transitive caller. Contracts, invariants and measures are never mutated, since they are what is being evaluated. In Axon, mutation testing measures **specification strength**, not just test-suite strength.
+
+## Property-testing health checks: Hypothesis (Python)
+
+| Borrowed | In Axon |
+|---|---|
+| Hypothesis's `filter_too_much` health check: fail when most generated data is rejected by `assume()` | `W_WEAK_COVERAGE` when > 90% of inputs are rejected by `requires` |
+
+## Interface files: C headers, OCaml `.mli`, Ada package specs, Modula-2 definition modules
+
+| Borrowed | In Axon |
+|---|---|
+| Separating a module's interface from its implementation | `axon.py context` prints callee **headers** without bodies |
+| The interface is enough to use the code | Contracts make headers complete enough to stand in for bodies |
+
+**Axon's own twist:** the interface is *derived* per edit, not maintained by hand, and it's minimal. It contains only the headers relevant to one function, plus its callers. A callee without `ensures` gets its body included, because then the body is its only specification.
+
+## Koka and Lean 4: "functional but in place" (Perceus reference counting)
+
+| Borrowed | In Axon |
+|---|---|
+| Purely functional updates that reuse memory in place when the value is uniquely referenced (Koka's Perceus, Lean 4's reset/reuse) | The Rust backend moves each variable into its last use and implements `push` with `Rc::make_mut`: in place when the count is 1, a copy only when the list is shared |
+
+## Anti-influences: things C, C++, JavaScript and Java taught me *not* to do
+
+| Source | Problem | Axon's answer |
+|---|---|---|
+| C | Undefined behavior (out-of-bounds reads return plausible garbage) | Every partial operation has a checked precondition (`get`, `div`, `mod`, `range`) |
+| C / Java | Fixed-width integer overflow (the famous `bsearch` bug) | Unbounded `Int` |
+| C / C++ | Preprocessor macros | No macros |
+| C++ | Overloading and implicit conversions | One meaning per name |
+| JavaScript / Python | Truthiness (`if xs:`) | `if` requires an actual `Bool` |
+| Java / C# | Exceptions as hidden control flow | The declared `fail` effect |
+| Java / C++ | Inheritance (behavior spread across files) | No inheritance; each function is self-contained |
+| Most languages | Statement order inside loops changes meaning | Simultaneous `next` |
+
+---
+
+## The one idea that is (mostly) Axon's own
+
+**Making the LLM the explicit design target.** Every borrowed feature was kept only if it helps an LLM: it saves context, removes ambiguity, makes errors actionable, or lets the tools check the work. This is why diagnostics carry AST paths, minimal counterexamples, previous and current loop state, and are truncated to save tokens. These were tuned from what confused me during the case studies, not from what humans find pleasant to read.

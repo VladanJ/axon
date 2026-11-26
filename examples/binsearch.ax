@@ -1,0 +1,128 @@
+(module binsearch)
+; Port of examples/binsearch.c using verified loops (constant stack).
+; Compare with binsearch_recursive.ax.
+
+; ---- result type: no -1 sentinel; callers must handle both cases (exhaustive match)
+
+(type Found (At (index Int)) (Missing))
+
+(fn is-at
+  (params (f Found)) (returns Bool) (effects)
+  (body (match f (case (At _) true) (case (Missing) false))))
+
+; ---- specification helpers
+
+(fn is-sorted
+  (params (xs (List Int))) (returns Bool) (effects)
+  (body (loop (vars (i Int 0))
+          (decreases (- (len xs) i))
+          (until (or (>= (+ i 1) (len xs)) (> (get xs i) (get xs (+ i 1)))))
+          (next (+ i 1))
+          (result (>= (+ i 1) (len xs))))))
+
+(fn count
+  (params (xs (List Int)) (x Int)) (returns Int) (effects)
+  (ensures (>= result 0) (<= result (len xs)))
+  (body (loop (vars (i Int 0) (n Int 0))
+          (invariant (<= n i) (<= i (len xs)))
+          (decreases (- (len xs) i))
+          (until (= i (len xs)))
+          (next (+ i 1) (+ n (if (= (get xs i) x) 1 0)))
+          (result n))))
+
+(fn contains
+  (params (xs (List Int)) (x Int)) (returns Bool) (effects)
+  (body (> (count xs x) 0)))
+
+(fn is-permutation
+  (params (a (List Int)) (b (List Int))) (returns Bool) (effects)
+  (body (and (= (len a) (len b))
+             (loop (vars (i Int 0))
+               (decreases (- (len a) i))
+               (until (or (= i (len a)) (not (= (count a (get a i)) (count b (get a i))))))
+               (next (+ i 1))
+               (result (= i (len a)))))))
+
+; ---- insertion sort (in place: same shifting algorithm as binsearch.c)
+
+(fn is-sorted-prefix
+  (params (xs (List Int)) (n Int)) (returns Bool) (effects)
+  (requires (>= n 0) (<= n (len xs)))
+  (doc "xs[0..n) is sorted.")
+  (body (loop (vars (i Int 1))
+          (decreases (- n i))
+          (until (or (>= i n) (> (get xs (- i 1)) (get xs i))))
+          (next (+ i 1))
+          (result (>= i n)))))
+
+(fn sort
+  (params (xs (List Int))) (returns (List Int)) (effects)
+  (ensures (is-sorted result) (is-permutation :a result :b xs))
+  (body (loop (vars (i Int 1) (a (List Int) xs))
+          (invariant (= (len a) (len xs)) (is-sorted-prefix a (if (< i (len a)) i (len a))))
+          (decreases (- (len a) i))
+          (until (>= i (len a)))
+          (with (x (get a i)))
+          (next (+ i 1)
+                ; shift larger elements right, then drop x into the gap
+                (loop (vars (j Int i) (b (List Int) a))
+                  (invariant (>= j 0) (<= j i))
+                  (decreases j)
+                  (until (or (= j 0) (<= (get b (- j 1)) x)))
+                  (with (prev (get b (- j 1))))
+                  (next (- j 1) (set b j prev))
+                  (result (set b j x))))
+          (result a))))
+
+; ---- binary search
+
+(fn bsearch
+  (params (xs (List Int)) (key Int)) (returns Found) (effects)
+  (requires (is-sorted xs))
+  (ensures (match result
+             (case (At i) (and (and (>= i 0) (< i (len xs))) (= (get xs i) key)))
+             (case (Missing) (not (contains xs key)))))
+  (body (loop (vars (lo Int 0) (hi Int (len xs)) (found Found (Missing)))
+          (invariant (>= lo 0) (<= lo hi) (<= hi (len xs)))
+          (decreases (- hi lo))
+          (until (or (>= lo hi) (is-at found)))
+          (with (mid (+ lo (div (- hi lo) 2))) (v (get xs mid)))
+          (next (if (< v key) (+ mid 1) lo)
+                (if (> v key) mid hi)
+                (if (= v key) (At mid) (Missing)))
+          (result found))))
+
+; Harness: arbitrary input -> sorted, so property testing drives bsearch on every case.
+(fn search-any
+  (params (xs (List Int)) (key Int)) (returns Found) (effects)
+  (body (bsearch (sort xs) key)))
+
+; Stack-depth stress test: a 200 000-element list.
+(fn big-sum
+  (params (n Int)) (returns Int) (effects)
+  (requires (>= n 0))
+  (ensures (= (* 2 result) (* n (- n 1))))
+  (body (let xs (range n)
+          (loop (vars (i Int 0) (acc Int 0))
+            (decreases (- (len xs) i))
+            (until (= i (len xs)))
+            (next (+ i 1) (+ acc (get xs i)))
+            (result acc)))))
+
+(test found     (= (bsearch (list 1 3 5 7 9) 7) (At 3)))
+(test missing   (= (bsearch (list 1 3 5 7 9) 4) (Missing)))
+(test empty     (= (bsearch (nil Int) 4) (Missing)))
+; negative tests for the spec helpers (added after mutation testing showed they were untested)
+(test perm-rejects-extra   (not (is-permutation :a (list 1) :b (list 1 2))))
+(test perm-rejects-counts  (not (is-permutation :a (list 1 2 2) :b (list 1 1 2))))
+(test sorted-rejects       (not (is-sorted (list 2 1))))
+(test sorted-rejects-odd   (not (is-sorted (list 1 3 2))))
+; added after the in-place sort rewrite: mutation testing showed these helpers had lost all checks
+(test contains-yes         (contains (list 1 2) 2))
+(test contains-no          (not (contains (list 1 2) 3)))
+(test contains-single      (contains (list 4) 4))
+(test prefix-yes           (is-sorted-prefix (list 1 2 0) 2))
+(test prefix-rejects-first (not (is-sorted-prefix (list 2 1 3) 2)))
+(test prefix-rejects-last  (not (is-sorted-prefix (list 1 3 2) 3)))
+(test sorts     (= (sort (list 9 3 7 1 5)) (list 1 3 5 7 9)))
+(test deep      (= (big-sum 200000) 19999900000))

@@ -1,0 +1,233 @@
+# Axon language specification (prototype v0.3)
+
+## 1. Lexical
+
+- Comments: `;` to end of line.
+- Atoms: integers (`42`, `-7`, arbitrary precision), booleans (`true`, `false`), strings (`"..."` with `\n`, `\t`, `\"`, `\\`), and symbols (any other run of non-space, non-`();"` characters, e.g. `sum-from`, `<=`).
+- **Keywords**: symbols starting with `:` (e.g. `:xs`). They are used only for named arguments.
+- Lists: `( ... )`.
+
+## 2. Top-level forms
+
+```
+(module NAME)
+(type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
+(fn NAME CLAUSE...)
+(test NAME EXPR)                        ; EXPR : Bool, no io
+```
+
+### Function clauses (order free, each at most once)
+
+| Clause | Required | Meaning |
+|---|---|---|
+| `(params (NAME TYPE)...)` | yes | Parameters; may be empty `(params)`. Names may not start with `:` |
+| `(returns TYPE)` | yes | Return type |
+| `(effects EFFECT...)` | yes | Declared effects; `(effects)` = pure |
+| `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
+| `(ensures EXPR...)` | no | Postconditions; may also use `result` |
+| `(doc STRING)` | no | Not part of the hash |
+| `(body EXPR)` | yes | Exactly one expression |
+
+## 3. Types
+
+`Int | Bool | Str | Unit | (List T) | Name`, where `Name` is a declared type. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+
+### 3.1 User-defined sum types
+
+```lisp
+(type Found (At (index Int)) (Missing))
+(type Tree  (Leaf) (Node (left Tree) (value Int) (right Tree)))   ; recursive types allowed
+```
+
+- Type and constructor names must be **capitalized**. Function names must not collide with them.
+- Constructors are globally unique within a module. Field names are unique within a constructor.
+- A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
+- The named-argument rule (§4.2) applies to constructors exactly as to functions.
+- Values compare structurally with `=` and print as `(Node (Leaf) 7 (Leaf))`.
+- Prototype limitation: no type parameters (no `(Option T)`).
+
+## 4. Expressions
+
+| Form | Type rule | Notes |
+|---|---|---|
+| literal / `unit` | Int, Bool, Str / Unit | |
+| `NAME` | type of binding | params, `let` locals, loop vars, match binders, `result` (in `ensures` only) |
+| `(if C T E)` | C:Bool, T and E same type | Both branches mandatory |
+| `(let NAME V BODY)` | type of BODY | One binding; shadowing is an error |
+| `(do E1 ... En)` | type of En | Sequencing |
+| `(loop CLAUSE...)` | type of `result` | Verified iteration in constant stack; see §4.1 |
+| `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
+| `(fail MSG)` | Never | MSG:Str; adds effect `fail` |
+| `(list E1 ... En)` | (List T) | n ≥ 1, all elements of type T |
+| `(nil T)` | (List T) | Empty list (type is explicit) |
+| `(F ARGS...)` | F's return type | User function or constructor; adds F's declared effects; see §4.2 |
+
+### Builtins
+
+| Name | Signature | Precondition | Effect |
+|---|---|---|---|
+| `+ - *` | Int Int → Int | | |
+| `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
+| `< <= > >=` | Int Int → Bool | | |
+| `=` | T T → Bool | | |
+| `and or` | Bool Bool → Bool (short-circuit) | | |
+| `not` | Bool → Bool | | |
+| `concat` | Str Str → Str | | |
+| `show` | T → Str | | |
+| `len` | (List T) → Int | | |
+| `get` | (List T) Int → T | 0 ≤ i < len | |
+| `push` | (List T) T → (List T) | | (persistent, returns a new list) |
+| `set` | (List T) Int T → (List T) | 0 ≤ i < len | Persistent update: a new list with element i replaced. The Rust backend does it in place when the list is uniquely owned |
+| `range` | Int → (List Int) | n ≥ 0 | `0 .. n-1` |
+| `print` | Str → Unit | | `io` |
+
+Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or`), `_`, `unit` and `result` are reserved.
+
+### 4.1 Loops
+
+```lisp
+(loop
+  (vars (NAME TYPE INIT)...)     ; required; INIT evaluated in the enclosing scope
+  (invariant EXPR...)            ; optional; pure Bool
+  (decreases EXPR)               ; required; pure Int measure
+  (until EXPR)                   ; required; Bool
+  (with (NAME EXPR)...)          ; optional; sequential per-iteration bindings, visible only in next
+  (next EXPR...)                 ; required; exactly one new value per var, assigned simultaneously
+  (result EXPR))                 ; required; the loop's value
+```
+
+Each iteration: (1) check every invariant; on failure `E_INVARIANT`. (2) If `until` holds, evaluate `result` and stop. (3) Evaluate the measure; it must be ≥ 0 and strictly smaller than in the previous iteration, otherwise `E_DECREASES`. (4) Evaluate `with`, then all `next` values, then rebind the vars. There is no mutation, `break` or `continue`. Loop and `with` names follow the no-shadowing rule. Diagnostics include `iteration`, `state` and `previous_state`.
+
+Because of rule (3), every loop provably terminates once the check passes: a non-terminating loop is caught at the first iteration that fails to make progress.
+
+### 4.2 Named arguments
+
+A call to a user function or constructor is either **positional** `(f a b)` or **named** `(f :x a :y b)`. Named arguments may come in any order; each parameter must be given exactly once, and named and positional arguments cannot be mixed.
+
+**Rule:** if a callee has **two or more parameters of the same type**, positional calls are rejected with `E_NAMED_REQUIRED`, because swapping those arguments would still type-check. The diagnostic's `fix` contains the complete named rewrite of the call, which also reveals any existing swap:
+
+```json
+{"code": "E_NAMED_REQUIRED", "path": "fn:clamp-score/body",
+ "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
+```
+
+Callees whose parameter types are all distinct may be called either way. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
+
+### 4.3 Pattern matching
+
+```lisp
+(match result
+  (case (At i)    (= (get xs i) key))
+  (case (Missing) (not (contains xs key))))
+```
+
+- The scrutinee must have a declared type.
+- Each constructor of that type must appear **exactly once**. A missing constructor is `E_NONEXHAUSTIVE`, with a `fix` listing skeleton cases that use the field names as binders. A duplicate is `E_REDUNDANT_CASE`. An unknown constructor is `E_TYPE`, listing the valid `constructors`.
+- There is **no catch-all / default case**, by design: adding a constructor to a type makes every `match` on it fail until it is updated.
+- A pattern binds every field positionally. Use `_` to ignore a field. Binders follow the no-shadowing rule.
+- All case bodies must have the same type (`Never` is compatible).
+
+## 5. Effects
+
+Effects: `io`, `fail`. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+
+## 6. Contracts and testing
+
+- `requires` is checked on every call. A violation is `E_REQUIRES`, blamed on the **caller** (`path` = the call site, `callee` = the clause).
+- `ensures` is checked on every return. A violation is `E_ENSURES`, blamed on the **function**.
+- Builtin preconditions behave exactly like user `requires`.
+- If call depth exceeds 3000, the result is `E_DEPTH`, blamed on the function that occurs most often on the call stack, with its last 3 argument sets in `recent_calls`. Iterate with `loop` instead of deep recursion.
+- Values inside diagnostics are truncated (lists after 8 elements: `(list 0 1 ... ...+4992 more)`).
+
+### 6.1 Property testing (`test`)
+
+Every non-`io` function gets 300 random inputs that satisfy its `requires`, with a deterministic seed. Generators exist for all types, including declared sum types; recursive types are depth-bounded. A `fail` outcome is allowed (it is declared). Any contract violation is reported as a counterexample.
+
+**Coverage warning.** If more than 90% of generated inputs are rejected by `requires`, or fewer than 300 valid cases are found, the result carries `W_WEAK_COVERAGE`: a "passed" result would otherwise hide that almost nothing was tested. The usual fix is a harness function that builds valid inputs (as `search-any` sorts a random list before calling `bsearch`).
+
+### 6.2 Mutation testing (`mutate`)
+
+Mutation testing answers *"are my contracts and tests strong enough to notice a wrong body?"* For each function, every single-point mutation of its body is generated:
+
+| Mutation | Example |
+|---|---|
+| Arithmetic operator | `+ → -`, `- → +`, `* → +` |
+| Comparison | `< → <=`, `< → >`, `<= → <`, `<= → >=`, `> → >=`, `> → <`, `>= → >`, `>= → <=` |
+| Logic | `and ↔ or` |
+| Equality | `(= a b) → (not (= a b))` |
+| Integer literal | `n → n+1`, `n → n-1` |
+| Boolean literal | `true ↔ false` |
+| Conditional | swap the `then`/`else` branches of `if` |
+
+Contracts, loop `invariant`s and `decreases` measures are **never** mutated: they are the judges. A mutant is **killed** if it fails to type-check, if any unit test fails, or if property testing (40 cases per judge) finds a counterexample in the mutated function or in any function that transitively calls it. Otherwise it **survives** and is reported with its path and description.
+
+A surviving mutant means one of two things. Either no contract, test or caller distinguishes the change, so the spec is too weak; or the mutant is *equivalent* (same behavior, such as `x < 0` vs `x <= 0` in `abs`). The tool cannot tell these apart; the author must decide.
+
+## 7. Content hash
+
+`hash(fn) = "#" + sha256(json(canon))[:12]`, where
+
+```
+canon = ["fn", param_types, return_type, sorted_effects,
+         canon(requires), canon(ensures), canon(body)]
+```
+
+and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder locals with `$l<depth>`, `result` with `$r`, recursive self-calls with `@self`, calls to other functions with `@<callee hash>`, and constructors with `ctor:Type.Ctor`. Named arguments are put in declaration order, and match cases are sorted by constructor. Docs and all local names are excluded. Prototype limitations: mutual recursion hashes by name (`@cycle:NAME`), and type and constructor names (not their structure) are part of the hash.
+
+## 8. Diagnostics
+
+All tool output is JSON (except `context` and `render`). A diagnostic is:
+
+```json
+{"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "...": "extra fields"}
+```
+
+A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where each integer is a child index into the S-expression (index 0 = head). For named calls, the path of an argument points to its value, not its keyword.
+
+| Code | Meaning |
+|---|---|
+| `E_PARSE` | Malformed S-expression |
+| `E_FORM` | Malformed form or clause |
+| `E_MISSING_CLAUSE` | Required fn or loop clause absent |
+| `E_RESERVED`, `E_DUPLICATE` | Name is reserved / defined twice |
+| `E_TYPE_SYNTAX`, `E_TYPE` | Unknown type / type mismatch (also unknown constructor in a pattern) |
+| `E_ARITY` | Wrong number of arguments, binders or `next` values |
+| `E_UNBOUND` | Unknown name, function, or named parameter |
+| `E_SHADOW` | Rebinding an existing name |
+| `E_NAMED_REQUIRED` | Positional call to a callee with same-typed parameters |
+| `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE` | `match` misses a constructor / repeats one |
+| `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
+| `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |
+| `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
+| `E_DEPTH` | Recursion too deep or non-terminating |
+| `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
+| `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` |
+| `W_UNUSED_EFFECT` | Declared effect never performed |
+| `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
+
+## 9. CLI
+
+```
+axon.py check   FILE              static checks -> {ok, errors, warnings, functions: {name: hash}}
+axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
+axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
+axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
+axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional
+axon.py hash    FILE              {hashes, duplicates}
+axon.py render  FILE              optional human-readable view (not parseable)
+axon.py rust    FILE OUTDIR       transpile to a Cargo crate (see RUST_BACKEND.md); only checked modules
+```
+
+### `context` output
+
+`context FILE FN` prints valid Axon text (S-expressions are more compact than JSON) containing:
+
+1. the declarations of the types involved;
+2. the **headers** of FN's direct callees, with bodies omitted because their contracts are their interface;
+3. the headers of every function mentioned in those contracts, transitively;
+4. for callees **without `ensures`**, their body as well, since the body is then the only specification;
+5. FN's full definition;
+6. FN's direct callers, with hashes (everything an edit could affect);
+7. a size line comparing the context with the whole file, e.g. `257 lexemes vs 1327`.
+
+Exit code is 0 on success and 1 on any error, counterexample or failed test. `mutate` exits with 0 even when mutants survive: survivors are information, not failures.

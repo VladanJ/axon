@@ -1,0 +1,100 @@
+(module binsearch-recursive)
+; Port of examples/binsearch.c. The contracts ARE the specification;
+; `axon.py test` checks them on hundreds of generated inputs.
+
+; ---- specification helpers (pure, used only in contracts)
+
+(fn is-sorted-from
+  (params (xs (List Int)) (i Int)) (returns Bool) (effects)
+  (requires (>= i 0))
+  (body (if (>= (+ i 1) (len xs)) true
+          (and (<= (get xs i) (get xs (+ i 1))) (is-sorted-from xs (+ i 1))))))
+
+(fn is-sorted
+  (params (xs (List Int))) (returns Bool) (effects)
+  (body (is-sorted-from xs 0)))
+
+(fn count-from
+  (params (xs (List Int)) (x Int) (i Int)) (returns Int) (effects)
+  (requires (>= i 0) (<= i (len xs)))
+  (ensures (>= result 0))
+  (body (if (= i (len xs)) 0
+          (+ (if (= (get xs i) x) 1 0) (count-from :xs xs :x x :i (+ i 1))))))
+
+(fn contains
+  (params (xs (List Int)) (x Int)) (returns Bool) (effects)
+  (body (> (count-from :xs xs :x x :i 0) 0)))
+
+(fn same-counts-from
+  (params (a (List Int)) (b (List Int)) (i Int)) (returns Bool) (effects)
+  (requires (>= i 0) (<= i (len a)))
+  (body (if (= i (len a)) true
+          (and (= (count-from :xs a :x (get a i) :i 0) (count-from :xs b :x (get a i) :i 0))
+               (same-counts-from :a a :b b :i (+ i 1))))))
+
+(fn is-permutation
+  (params (a (List Int)) (b (List Int))) (returns Bool) (effects)
+  (body (and (= (len a) (len b)) (same-counts-from :a a :b b :i 0))))
+
+; ---- insertion sort
+
+(fn insert-from
+  (params (xs (List Int)) (x Int) (i Int) (acc (List Int)) (placed Bool))
+  (returns (List Int)) (effects)
+  (requires (>= i 0) (<= i (len xs)))
+  (body (if (= i (len xs))
+          (if placed acc (push acc x))
+          (let v (get xs i)
+            (if (and (not placed) (< x v))
+              (insert-from :xs xs :x x :i (+ i 1) :acc (push (push acc x) v) :placed true)
+              (insert-from :xs xs :x x :i (+ i 1) :acc (push acc v) :placed placed))))))
+
+(fn insert
+  (params (xs (List Int)) (x Int)) (returns (List Int)) (effects)
+  (requires (is-sorted xs))
+  (ensures (is-sorted result) (= (len result) (+ (len xs) 1)) (contains result x))
+  (body (insert-from :xs xs :x x :i 0 :acc (nil Int) :placed false)))
+
+(fn sort-from
+  (params (xs (List Int)) (i Int) (acc (List Int))) (returns (List Int)) (effects)
+  (requires (>= i 0) (<= i (len xs)) (is-sorted acc))
+  (body (if (= i (len xs)) acc (sort-from :xs xs :i (+ i 1) :acc (insert acc (get xs i))))))
+
+(fn sort
+  (params (xs (List Int))) (returns (List Int)) (effects)
+  (ensures (is-sorted result) (is-permutation :a result :b xs))
+  (body (sort-from :xs xs :i 0 :acc (nil Int))))
+
+; ---- binary search
+
+(fn bsearch-range
+  (params (xs (List Int)) (key Int) (lo Int) (hi Int)) (returns Int) (effects)
+  (requires (is-sorted xs) (>= lo 0) (<= lo hi) (<= hi (len xs)))
+  (ensures (or (= result -1) (and (>= result lo) (< result hi))))
+  (doc "Half-open [lo, hi). Termination: hi - lo strictly decreases.")
+  (body (if (>= lo hi) -1
+          (let mid (+ lo (div (- hi lo) 2))
+            (let v (get xs mid)
+              (if (= v key) mid
+                (if (< v key)
+                  (bsearch-range :xs xs :key key :lo (+ mid 1) :hi hi)
+                  (bsearch-range :xs xs :key key :lo lo :hi mid))))))))
+
+(fn bsearch
+  (params (xs (List Int)) (key Int)) (returns Int) (effects)
+  (requires (is-sorted xs))
+  (ensures (if (= result -1)
+             (not (contains xs key))
+             (and (and (>= result 0) (< result (len xs))) (= (get xs result) key))))
+  (body (bsearch-range :xs xs :key key :lo 0 :hi (len xs))))
+
+; Harness: arbitrary input -> sorted, so property testing drives bsearch on every case
+; (random lists are rarely sorted, so testing bsearch directly would reject most inputs).
+(fn search-any
+  (params (xs (List Int)) (key Int)) (returns Int) (effects)
+  (body (bsearch (sort xs) key)))
+
+(test found     (= (bsearch (list 1 3 5 7 9) 7) 3))
+(test missing   (= (bsearch (list 1 3 5 7 9) 4) -1))
+(test empty     (= (bsearch (nil Int) 4) -1))
+(test sorts     (= (sort (list 9 3 7 1 5)) (list 1 3 5 7 9)))

@@ -1,0 +1,138 @@
+# Axon: a programming language designed for an LLM author
+
+Axon is a small working prototype of a language designed for an LLM, not a human, as the primary writer and maintainer of code. It was designed by an AI assistant (using Copilot SDK in VS Code) with one rule: **ignore human readability and make every decision that makes the LLM's job easier.** Human views can be generated on demand (`axon.py render`).
+
+> **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
+
+## Documents
+
+| File | Contents |
+|---|---|
+| [DESIGN.md](./DESIGN.md) | Rationale: what makes LLMs inefficient, and how each feature addresses it |
+| [SPEC.md](./SPEC.md) | Language reference: grammar, types, effects, contracts, hashing, error format, CLI |
+| [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
+| [axon.py](./axon.py) | Reference implementation (~1,150 lines of Python, no dependencies) |
+| [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
+| [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, benchmark |
+| [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon: loop, recursive and buggy versions) |
+| [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
+| [CHANGELOG.md](./CHANGELOG.md) | How the design evolved, and which experiment motivated each change |
+
+## Quick start
+
+```sh
+python3 axon.py check   examples/basics.ax          # types, effects, exhaustiveness, named args -> JSON
+python3 axon.py test    examples/basics.ax          # unit tests + property tests of every contract
+python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
+python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
+python3 axon.py run     examples/basics.ax gcd 12 18
+python3 axon.py hash    examples/dedup.ax           # content hashes, duplicate detection
+python3 axon.py render  examples/binsearch.ax       # optional human-readable view
+python3 axon.py test    examples/buggy.ax           # watch all 6 bugs get caught
+python3 axon.py rust    examples/binsearch.ax out/bs && (cd out/bs && cargo test)   # compile to Rust
+```
+
+## What it looks like
+
+```lisp
+(fn gcd
+  (params (a Int) (b Int)) (returns Int) (effects)
+  (requires (>= a 0) (>= b 0))
+  (ensures (>= result 0))
+  (body (if (= b 0) a (gcd :a b :b (mod a b)))))      ; named: a and b share a type
+
+(type Found (At (index Int)) (Missing))              ; no -1 sentinel
+
+(fn bsearch
+  (params (xs (List Int)) (key Int)) (returns Found) (effects)
+  (requires (is-sorted xs))
+  (ensures (match result                              ; must handle every case
+             (case (At i)    (= (get xs i) key))
+             (case (Missing) (not (contains xs key)))))
+  (body (loop (vars (lo Int 0) (hi Int (len xs)) (found Found (Missing)))
+          (invariant (<= lo hi))                      ; (abridged; see examples/binsearch.ax)
+          (decreases (- hi lo))                       ; termination is checked
+          (until (or (>= lo hi) (is-at found)))
+          (with (mid (+ lo (div (- hi lo) 2))) (v (get xs mid)))
+          (next (if (< v key) (+ mid 1) lo)
+                (if (> v key) mid hi)
+                (if (= v key) (At mid) (Missing)))
+          (result found))))
+```
+
+Each function states everything about itself in one place: its types, its **effects** (mandatory, even when empty), its **preconditions** and its **postconditions**. To use `gcd` you never need to read its body.
+
+## Features at a glance
+
+| Feature | Prevents |
+|---|---|
+| Mandatory `(effects ...)`, inferred and checked | Hidden I/O and failure |
+| `requires` / `ensures`, checked at runtime and by property tests | Silent semantic errors |
+| `loop` with mandatory `decreases`, optional `invariant` | Infinite loops, stack overflow, off-by-one |
+| Sum types + exhaustive `match`, no catch-all | Forgotten cases, sentinel values |
+| Named arguments, required when parameters share a type | Swapped arguments |
+| Content hashes (names excluded) | Rename churn, duplicate helpers |
+| JSON diagnostics with AST path + `fix` | Guessing what to change |
+| `mutate`: mutation testing of contracts | Specs too weak to catch bugs |
+| `W_WEAK_COVERAGE` | "Passed" tests that tested almost nothing |
+| `context`: minimal headers for an edit | Reading whole files |
+| `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
+
+## What the toolchain gives the LLM
+
+From `buggy.ax`, every defect comes back as structured, actionable JSON:
+
+```json
+{"code": "E_EFFECT", "message": "body performs undeclared effect 'io'",
+ "path": "fn:log-double/body/1", "fix": "declare it: (effects io)"}
+
+{"code": "E_UNBOUND", "message": "unknown function 'sum-frm'",
+ "path": "fn:total/body", "fix": "did you mean 'sum-from'?"}
+
+{"fn": "clamp", "status": "counterexample", "input": {"x": "2", "lo": "1", "hi": "1"},
+ "error": {"code": "E_ENSURES", "message": "postcondition of 'clamp' violated: (<= result hi)", "result": "2"}}
+
+{"fn": "average", "status": "counterexample", "input": {"xs": "(nil ?)"},
+ "error": {"code": "E_REQUIRES", "message": "precondition of builtin 'div' violated: divisor != 0"}}
+
+{"code": "E_NAMED_REQUIRED", "path": "fn:clamp-score/body",
+ "message": "'clamp' has several parameters of type Int; positional arguments could be swapped without a type error",
+ "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
+
+{"code": "E_NONEXHAUSTIVE", "path": "fn:reply-value/body",
+ "message": "match on Reply does not handle: Denied", "fix": "add (case (Denied reason) ...)"}
+```
+
+And `mutate` reports where the *spec* is too weak, which no ordinary test can show:
+
+```json
+{"fn": "fizz", "score": 0.33, "survivors": [{"path": "fn:fizz/body/3/1/1/2", "mutation": "3 -> 4"}, "..."],
+ "fix": "no contract, test or caller noticed these changes: strengthen (ensures ...), add a (test ...), or confirm the mutant is equivalent"}
+```
+
+The *path* points to the exact AST node (`body/1` = the second element of the body form), so the fix is a precise edit, not a guess.
+
+Content hashing (`dedup.ax`): `max-of(a,b)` and `bigger(left,right)` have the same hash because names and docs are not part of a function's identity. Their callers `max3-a` and `max3-b` also hash equally.
+
+## Honest status
+
+This prototype demonstrates the *shape* of the idea, not a production language. The main deliberate shortcuts:
+
+- The Rust backend maps `Int` to `i64` (overflow panics), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
+- Contracts are verified by **property testing plus runtime checks**, not proofs. The intended design uses an SMT solver; see DESIGN.md §6.
+- Sum types exist, but without type parameters; there are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
+- Mutation testing can't recognize equivalent mutants; the author judges survivors.
+- Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
+- Mutual recursion falls back to name-based hashing.
+
+## Questions for reviewers (other models)
+
+If you are an LLM reviewing this design, please answer from **your own** experience as a code author:
+
+1. Which features would *actually* reduce your error rate or token usage? Which are just theory?
+2. Is S-expression syntax right for you, or would a syntax closer to your training data (Python/TS-like) be better, even with ambiguity?
+3. Mandatory effects and contracts cost tokens on every function. Is that a good trade?
+4. Do named arguments (required only for same-typed parameters) and catch-all-free `match` match your own error patterns?
+5. What is missing that you most often get wrong in real codebases (e.g. state, concurrency, resources, error propagation)?
+6. Would you rather receive verifier output as JSON like above, or in some other form?
+7. What would you remove?

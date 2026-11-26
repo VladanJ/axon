@@ -1,0 +1,43 @@
+(module buggy)
+; Every function here has a deliberate defect. `axon.py test` finds all of them.
+
+; BUG 1 (semantic): when x > hi it returns x instead of hi. Found by property testing.
+(fn clamp
+  (params (x Int) (lo Int) (hi Int)) (returns Int) (effects)
+  (requires (<= lo hi))
+  (ensures (>= result lo) (<= result hi))
+  (body (if (< x lo) lo (if (> x hi) x x))))
+
+; BUG 2 (effect): performs io while declaring itself pure. Found statically.
+(fn log-double
+  (params (x Int)) (returns Int) (effects)
+  (body (do (print (show x)) (* 2 x))))
+
+(fn sum-from
+  (params (xs (List Int)) (i Int)) (returns Int) (effects)
+  (requires (>= i 0) (<= i (len xs)))
+  (body (if (= i (len xs)) 0 (+ (get xs i) (sum-from xs (+ i 1))))))
+
+; BUG 3 (precondition): divides by (len xs) without requiring a non-empty list.
+(fn average
+  (params (xs (List Int))) (returns Int) (effects)
+  (body (div (sum-from xs 0) (len xs))))
+
+; BUG 4 (typo): unknown function; the error suggests the fix.
+(fn total
+  (params (xs (List Int))) (returns Int) (effects)
+  (body (sum-frm xs 0)))
+
+; BUG 5 (swap risk): clamp has three Int parameters; a positional call could silently swap lo/hi.
+(fn clamp-score
+  (params (s Int)) (returns Int) (effects)
+  (body (clamp s 100 0)))
+
+(type Reply (Ok (value Int)) (NotFound) (Denied (reason Str)))
+
+; BUG 6 (missing case): the Denied case is not handled.
+(fn reply-value
+  (params (r Reply)) (returns Int) (effects)
+  (body (match r
+          (case (Ok v) v)
+          (case (NotFound) 0))))

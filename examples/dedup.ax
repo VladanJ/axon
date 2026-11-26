@@ -1,0 +1,18 @@
+(module dedup)
+; Same logic, different names and docs: identical content hashes.
+
+(fn max-of (params (a Int) (b Int)) (returns Int) (effects)
+  (ensures (>= result a) (>= result b))
+  (body (if (> a b) a b)))
+
+(fn bigger (params (left Int) (right Int)) (returns Int) (effects)
+  (ensures (>= result left) (>= result right))
+  (doc "Different names, same meaning.")
+  (body (if (> left right) left right)))
+
+; Callers referencing equal functions also hash equally.
+(fn max3-a (params (x Int) (y Int) (z Int)) (returns Int) (effects)
+  (body (max-of :a x :b (max-of :a y :b z))))
+
+(fn max3-b (params (p Int) (q Int) (r Int)) (returns Int) (effects)
+  (body (bigger :left p :right (bigger :left q :right r))))

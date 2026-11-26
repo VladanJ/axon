@@ -1,0 +1,79 @@
+# Changelog
+
+How Axon evolved, and which experiment motivated each change. Every change after v0.1 came from a concrete failure or friction observed while writing Axon code, not from a feature wish list.
+
+Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
+
+## v0.3.1: generated sort on par with C
+
+Motivation: the v0.3 benchmark showed the generated insertion sort 10× slower than C.
+
+- **`set` builtin**, `(set xs i v)`: a persistent update, in place in Rust when the list is uniquely owned. `binsearch.ax`'s `sort` is now the same shifting insertion sort as the C version (and the interpreter's sort got 30× faster too: 337 s → 10.8 s).
+- **Sharper move analysis:** a nested loop's initial values count as a single use, and moves are decided per statement within a loop iteration (`with`/`next`).
+- **Vec mode:** list loop variables that are only borrowed (`get`/`len`) or threaded through `set`/`push` become plain `Vec<T>` inside the loop, unwrapped once on entry and wrapped once on exit. This removed the last 5× (refcount checks and double indirection per access).
+- **Helpers** `#[inline(always)]`, with panic paths in a `#[cold]` function.
+- **Result:** sort at N=5000: 0.036 s → 0.0022 s (C: 0.0032 s; hand-written safe Rust: 0.0026 s). At N=50,000: generated 0.229 s, hand-written Rust 0.239 s, C 0.306 s.
+- **Verified:** 700 new adversarial differential cases for Vec mode (2,900 total, 0 mismatches); all Rust tests pass.
+- **Mutation testing caught regressions from the rewrite:** removing `insert` silently left `contains`, `is-sorted` (pairs at odd positions) and the new `is-sorted-prefix` unchecked (score 0.96 → 0.91). Seven new tests restored 0.96; the 5 remaining survivors are equivalent.
+
+## v0.3: Rust backend
+
+Motivation: discussion of why so many people use AI to rewrite code in Rust. The conclusion: Rust's strict compiler acts as a verifier for AI-written code, and Rust brings performance and an ecosystem. Axon is stricter where it matters for LLMs but slow and isolated, so it should **target** Rust rather than compete with it.
+
+- **`axon.py rust FILE OUTDIR`** ([axon_rust.py](./axon_rust.py)) generates a Cargo crate: `Int` → `i64` with overflow checks in release, lists → `Rc<Vec<T>>`, sum types → enums, `fail` → `Result` + `?`, contracts → `ax_check!` (debug / `--features contracts`), `(test ...)` → `#[test]`, a content hash in every doc comment, and `rustfmt` formatting.
+- **Ownership:** last-use moves plus `Rc::make_mut` make `push` update in place ("functional but in place"). No `unsafe`, no lifetimes.
+- **Differential tester** [tools/difftest.py](./tools/difftest.py): 2,200 random cases interpreter vs Rust, 0 mismatches.
+- **Benchmark** [bench/](./bench): the generated binary search matched C (0.032 s vs 0.059 s for 1M searches); the sort is 10× slower than C because of how the Axon algorithm is written; compiled Rust is about 19,000× faster than the interpreter at equal workload.
+- **Fix:** running `axon.py` as a script now registers itself as module `axon`, so the backend shares the loaded type tables.
+- The C bug that silently returns `5` now panics in generated Rust with the `get` precondition message.
+
+## v0.2: "make the author less error-prone"
+
+Motivation: after the binary-search case study, the question was *"what would still make an LLM write wrong code in Axon?"* The answer, ranked by impact, became items 1–5 below.
+
+### 1. Mutation testing: `axon.py mutate`
+- **Why:** contracts that check almost nothing look exactly like contracts that check everything. `gcd`'s only postcondition was `(>= result 0)`.
+- **What:** single-point mutants of each function body (arithmetic, comparison, logic, equality, literals, branch swap). Each mutant is judged by the contracts, the unit tests and the property tests of all transitive callers. Survivors are reported with path and description.
+- **Found:** `fizz` at 0.33 (fixed with 4 tests → 1.0), and `is-permutation` never tested on inputs it should reject (fixed with negative tests). The remaining survivors in `binsearch.ax` are all equivalent mutants. Overall: 0.96.
+
+### 2. Coverage warning: `W_WEAK_COVERAGE`
+- **Why:** in v0.1, `bsearch` property tests "passed" while rejecting most random inputs (random lists are rarely sorted). I noticed by accident.
+- **What:** `test` warns when > 90% of generated inputs are rejected by `requires`, or fewer than 300 valid cases are found.
+- **Found:** `bsearch-range` in the recursive port.
+
+### 3. Named arguments, required for same-typed parameters
+- **Why:** swapping two arguments of the same type (`lo`/`hi`, `xs`/`ys`) type-checks, and it is one of the most frequent LLM bugs.
+- **What:** `(f :name value ...)` in any order. `E_NAMED_REQUIRED` for positional calls to callees with two or more parameters of the same type; the `fix` contains the full rewritten call. Hashing is call-style independent.
+- **Impact:** 23 call sites in the examples needed fixing. The new `buggy.ax` BUG 5 shows how the rewrite exposes a swapped `lo`/`hi`.
+
+### 4. Sum types and exhaustive `match`
+- **Why:** `bsearch` returned `-1` for "not found", a sentinel nothing forces callers to check.
+- **What:** `(type Name (Ctor (field Type)...)...)`, constructors called like functions, and `match` that must cover every constructor exactly once, with **no catch-all**. New codes: `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE`. Recursive types and property-test generators are supported.
+- **Impact:** `bsearch` now returns `(type Found (At (index Int)) (Missing))`. The new `buggy.ax` BUG 6 shows a missing case.
+
+### 5. `axon.py context FILE FN`
+- **Why:** before editing a function, I need its callees' contracts, not their bodies or the whole file.
+- **What:** prints the types involved, the callee headers (transitively through contracts), FN's full definition and its callers, as Axon text. Callees without `ensures` include their body, because the body is then their only spec.
+- **Measured:** `sort` 257 lexemes vs 1,327 for the file (5.2×); `bsearch` 470 (2.8×).
+
+### Other
+- The renderer shows types, `match` and named calls.
+- `run` still takes positional CLI arguments.
+- `E_INTERNAL` replaces a silent fall-through in the interpreter.
+
+## v0.1.2: verified loops (binary-search case study, round 2)
+- **Why:** recursion limited inputs to the stack depth (`sum` failed at 5,000 elements), and hangs were detected only after 3,000 calls.
+- **What:** `(loop (vars ...) (invariant ...) (decreases ...) (until ...) (with ...) (next ...) (result ...))`, running in constant stack. A mandatory measure gives `E_DECREASES` at the first stuck iteration; invariant failures give `E_INVARIANT`. The `with` clause was added because binary search otherwise repeats `mid` three times.
+- Also: the `range` builtin; values truncated in diagnostics (a depth error once contained three copies of a 5,000-element list); a clearer `E_DEPTH` message ("non-terminating or too deep").
+- **Finding:** loops did not shorten the code (546 vs 450 lexemes). They buy safety, not brevity.
+
+## v0.1.1: binary-search case study, round 1
+- Ported binary search and insertion sort from C, with both classic C bugs planted.
+- `E_DEPTH` now blames the function that dominates the call stack, with `recent_calls`, instead of whichever function hit the limit.
+
+## v0.1: initial prototype
+- S-expression syntax; mandatory types, effects and contracts in function headers.
+- Type and effect checker with JSON diagnostics (code, AST path, fix).
+- Interpreter with runtime contract checks; property testing of every function.
+- Content hashing with names excluded; duplicate detection.
+- Optional human-readable renderer.
