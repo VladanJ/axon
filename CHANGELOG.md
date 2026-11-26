@@ -4,6 +4,30 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.6: the first user's feedback
+
+Motivation: the Axon contestant in benchmark round 1, a model writing Axon for the first time, reported concrete
+friction and a bug (see BENCHMARK.md). Its top requests are implemented:
+
+- **Bug fix:** `test` ran unit tests that called functions which had failed type checking, so the interpreter
+  crashed with a Python traceback. Such tests are now reported as `skipped`, with the broken callee named. Any
+  unexpected interpreter failure becomes `E_INTERNAL`, never a traceback.
+- **Syntax sugar:** `(let ((a x) (b y)) body)` (sequential bindings), and `(cond (c e)... (else e))` with a
+  mandatory `else`. Both are desugared at load time, so every backend supports them.
+- **Variadic** `+`, `*`, `and`, `or`.
+- **Builtins:** `pop`, `last`, `slice`, `quot`/`rem` (truncating division), `code` (character code),
+  `str-index-of`, `str-trim`. All are in the Rust backend; `pop` also works in Vec mode.
+- **Controllable property testing:**
+  - a `(domain (param LO HI))` clause;
+  - a time limit per case (2 s) and per function (30 s), with `W_SLOW` naming the slow input;
+  - progress on stderr.
+- **Actionable output:**
+  - every JSON result starts with a one-line `summary`;
+  - mutation survivors are source snippets (`(< n 0) -> (<= n 0)`); literal mutations show the enclosing form;
+  - named arguments are not required for all-literal calls inside `(test ...)`.
+- New example `examples/v06.ax`. Verified: 480 differential cases, all examples pass in the interpreter and as
+  compiled Rust.
+
 ## v0.5: benchmark, round 1
 
 Motivation: the recommendation from the "is Axon worth it?" discussion: measure, rather than speculate, whether

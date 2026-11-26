@@ -1,0 +1,63 @@
+(module v06)
+; Exercises the v0.6 additions: multi-binding let, cond, variadic + * and or, pop/last/slice,
+; quot/rem, code, str-index-of, str-trim, and the (domain ...) clause for property testing.
+
+(fn classify (params (n Int)) (returns Str) (effects)
+  (body (cond ((< n 0) "negative")
+              ((= n 0) "zero")
+              ((< n 10) "small")
+              (else "large"))))
+
+(fn sum3 (params (a Int) (b Int) (c Int)) (returns Int) (effects)
+  (ensures (= result (+ a b c)))
+  (body (let ((ab (+ a b)) (abc (+ ab c))) abc)))
+
+(fn all-pos (params (a Int) (b Int) (c Int)) (returns Bool) (effects)
+  (body (and (> a 0) (> b 0) (> c 0))))
+
+; stack machine using pop/last: evaluates "1 2 + 3 *" style input of single digits and + *
+(fn eval-digits (params (s Str)) (returns (List Int)) (effects)
+  (body (loop (vars (i Int 0) (st (List Int) (nil Int)) (ok Bool true))
+          (decreases (- (str-len s) i))
+          (until (or (not ok) (= i (str-len s))))
+          (with (c (str-code s i))
+                (digit (and (>= c (code "0")) (<= c (code "9"))))
+                (op (or (= c (code "+")) (= c (code "*"))))
+                (can (>= (len st) 2)))
+          (next (+ i 1)
+                (cond (digit (push st (- c (code "0"))))
+                      ((and op can) (let ((b (last st)) (rest (pop st)) (a (last rest)))
+                                      (push (pop rest) (if (= c (code "+")) (+ a b) (* a b)))))
+                      (else st))
+                (or digit (= c (code " ")) (and op can)))
+          (result (if (and ok (= (len st) 1)) st (nil Int))))))
+
+(fn middle (params (xs (List Int))) (returns (List Int)) (effects)
+  (requires (>= (len xs) 2))
+  (ensures (= (len result) (- (len xs) 2)))
+  (body (slice xs 1 (- (len xs) 1))))
+
+(fn tdiv (params (a Int) (b Int)) (returns Int) (effects)
+  (requires (not (= b 0)))
+  (ensures (= (+ (* result b) (rem a b)) a))
+  (domain (a -50 50) (b -7 7))
+  (body (quot a b)))
+
+(fn find-word (params (s Str) (w Str)) (returns (List Int)) (effects)
+  (body (str-index-of (str-trim s) w)))
+
+(fn slow-square (params (n Int)) (returns Int) (effects)
+  (domain (n 0 2000))
+  (body (loop (vars (i Int 0) (acc Int 0)) (decreases (- (* n n) i)) (until (>= i (* n n)))
+          (next (+ i 1) (+ acc 1)) (result acc))))
+
+(test cond1 (= (classify -5) "negative"))
+(test cond2 (= (classify 7) "small"))
+(test sum (= (sum3 1 2 3) 6))
+(test stack (= (eval-digits "1 2 + 3 *") (list 9)))
+(test stack-bad (= (eval-digits "1 +") (nil Int)))
+(test trunc (= (tdiv -7 2) -3))
+(test rem1 (= (rem -7 2) -1))
+(test find1 (= (find-word "  héllo wörld " "wörld") (list 6)))
+(test find2 (= (find-word "abc" "x") (nil Int)))
+(test mid (= (middle (list 1 2 3 4)) (list 2 3)))

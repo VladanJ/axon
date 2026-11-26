@@ -1,4 +1,4 @@
-# Axon language specification (prototype v0.4)
+# Axon language specification (prototype v0.6)
 
 ## 1. Lexical
 
@@ -24,6 +24,7 @@
 | `(returns TYPE)` | yes | Return type |
 | `(effects EFFECT...)` | yes | Declared effects; `(effects)` = pure |
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
+| `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
 | `(doc STRING)` | no | Not part of the hash |
 | `(body EXPR)` | yes | Exactly one expression |
@@ -54,6 +55,8 @@
 | `NAME` | type of binding | params, `let` locals, loop vars, match binders, `result` (in `ensures` only) |
 | `(if C T E)` | C:Bool, T and E same type | Both branches mandatory |
 | `(let NAME V BODY)` | type of BODY | One binding; shadowing is an error |
+| `(let ((N1 V1) (N2 V2)...) BODY)` | type of BODY | Sequential bindings (each sees the previous); sugar for nested `let` |
+| `(cond (C1 E1)... (else E))` | common type | Sugar for nested `if`. The `else` clause is **mandatory**, so no case is left unhandled |
 | `(do E1 ... En)` | type of En | Sequencing |
 | `(loop CLAUSE...)` | type of `result` | Verified iteration in constant stack; see §4.1 |
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
@@ -67,11 +70,13 @@
 
 | Name | Signature | Precondition | Effect |
 |---|---|---|---|
-| `+ - *` | Int Int → Int | | |
+| `+`, `*` | Int Int Int... → Int | | Variadic (2 or more arguments) |
+| `-` | Int Int → Int | | |
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
+| `quot rem` | Int Int → Int (truncating, like C/Rust) | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
 | `< <= > >=` | Int Int → Bool | | |
 | `=` | T T → Bool | | |
-| `and or` | Bool Bool → Bool (short-circuit) | | |
+| `and`, `or` | Bool Bool Bool... → Bool | | Variadic (2 or more), short-circuit |
 | `not` | Bool → Bool | | |
 | `concat` | Str Str → Str | | |
 | `show` | T → Str | | |
@@ -80,6 +85,12 @@
 | `push` | (List T) T → (List T) | | (persistent, returns a new list) |
 | `set` | (List T) Int T → (List T) | 0 ≤ i < len | Persistent update: a new list with element i replaced. The Rust backend does it in place when the list is uniquely owned |
 | `range` | Int → (List Int) | n ≥ 0 | `0 .. n-1` |
+| `last` | (List T) → T | list not empty | |
+| `pop` | (List T) → (List T) | list not empty | Without the last element; in place in Rust when uniquely owned |
+| `slice` | (List T) Int Int → (List T) | 0 ≤ from ≤ to ≤ len | Elements `from .. to-1` |
+| `code` | Str → Int | str-len = 1 | Character code: `(code "a")` = 97 |
+| `str-index-of` | Str Str → (List Int) | | Code-point index of the first occurrence, or empty |
+| `str-trim` | Str → Str | | Removes leading/trailing U+0020 spaces only |
 | `min`, `max` | Int Int → Int | | |
 | `str-len` | Str → Int | | Length in Unicode code points |
 | `str-code` | Str Int → Int | 0 ≤ i < str-len | Code point at index i |
@@ -124,7 +135,7 @@ A call to a user function or constructor is either **positional** `(f a b)` or *
  "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
 ```
 
-Callees whose parameter types are all distinct may be called either way. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
+Callees whose parameter types are all distinct may be called either way. **Exception:** inside a `(test ...)` form, a call whose arguments are all literals may be positional. A swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
 
 ### 4.3 Pattern matching
 
@@ -154,7 +165,7 @@ Effects: `io`, `fail`. For every function, *inferred effects(body)* must be a su
 
 ### 6.1 Property testing (`test`)
 
-Every non-`io` function gets 300 random inputs that satisfy its `requires`, with a deterministic seed. Generators exist for all types, including declared sum types; recursive types are depth-bounded. A `fail` outcome is allowed (it is declared). Any contract violation is reported as a counterexample.
+Every non-`io` function gets 300 random inputs that satisfy its `requires`, with a deterministic seed. Inputs can be bounded with the `(domain ...)` clause. Each case has a 2-second limit and each function a 30-second budget; exceeding either gives `W_SLOW` with the offending input. Progress is printed to stderr, one line per function. Unit tests that call (directly or indirectly) a function with type errors are reported as `skipped`, not run. An unexpected interpreter failure is reported as `E_INTERNAL`, never as a Python traceback. Generators exist for all types, including declared sum types; recursive types are depth-bounded. A `fail` outcome is allowed (it is declared). Any contract violation is reported as a counterexample.
 
 **Coverage warning.** If more than 90% of generated inputs are rejected by `requires`, or fewer than 300 valid cases are found, the result carries `W_WEAK_COVERAGE`: a "passed" result would otherwise hide that almost nothing was tested. The usual fix is a harness function that builds valid inputs (as `search-any` sorts a random list before calling `bsearch`).
 
@@ -189,7 +200,7 @@ and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder loc
 
 ## 8. Diagnostics
 
-All tool output is JSON (except `context` and `render`). A diagnostic is:
+All tool output is JSON (except `context` and `render`), and starts with a one-line `summary` field, such as `"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested"`. Mutation survivors are reported as source snippets: `"(< n 0) -> (<= n 0)"`. A diagnostic is:
 
 ```json
 {"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "...": "extra fields"}
@@ -217,6 +228,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
+| `W_SLOW` | A property-test case or function exceeded its time limit |
 
 ## 9. CLI
 

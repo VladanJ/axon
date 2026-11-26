@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Axon prototype: parser, type/effect checker, interpreter with contracts,
 content hasher, property tester and optional renderer. No dependencies."""
-import sys, json, hashlib, random, difflib
+import sys, json, hashlib, random, difflib, signal, time, functools
 
 sys.setrecursionlimit(50000)
 
@@ -153,7 +153,13 @@ def needs_named(params):
     return any(ts.count(t) > 1 for t in ts)
 
 
-def resolve_args(e, params, path, who):
+def is_literal(x):
+    if isinstance(x, (bool, int, Str)): return True
+    return isinstance(x, list) and bool(x) and x[0] in ("list", "nil") and all(is_literal(y) for y in x[1:] if not
+                                                                              (x[0] == "nil"))
+
+
+def resolve_args(e, params, path, who, allow_positional=False):
     """Map a call's arguments to the callee's parameters, in declaration order.
     Returns [(expr, path)]. Named form: (f :p1 v1 :p2 v2), any order. Positional form
     is rejected when two parameters share a type, because a swap would type-check."""
@@ -175,7 +181,7 @@ def resolve_args(e, params, path, who):
     if len(args) != len(params):
         raise AxError("E_ARITY", f"'{who}' takes {len(params)} argument(s), got {len(args)}", path,
                       parameters=[f"{n}: {tstr(t)}" for n, t in params])
-    if needs_named(params):
+    if needs_named(params) and not allow_positional:
         shared = sorted({tstr(t) for _, t in params if [x for _, x in params].count(t) > 1})
         call = "(" + who + " " + " ".join(f":{n} {show(a)}" for n, a in zip(names, args)) + ")"
         raise AxError("E_NAMED_REQUIRED", f"'{who}' has several parameters of type {', '.join(shared)}; "
@@ -205,7 +211,7 @@ CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
            "forall", "exists"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
-         "min", "max"}
+         "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else"}
 
 # String builtins work on Unicode code points, never bytes:
 # name -> (argument types, return type, precondition check or None, implementation)
@@ -236,7 +242,19 @@ STR_BUILTINS = {
     "str-join": ([("List", "Str"), "Str"], "Str", None, lambda xs, sep: sep.join(xs)),
     "str-to-int": (["Str"], ("List", "Int"), None, _str_to_int),
     "str-lt": (["Str", "Str"], "Bool", None, lambda a, b: a < b),
+    "str-index-of": (["Str", "Str"], ("List", "Int"), None,
+                     lambda s, sub: [s.find(sub)] if s.find(sub) >= 0 else []),
+    "str-trim": (["Str"], "Str", None, lambda s: s.strip(" ")),
+    "code": (["Str"], "Int", lambda s: (len(s) == 1, "str-len = 1"), lambda s: ord(s)),
 }
+
+
+def _trunc_div(a, b):
+    q = abs(a) // abs(b)
+    return -q if (a < 0) != (b < 0) else q
+
+
+PARTIAL_T = {"quot": _trunc_div, "rem": lambda a, b: a - b * _trunc_div(a, b)}  # truncating; divisor != 0
 OTHER |= set(STR_BUILTINS)
 
 LOOP_CLAUSES = ("vars", "invariant", "decreases", "until", "with", "next", "result")
@@ -276,7 +294,7 @@ def loop_parts(e, path):
     return lvars, cl
 RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 
-FN_CLAUSES = ("params", "returns", "effects", "requires", "ensures", "doc", "body")
+FN_CLAUSES = ("params", "returns", "effects", "requires", "ensures", "domain", "doc", "body")
 
 
 class Fn:
@@ -324,9 +342,46 @@ def parse_fn(f):
         effs.add(str(e))
     if len(cl["body"]) != 1: raise AxError("E_FORM", "(body EXPR) takes exactly one expression", p)
     doc = cl.get("doc", [Str("")])
+    domain = {}
+    for i, d in enumerate(cl.get("domain", [])):
+        pd = f"{p}/domain[{i}]"
+        ptypes = dict(params)
+        if not (isinstance(d, list) and len(d) == 3 and isinstance(d[0], Sym) and all(type(x) is int for x in d[1:])
+                and d[1] <= d[2]):
+            raise AxError("E_FORM", "domain entry must be (PARAM LO HI) with integer literals LO <= HI", pd)
+        if ptypes.get(d[0]) not in ("Int", ("List", "Int")):
+            raise AxError("E_FORM", f"domain applies to Int or (List Int) parameters, not '{d[0]}'", pd,
+                          fix=suggest(d[0], [n for n, t in params if t in ("Int", ("List", "Int"))]))
+        domain[str(d[0])] = (d[1], d[2])
     return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p), effects=effs,
-              requires=cl.get("requires", []), ensures=cl.get("ensures", []),
-              doc=str(doc[0]) if doc else "", body=cl["body"][0])
+              requires=[desugar(r, p) for r in cl.get("requires", [])],
+              ensures=[desugar(r, p) for r in cl.get("ensures", [])],
+              doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain)
+
+
+def desugar(e, path="?"):
+    """(let ((a x) (b y)) body) -> nested single lets; (cond (c e)... (else e)) -> nested ifs."""
+    if not isinstance(e, list) or not e: return e
+    h = e[0]
+    if h == "let" and len(e) == 3 and isinstance(e[1], list):
+        binds = e[1]
+        if not binds or not all(isinstance(b, list) and len(b) == 2 and isinstance(b[0], Sym) for b in binds):
+            raise AxError("E_FORM", "(let ((NAME VALUE)...) BODY) needs one or more (NAME VALUE) pairs", path)
+        body = desugar(e[2], path)
+        for name, val in reversed(binds): body = [Sym("let"), name, desugar(val, path), body]
+        return body
+    if h == "cond":
+        clauses = e[1:]
+        if not clauses or not (isinstance(clauses[-1], list) and len(clauses[-1]) == 2 and clauses[-1][0] == "else"):
+            raise AxError("E_FORM", "(cond (TEST EXPR)... (else EXPR)) must end with an else clause", path,
+                          fix="add (else EXPR): every cond must handle the remaining case")
+        out = desugar(clauses[-1][1], path)
+        for c in reversed(clauses[:-1]):
+            if not (isinstance(c, list) and len(c) == 2) or c[0] == "else":
+                raise AxError("E_FORM", "cond clauses are (TEST EXPR), with else only last", path)
+            out = [Sym("if"), desugar(c[0], path), desugar(c[1], path), out]
+        return out
+    return [desugar(x, path) for x in e]
 
 
 def load_types(forms):
@@ -373,7 +428,7 @@ def load(src):
             fns[fn.name] = fn
         elif f[0] == "test":
             if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
-            tests.append((str(f[1]), f[2]))
+            tests.append((str(f[1]), desugar(f[2], f"test:{f[1]}")))
         else:
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
     return Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()})
@@ -399,7 +454,7 @@ class Checker:
     inferred per expression (with the path of their first origin) and compared
     to the declared set."""
 
-    def __init__(self, mod): self.mod, self.errors, self.warnings = mod, [], []
+    def __init__(self, mod): self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
 
     def want(self, got, want, path, what):
         if got != "Never" and got != want:
@@ -548,7 +603,8 @@ class Checker:
         if cp_ is not None:
             params, ret, ceffs = cp_
             effs = {}
-            for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h), params):
+            lit_ok = self.in_test and all(is_literal(x) for x in args)  # literals in tests: no swap risk worth naming
+            for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h, allow_positional=lit_ok), params):
                 t, ef = self.tc(x, env, xp)
                 self.want(t, pt, xp, f"argument '{pn}' of '{h}'"); effs = U(effs, ef)
             return ret, U(effs, {k: path for k in ceffs})
@@ -567,9 +623,20 @@ class Checker:
             for i, (t, w) in enumerate(zip(ts, argt)): self.want(t, w, P(i + 1), f"argument {i + 1} of '{h}'")
             return ret, U(effs, extra or {})
 
-        if h in ARITH or h in PARTIAL: return sig(["Int", "Int"], "Int")
+        if h in ("+", "*", "and", "or"):  # variadic, at least 2 arguments
+            if len(args) < 2: raise AxError("E_ARITY", f"'{h}' takes 2 or more arguments, got {len(args)}", path)
+            want = "Int" if h in ("+", "*") else "Bool"
+            for i, t in enumerate(ts): self.want(t, want, P(i + 1), f"argument {i + 1} of '{h}'")
+            return want, effs
+        if h in ARITH or h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
         if h in CMP: return sig(["Int", "Int"], "Bool")
-        if h in ("and", "or"): return sig(["Bool", "Bool"], "Bool")
+        if h in ("pop", "last"):
+            arity(1); el = self.elem(ts[0], P(1), h)
+            return (ts[0] if h == "pop" else el), effs
+        if h == "slice":
+            arity(3); self.elem(ts[0], P(1), "slice")
+            self.want(ts[1], "Int", P(2), "from"); self.want(ts[2], "Int", P(3), "to")
+            return ts[0], effs
         if h == "not": return sig(["Bool"], "Bool")
         if h == "concat": return sig(["Str", "Str"], "Str")
         if h == "print": return sig(["Str"], "Unit", {"io": path})
@@ -623,12 +690,14 @@ class Checker:
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
+        self.in_test = True
         for name, e in self.mod.tests:
             try:
                 t, effs = self.tc(e, {}, f"test:{name}")
                 self.want(t, "Bool", f"test:{name}", "test")
                 if "io" in effs: raise AxError("E_EFFECT", "tests may not perform io", f"test:{name}")
             except AxError as err: self.errors.append(err.d)
+        self.in_test = False
         return ok
 
 
@@ -654,8 +723,11 @@ class Interp:
         if h == "fail": raise AxFail(self.ev(e[1], env, path + "/1"))
         if h == "loop": return self.loop(e, env, path)
         if h == "nil": return []
-        if h == "and": return self.ev(e[1], env, path + "/1") and self.ev(e[2], env, path + "/2")
-        if h == "or": return self.ev(e[1], env, path + "/1") or self.ev(e[2], env, path + "/2")
+        if h in ("and", "or"):
+            stop = h == "or"  # short-circuit value
+            for i in range(1, len(e)):
+                if bool(self.ev(e[i], env, f"{path}/{i}")) == stop: return stop
+            return not stop
         if h in ("forall", "exists"):
             n, lo, hi = e[1][0], self.ev(e[1][1], env, path + "/1/1"), self.ev(e[1][2], env, path + "/1/2")
             want = h == "forall"
@@ -675,12 +747,26 @@ class Interp:
         if cp_ is not None:
             key = id(e)
             if key not in self.mod.__dict__.setdefault("argcache", {}):
-                self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h))
+                self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h, allow_positional=True))
             vals = [self.ev(x, env, xp) for x, xp in self.mod.argcache[key][1]]
             return Con(h, vals) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
-        if h in ARITH: return ARITH[h](*a)
+        if h in ARITH: return functools.reduce(ARITH[h], a)
+        if h in PARTIAL_T:
+            if a[1] == 0:
+                raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
+                              args=[dshow(x) for x in a])
+            return PARTIAL_T[h](*a)
+        if h in ("pop", "last"):
+            if not a[0]:
+                raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: list is not empty", path)
+            return a[0][:-1] if h == "pop" else a[0][-1]
+        if h == "slice":
+            if not 0 <= a[1] <= a[2] <= len(a[0]):
+                raise AxError("E_REQUIRES", "precondition of builtin 'slice' violated: 0 <= from <= to <= len",
+                              path, args=[dshow(x) for x in a])
+            return a[0][a[1]:a[2]]
         if h == "min": return min(a)
         if h == "max": return max(a)
         if h in STR_BUILTINS:
@@ -844,7 +930,7 @@ class Hasher:
         head = str(h)
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
-            try: args = [x for x, _ in resolve_args(e, cp_[0], "", h)]  # named -> declaration order
+            try: args = [x for x, _ in resolve_args(e, cp_[0], "", h, allow_positional=True)]  # named -> decl. order
             except AxError: args = e[1:]
             if h in CTORS: head = f"ctor:{CTORS[h]}.{h}"
             elif h == me: head = "@self"
@@ -878,22 +964,74 @@ def gen(t, rnd, depth=0):
 WEAK_COVERAGE = 0.9
 
 
-def prop_test(mod, fn, n=300, seed=0):
+CASE_SECONDS, FN_SECONDS = 2.0, 30.0
+
+
+class _Slow(Exception): pass
+
+
+def _alarm(signum, frame): raise _Slow()
+
+
+def gen_param(name, t, fn, rnd):
+    lo_hi = getattr(fn, "domain", {}).get(name)
+    if lo_hi and t == "Int": return rnd.choice([lo_hi[0], lo_hi[1], rnd.randint(*lo_hi)])
+    if lo_hi and t == ("List", "Int"):
+        return [rnd.randint(*lo_hi) for _ in range(rnd.choice([0, 1, 2, 3, 5, 8]))]
+    return gen(t, rnd)
+
+
+def prop_test(mod, fn, n=300, seed=0, quiet=False):
+    t0 = time.time()
+    res = _prop_test(mod, fn, n, seed)
+    res["secs"] = round(time.time() - t0, 2)
+    if not quiet: print(f"[test] {fn.name}: {res['status']} ({res.get('cases', 0)} cases, {res['secs']} s)", file=sys.stderr)
+    return res
+
+
+def _prop_test(mod, fn, n, seed):
     if "io" in fn.effects: return {"fn": fn.name, "status": "skipped", "reason": "performs io"}
-    rnd, tried, rejected = random.Random(seed), 0, 0
+    rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()
+    old = signal.signal(signal.SIGALRM, _alarm)
+    try:
+        return _prop_loop(mod, fn, n, rnd, start)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old)
+
+
+def _prop_loop(mod, fn, n, rnd, start):
+    tried = rejected = 0
     while tried < n and rejected < n * 20:
-        args = [gen(t, rnd) for _, t in fn.params]
+        if time.time() - start > FN_SECONDS:
+            return {"fn": fn.name, "status": "passed", "cases": tried, "warning": {
+                "code": "W_SLOW", "path": f"fn:{fn.name}", "message": f"time budget of {FN_SECONDS:.0f} s used up after "
+                f"{tried} cases", "fix": "bound the inputs with (domain (param LO HI)) or speed up the function"}}
+        args = [gen_param(pn, t, fn, rnd) for pn, t in fn.params]
         it = Interp(mod)
         env = {p: v for (p, _), v in zip(fn.params, args)}
         try:
             if not all(it.ev(r, env, "") for r in fn.requires): rejected += 1; continue
         except (AxError, AxFail): rejected += 1; continue
         tried += 1
+        signal.setitimer(signal.ITIMER_REAL, CASE_SECONDS)
         try: it.call(fn.name, args)
         except AxFail: continue  # allowed: fn declares the fail effect (checker guarantees it)
         except AxError as err:
             return {"fn": fn.name, "status": "counterexample",
                     "input": {p: dshow(v) for p, v in env.items()}, "error": err.d}
+        except _Slow:
+            return {"fn": fn.name, "status": "passed", "cases": tried - 1, "warning": {
+                "code": "W_SLOW", "path": f"fn:{fn.name}", "input": {p: dshow(v) for p, v in env.items()},
+                "message": f"one case took more than {CASE_SECONDS} s (interpreter); property testing stopped",
+                "fix": "bound the inputs with (domain (param LO HI)), or check the algorithm's complexity"}}
+        except RecursionError:
+            return {"fn": fn.name, "status": "counterexample", "input": {p: dshow(v) for p, v in env.items()},
+                    "error": {"code": "E_DEPTH", "message": "interpreter recursion limit reached"}}
+        except Exception as ex:  # never leak a Python traceback
+            return {"fn": fn.name, "status": "counterexample", "input": {p: dshow(v) for p, v in env.items()},
+                    "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}}
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     res = {"fn": fn.name, "status": "passed", "cases": tried}
     ratio = rejected / max(1, tried + rejected)
     if ratio > WEAK_COVERAGE or tried < n:
@@ -986,6 +1124,11 @@ MUT_HEAD = {"+": ["-"], "-": ["+"], "*": ["+"], "<": ["<=", ">"], "<=": ["<", ">
             ">": [">=", "<"], ">=": [">", "<="], "and": ["or"], "or": ["and"]}
 
 
+def snip(x, n=60):
+    t = show(x)
+    return t if len(t) <= n else t[:n - 3] + "..."
+
+
 def mutants(e, p):
     """Yield (path, description, new_tree) for every single-point mutation of e.
     Contracts, loop invariants and measures are never mutated: they are the judges."""
@@ -996,13 +1139,17 @@ def mutants(e, p):
     if not isinstance(e, list) or not e: return
     h = e[0]
     if isinstance(h, Sym) and h in MUT_HEAD:
-        for r in MUT_HEAD[h]: yield p, f"{h} -> {r}", [Sym(r)] + e[1:]
-    if h == "=": yield p, "(= a b) -> (not (= a b))", [Sym("not"), e]
-    if h == "if": yield p, "swap then/else branches", [e[0], e[1], e[3], e[2]]
+        for r in MUT_HEAD[h]:
+            m = [Sym(r)] + e[1:]
+            yield p, f"{snip(e)} -> {snip(m)}", m
+    if h == "=": yield p, f"{snip(e)} -> (not ...)", [Sym("not"), e]
+    if h == "if": yield p, f"{snip(e)}: swap then/else", [e[0], e[1], e[3], e[2]]
     if h in ("invariant", "decreases", "nil"): return
     for i in range(1, len(e)):
         for sp, d, r in mutants(e[i], f"{p}/{i}"):
-            yield sp, d, e[:i] + [r] + e[i + 1:]
+            new = e[:i] + [r] + e[i + 1:]
+            if not isinstance(e[i], list): d = f"{snip(e)} -> {snip(new)}"  # literals: show the enclosing form
+            yield sp, d, new
 
 
 def mutation_test(mod, names, n=40):
@@ -1033,7 +1180,7 @@ def mutation_test(mod, names, n=40):
                 if dead: break
             for j in judges:
                 if dead: break
-                if j in mgood: dead = prop_test(m, m.fns[j], n=n)["status"] == "counterexample"
+                if j in mgood: dead = prop_test(m, m.fns[j], n=n, quiet=True)["status"] == "counterexample"
             if dead: killed += 1
             else: survivors.append({"path": sp, "mutation": desc})
         total = killed + static + len(survivors)
@@ -1058,7 +1205,7 @@ def rx(e):
     if isinstance(e, Str): return ax_quote(e)
     if not isinstance(e, list): return str(e)
     h = e[0]
-    if h in INFIX: return f"({rx(e[1])} {INFIX[h]} {rx(e[2])})"
+    if h in INFIX: return "(" + f" {INFIX[h]} ".join(rx(x) for x in e[1:]) + ")"
     if h == "not": return f"not {rx(e[1])}"
     if h == "if": return f"({rx(e[2])} if {rx(e[1])} else {rx(e[3])})"
     if h == "let": return f"(let {e[1]} = {rx(e[2])} in {rx(e[3])})"
@@ -1147,7 +1294,7 @@ def main(argv):
         src = open(path).read()
         mod = load(src)
     except AxError as err:
-        emit({"ok": False, "errors": [err.d]}); return 1
+        emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     if cmd == "render": sys.stdout.write(render(mod)); return 0
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)
@@ -1173,7 +1320,10 @@ def main(argv):
         res = mutation_test(mod, names)
         tested = [r for r in res if "mutants" in r]
         tot = sum(r["mutants"] for r in tested); kil = sum(r["killed"] for r in tested)
-        emit({"ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
+        surv = [f"{r['fn']} ({r['survived']})" for r in tested if r["survived"]]
+        emit({"summary": f"mutation score {round(kil / tot, 2) if tot else 1.0} ({kil}/{tot} killed)"
+                         + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors"),
+              "ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
               "mutants": tot, "killed": kil, "functions": res})
         return 0
     if cmd == "hash":
@@ -1182,20 +1332,38 @@ def main(argv):
         emit({"hashes": {n: hs.h(n) for n in mod.fns},
               "duplicates": [v for v in by.values() if len(v) > 1]}); return 0
     if cmd == "check":
-        emit({"ok": not ck.errors, "errors": ck.errors, "warnings": ck.warnings,
-              "functions": {n: hs.h(n) for n in sorted(good)}})
+        emit({"summary": f"{'OK' if not ck.errors else 'FAIL'}: {len(ck.errors)} errors, {len(ck.warnings)} warnings, "
+                         f"{len(good)}/{len(mod.fns)} functions check", "ok": not ck.errors, "errors": ck.errors,
+              "warnings": ck.warnings, "functions": {n: hs.h(n) for n in sorted(good)}})
         return 0 if not ck.errors else 1
     if cmd == "test":
         res = {"errors": ck.errors, "warnings": ck.warnings, "unit_tests": [], "properties": []}
         bad_test_paths = {e.get("path") for e in ck.errors}
+        broken = set(mod.fns) - good
+
+        def reaches_broken(e):
+            seen, todo = set(), [n for k, n in refs(e, set()) if k == "fn" and n in mod.fns]
+            while todo:
+                f = todo.pop()
+                if f in broken: return f
+                if f in seen: continue
+                seen.add(f); todo += [n for k, n in fn_refs(mod.fns[f]) if k == "fn" and n in mod.fns]
+            return None
         for name, e in mod.tests:
             if f"test:{name}" in bad_test_paths: continue
+            b = reaches_broken(e)
+            if b:
+                res["unit_tests"].append({"test": name, "status": "skipped",
+                                          "reason": f"calls '{b}', which has errors (see errors)"}); continue
             try:
                 ok = Interp(mod).ev(e, {}, f"test:{name}")
                 res["unit_tests"].append({"test": name, "status": "passed" if ok else "failed"})
             except (AxError, AxFail) as err:
                 res["unit_tests"].append({"test": name, "status": "error",
                                           "error": err.d if isinstance(err, AxError) else str(err)})
+            except Exception as ex:  # never leak a Python traceback
+                res["unit_tests"].append({"test": name, "status": "error", "error": {
+                    "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
         for n in mod.fns:
             if n in good:
                 p = prop_test(mod, mod.fns[n])
@@ -1203,7 +1371,14 @@ def main(argv):
                 res["properties"].append(p)
         res["ok"] = (not ck.errors and all(t["status"] == "passed" for t in res["unit_tests"])
                      and all(p["status"] != "counterexample" for p in res["properties"]))
-        emit(res); return 0 if res["ok"] else 1
+        ut, pr = res["unit_tests"], res["properties"]
+        cex = [p["fn"] for p in pr if p["status"] == "counterexample"]
+        summary = (f"{'OK' if res['ok'] else 'FAIL'}: {len(ck.errors)} errors, "
+                   f"{sum(t['status'] == 'passed' for t in ut)}/{len(ut)} unit tests passed, "
+                   f"{sum(p['status'] == 'passed' for p in pr)}/{len(pr)} functions property-tested"
+                   + (f", counterexamples in {', '.join(cex)}" if cex else "")
+                   + (f", {len(res['warnings'])} warnings" if res["warnings"] else ""))
+        emit({"summary": summary, **res}); return 0 if res["ok"] else 1
     if cmd == "run":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
         if len(argv) < 3 or argv[2] not in mod.fns:

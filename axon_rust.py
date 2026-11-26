@@ -11,7 +11,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 """
 import os
 from axon import (Sym, Str, AxError, TYPES, Hasher, tstr, parse_type, loop_parts, resolve_args,
-                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS)
+                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -139,6 +139,40 @@ pub fn ax_str_to_int(s: &str) -> Rc<Vec<i64>> {{
     Rc::new(s.parse::<i64>().map(|n| vec![n]).unwrap_or_default())
 }}
 pub fn ax_str_lt(a: &str, b: &str) -> bool {{ a < b }}  // code point order == UTF-8 byte order
+pub fn ax_str_index_of(s: &str, sub: &str) -> Rc<Vec<i64>> {{
+    match s.find(sub) {{ Some(b) => Rc::new(vec![s[..b].chars().count() as i64]), None => Rc::new(vec![]) }}
+}}
+pub fn ax_str_trim(s: &str) -> Rc<str> {{ Rc::from(s.trim_matches(' ')) }}
+pub fn ax_code(s: &str) -> i64 {{
+    let mut it = s.chars();
+    match (it.next(), it.next()) {{ (Some(c), None) => c as i64, _ => ax_str_fail("code", "str-len = 1") }}
+}}
+pub fn ax_quot(a: i64, b: i64) -> i64 {{
+    if b == 0 {{ panic!("precondition of builtin 'quot' violated: divisor != 0"); }}
+    a / b  // Rust division truncates toward zero
+}}
+pub fn ax_rem(a: i64, b: i64) -> i64 {{
+    if b == 0 {{ panic!("precondition of builtin 'rem' violated: divisor != 0"); }}
+    a % b
+}}
+pub fn ax_last<T: Clone>(xs: &[T]) -> T {{
+    match xs.last() {{ Some(x) => x.clone(), None => panic!("precondition of builtin 'last' violated: list is not empty") }}
+}}
+pub fn ax_pop<T: Clone>(mut xs: Rc<Vec<T>>) -> Rc<Vec<T>> {{
+    if Rc::make_mut(&mut xs).pop().is_none() {{ panic!("precondition of builtin 'pop' violated: list is not empty"); }}
+    xs
+}}
+#[inline(always)]
+pub fn ax_vpop<T>(mut xs: Vec<T>) -> Vec<T> {{
+    if xs.pop().is_none() {{ panic!("precondition of builtin 'pop' violated: list is not empty"); }}
+    xs
+}}
+pub fn ax_slice<T: Clone>(xs: &[T], a: i64, b: i64) -> Rc<Vec<T>> {{
+    if !(0 <= a && a <= b && b as usize <= xs.len()) {{
+        panic!("precondition of builtin 'slice' violated: 0 <= from <= to <= len (from {{}}, to {{}}, len {{}})", a, b, xs.len());
+    }}
+    Rc::new(xs[a as usize..b as usize].to_vec())
+}}
 pub fn ax_range(n: i64) -> Rc<Vec<i64>> {{
     if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0 (n = {{}})", n); }}
     Rc::new((0..n).collect())
@@ -228,7 +262,7 @@ def borrow_only(name, e):
     if not isinstance(e, list) or not e: return True
     h = e[0]
     if h in ("invariant", "decreases"): return True
-    if h in ("get", "len") and len(e) > 1 and isinstance(e[1], Sym) and e[1] == name:
+    if h in ("get", "len", "last", "slice") and len(e) > 1 and isinstance(e[1], Sym) and e[1] == name:
         return all(borrow_only(name, x) for x in e[2:])
     return all(borrow_only(name, x) for x in e[1:])
 
@@ -239,7 +273,7 @@ def vec_friendly(name, e):
     if isinstance(e, Sym): return e == name
     if not isinstance(e, list) or not e: return False
     h = e[0]
-    if h in ("set", "push"): return vec_friendly(name, e[1])
+    if h in ("set", "push", "pop"): return vec_friendly(name, e[1])
     if h == "if": return vec_friendly(name, e[2]) and vec_friendly(name, e[3])
     return h == "loop"
 
@@ -276,6 +310,9 @@ class RustGen:
             if h == "push":
                 xs, t = self.emit_vec(e[1], env, mv)
                 return f"ax_vpush({xs}, {E(e[2])})", t
+            if h == "pop":
+                xs, t = self.emit_vec(e[1], env, mv)
+                return f"ax_vpop({xs})", t
             if h == "if":
                 (a, ta), (b, tb) = self.emit_vec(e[2], env, mv), self.emit_vec(e[3], env, mv)
                 return f"(if {E(e[1])} {{ {a} }} else {{ {b} }})", join(ta, tb)
@@ -325,10 +362,22 @@ class RustGen:
         if h == "loop": return self.emit_loop(e, env, mv)
         if h == "match": return self.emit_match(e, env, mv)
         if h in ("and", "or"):
-            (a, _), (b, _) = E(e[1]), E(e[2])
-            return f"({a} {'&&' if h == 'and' else '||'} {b})", "Bool"
+            return "(" + f" {'&&' if h == 'and' else '||'} ".join(E(x)[0] for x in e[1:]) + ")", "Bool"
         if h == "not": return f"(!{E(e[1])[0]})", "Bool"
-        if h in ARITH: return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Int"
+        if h in ARITH: return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", "Int"
+        if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
+        if h == "last":
+            xs, t = self.ref(e[1], env, mv, slice_ok=True)
+            return f"ax_last({xs})", t[1]
+        if h == "slice":
+            xs, t = self.ref(e[1], env, mv, slice_ok=True)
+            return f"ax_slice({xs}, {E(e[2])[0]}, {E(e[3])[0]})", t
+        if h == "pop" and isinstance(e[1], Sym) and e[1] in self.vec:
+            c, t = self.emit_vec(e, env, mv)
+            return f"Rc::new({c})", t
+        if h == "pop":
+            xs, t = E(e[1])
+            return f"ax_pop({xs})", t
         if h in PARTIAL: return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h in CMP: return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Bool"
         if h == "=":
@@ -362,7 +411,7 @@ class RustGen:
             (xs, t), (i, _), (x, _) = E(e[1]), E(e[2]), E(e[3])
             return f"ax_set({xs}, {i}, {x})", t
         params, ret, effs = callee_params(self.mod, h)
-        args = [E(x)[0] for x, _ in resolve_args(e, params, "", h)]
+        args = [E(x)[0] for x, _ in resolve_args(e, params, "", h, allow_positional=True)]
         if h in CTORS:
             tn = CTORS[h]
             if not params: return f"{tn}::{h}", ret
