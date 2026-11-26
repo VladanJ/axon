@@ -11,7 +11,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 """
 import os
 from axon import (Sym, Str, AxError, TYPES, Hasher, tstr, parse_type, loop_parts, resolve_args,
-                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS)
+                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -41,7 +41,14 @@ impl AxShow for i64 {{ fn show_v(&self) -> String {{ self.to_string() }} }}
 impl AxShow for bool {{ fn show_v(&self) -> String {{ self.to_string() }} }}
 impl AxShow for () {{ fn show_v(&self) -> String {{ "unit".to_string() }} }}
 impl AxShow for str {{
-    fn show_v(&self) -> String {{ format!("{{:?}}", self) }}
+    fn show_v(&self) -> String {{  // same quoting as the Axon lexer: only \\ \" \n \t are escaped
+        let mut o = String::from("\"");
+        for c in self.chars() {{
+            match c {{ '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"),
+                      '\t' => o.push_str("\\t"), _ => o.push(c) }}
+        }}
+        o.push('"'); o
+    }}
     fn show_top(&self) -> String {{ self.to_string() }}
 }}
 impl<T: AxShow> AxShow for Vec<T> {{
@@ -92,6 +99,46 @@ pub fn ax_vset<T>(mut xs: Vec<T>, i: i64, x: T) -> Vec<T> {{
 }}
 #[inline(always)]
 pub fn ax_vpush<T>(mut xs: Vec<T>, x: T) -> Vec<T> {{ xs.push(x); xs }}
+// Strings: Unicode code points. ASCII strings get O(1) indexing; others fall back to chars().
+#[cold]
+#[inline(never)]
+fn ax_str_fail(op: &str, why: &str) -> ! {{ panic!("precondition of builtin '{{}}' violated: {{}}", op, why) }}
+pub fn ax_str_len(s: &str) -> i64 {{ if s.is_ascii() {{ s.len() as i64 }} else {{ s.chars().count() as i64 }} }}
+fn ax_nth_char(op: &str, s: &str, i: i64) -> char {{
+    if i < 0 {{ ax_str_fail(op, "0 <= index < str-len") }}
+    if s.is_ascii() {{
+        match s.as_bytes().get(i as usize) {{ Some(b) => *b as char, None => ax_str_fail(op, "0 <= index < str-len") }}
+    }} else {{
+        match s.chars().nth(i as usize) {{ Some(c) => c, None => ax_str_fail(op, "0 <= index < str-len") }}
+    }}
+}}
+pub fn ax_str_code(s: &str, i: i64) -> i64 {{ ax_nth_char("str-code", s, i) as i64 }}
+pub fn ax_str_char(s: &str, i: i64) -> Rc<str> {{ Rc::from(ax_nth_char("str-char", s, i).to_string()) }}
+pub fn ax_str_from_code(c: i64) -> Rc<str> {{
+    match u32::try_from(c).ok().and_then(char::from_u32) {{
+        Some(ch) => Rc::from(ch.to_string()),
+        None => ax_str_fail("str-from-code", "code is a Unicode scalar value"),
+    }}
+}}
+pub fn ax_str_sub(s: &str, a: i64, b: i64) -> Rc<str> {{
+    let n = ax_str_len(s);
+    if !(0 <= a && a <= b && b <= n) {{ ax_str_fail("str-sub", "0 <= from <= to <= str-len") }}
+    if s.is_ascii() {{ Rc::from(&s[a as usize..b as usize]) }}
+    else {{ Rc::from(s.chars().skip(a as usize).take((b - a) as usize).collect::<String>()) }}
+}}
+pub fn ax_str_split(s: &str, sep: &str) -> Rc<Vec<Rc<str>>> {{
+    if sep.is_empty() {{ ax_str_fail("str-split", "separator is not empty") }}
+    Rc::new(s.split(sep).map(Rc::from).collect())
+}}
+pub fn ax_str_join(xs: &[Rc<str>], sep: &str) -> Rc<str> {{
+    Rc::from(xs.iter().map(|x| &**x).collect::<Vec<&str>>().join(sep))
+}}
+pub fn ax_str_to_int(s: &str) -> Rc<Vec<i64>> {{
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {{ return Rc::new(vec![]); }}
+    Rc::new(s.parse::<i64>().map(|n| vec![n]).unwrap_or_default())
+}}
+pub fn ax_str_lt(a: &str, b: &str) -> bool {{ a < b }}  // code point order == UTF-8 byte order
 pub fn ax_range(n: i64) -> Rc<Vec<i64>> {{
     if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0 (n = {{}})", n); }}
     Rc::new((0..n).collect())
@@ -162,6 +209,8 @@ def uses(name, e):
     h = e[0]
     if h == "if": return uses(name, e[1]) + max(uses(name, e[2]), uses(name, e[3]))
     if h == "match": return uses(name, e[1]) + max([uses(name, c[2]) for c in e[2:]] or [0])
+    if h in ("forall", "exists"):
+        return uses(name, e[1][1]) + uses(name, e[1][2]) + (2 if uses(name, e[2]) else 0)
     if h == "loop":
         # Initial values run once per evaluation of the loop; every other clause repeats.
         lvars, cl = loop_parts(e, "")
@@ -300,6 +349,15 @@ class RustGen:
             (xs, t), (x, _) = E(e[1]), E(e[2])
             return f"ax_push({xs}, {x})", t
         if h == "range": return f"ax_range({E(e[1])[0]})", ("List", "Int")
+        if h in ("min", "max"): return f"std::cmp::{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
+        if h in STR_BUILTINS:
+            argt, ret = STR_BUILTINS[h][0], STR_BUILTINS[h][1]
+            args = [self.ref(x, env, mv, slice_ok=True)[0] if t != "Int" else E(x)[0] for x, t in zip(e[1:], argt)]
+            return f"ax_{h.replace('-', '_')}(" + ", ".join(args) + ")", ret
+        if h in ("forall", "exists"):
+            n, (lo, _), (hi, _) = e[1][0], E(e[1][1]), E(e[1][2])
+            body, _ = self.emit(e[2], {**env, n: "Int"}, set())
+            return f"({lo}..{hi}).{'all' if h == 'forall' else 'any'}(|{ident(n)}: i64| {body})", "Bool"
         if h == "set":
             (xs, t), (i, _), (x, _) = E(e[1]), E(e[2]), E(e[3])
             return f"ax_set({xs}, {i}, {x})", t

@@ -4,6 +4,18 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.4: strings, quantifiers, min/max
+
+Motivation: preparing a benchmark of logic-heavy tasks (parsers, text processing) showed that Axon could not even read a character from a string, and that contracts over lists needed hand-written helper loops.
+
+- **String builtins** (Unicode code points, never bytes; every partial operation has a checked precondition): `str-len`, `str-code`, `str-char`, `str-from-code`, `str-sub`, `str-split`, `str-join`, `str-to-int` (strict: returns `(List Int)`, empty when invalid), `str-lt`.
+- **`forall` / `exists`** over an integer range, `(forall (i LO HI) BODY)`, with a pure body. Contracts like "sorted" are now one line instead of a helper function.
+- **`min`, `max`.**
+- **Quoting fix:** diagnostics and `show` printed non-ASCII characters as JSON escapes (`\u00e9`), which the Axon lexer reads differently, so a pasted fix would silently change the string. A single `ax_quote` now matches the lexer exactly (only `\\ \" \n \t` are escapes), and the Rust runtime quotes strings the same way.
+- The property-test string generator now includes non-ASCII text, quotes, backslashes, tabs and numeric strings.
+- All of it is supported by the Rust backend (O(1) indexing for ASCII strings, `(lo..hi).all(..)` / `.any(..)` for quantifiers).
+- New example `examples/strings.ax`. Verified: 600 differential cases (interpreter vs Rust), 0 mismatches; all earlier examples still pass.
+
 ## v0.3.1: generated sort on par with C
 
 Motivation: the v0.3 benchmark showed the generated insertion sort 10× slower than C.

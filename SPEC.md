@@ -1,4 +1,4 @@
-# Axon language specification (prototype v0.3)
+# Axon language specification (prototype v0.4)
 
 ## 1. Lexical
 
@@ -57,6 +57,7 @@
 | `(do E1 ... En)` | type of En | Sequencing |
 | `(loop CLAUSE...)` | type of `result` | Verified iteration in constant stack; see §4.1 |
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
+| `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
 | `(fail MSG)` | Never | MSG:Str; adds effect `fail` |
 | `(list E1 ... En)` | (List T) | n ≥ 1, all elements of type T |
 | `(nil T)` | (List T) | Empty list (type is explicit) |
@@ -79,9 +80,21 @@
 | `push` | (List T) T → (List T) | | (persistent, returns a new list) |
 | `set` | (List T) Int T → (List T) | 0 ≤ i < len | Persistent update: a new list with element i replaced. The Rust backend does it in place when the list is uniquely owned |
 | `range` | Int → (List Int) | n ≥ 0 | `0 .. n-1` |
+| `min`, `max` | Int Int → Int | | |
+| `str-len` | Str → Int | | Length in Unicode code points |
+| `str-code` | Str Int → Int | 0 ≤ i < str-len | Code point at index i |
+| `str-char` | Str Int → Str | 0 ≤ i < str-len | One-character string at index i |
+| `str-from-code` | Int → Str | a Unicode scalar value | One-character string |
+| `str-sub` | Str Int Int → Str | 0 ≤ from ≤ to ≤ str-len | Code points `from .. to-1` |
+| `str-split` | Str Str → (List Str) | separator ≠ "" | Keeps empty parts: `"a  b"` split on `" "` → `("a" "" "b")` |
+| `str-join` | (List Str) Str → Str | | |
+| `str-to-int` | Str → (List Int) | | Strict: optional `-`, then ASCII digits only, must fit in 64 bits. One element on success, empty otherwise |
+| `str-lt` | Str Str → Bool | | Code-point (lexicographic) order |
 | `print` | Str → Unit | | `io` |
 
-Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or`), `_`, `unit` and `result` are reserved.
+Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or forall exists`), `_`, `unit` and `result` are reserved.
+
+All string operations work on Unicode code points, never bytes, so slicing can never produce invalid text. String literals support exactly four escapes: `\\`, `\"`, `\n`, `\t`; every other character, including non-ASCII, is written as-is. Diagnostics and `show` print strings the same way, so they can be pasted back into source.
 
 ### 4.1 Loops
 

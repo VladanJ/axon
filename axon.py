@@ -81,17 +81,22 @@ def parse(src):
     return forms
 
 
+def ax_quote(s):
+    """Quote a string exactly as the Axon lexer reads it back (only \\, \", \n, \t are escapes)."""
+    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+
+
 def show(e):
     if isinstance(e, list): return "(" + " ".join(show(x) for x in e) + ")"
     if isinstance(e, bool): return "true" if e else "false"
-    if isinstance(e, Str): return json.dumps(str(e))
+    if isinstance(e, Str): return ax_quote(e)
     return str(e)
 
 
 def vshow(v, limit=None):
     if v is None: return "unit"
     if isinstance(v, bool): return "true" if v else "false"
-    if isinstance(v, str): return json.dumps(v)
+    if isinstance(v, str): return ax_quote(v)
     if isinstance(v, Con):
         return "(" + " ".join([v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
     if isinstance(v, list):
@@ -197,8 +202,42 @@ ARITH = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a *
 PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # precondition: b != 0
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
-SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_"}
-OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result"}
+SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
+           "forall", "exists"}
+OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
+         "min", "max"}
+
+# String builtins work on Unicode code points, never bytes:
+# name -> (argument types, return type, precondition check or None, implementation)
+
+
+def _str_pre_index(s, i): return 0 <= i < len(s), "0 <= index < str-len"
+
+
+def _scalar(c): return 0 <= c <= 0x10FFFF and not 0xD800 <= c <= 0xDFFF
+
+
+def _str_to_int(s):
+    t = s[1:] if s.startswith("-") else s
+    if not t or not all("0" <= ch <= "9" for ch in t): return []
+    n = int(s)
+    return [n] if -2**63 <= n < 2**63 else []
+
+
+STR_BUILTINS = {
+    "str-len": (["Str"], "Int", None, lambda s: len(s)),
+    "str-code": (["Str", "Int"], "Int", _str_pre_index, lambda s, i: ord(s[i])),
+    "str-char": (["Str", "Int"], "Str", _str_pre_index, lambda s, i: s[i]),
+    "str-from-code": (["Int"], "Str", lambda c: (_scalar(c), "code is a Unicode scalar value"), lambda c: chr(c)),
+    "str-sub": (["Str", "Int", "Int"], "Str",
+                lambda s, a, b: (0 <= a <= b <= len(s), "0 <= from <= to <= str-len"), lambda s, a, b: s[a:b]),
+    "str-split": (["Str", "Str"], ("List", "Str"), lambda s, sep: (sep != "", "separator is not empty"),
+                  lambda s, sep: s.split(sep)),
+    "str-join": ([("List", "Str"), "Str"], "Str", None, lambda xs, sep: sep.join(xs)),
+    "str-to-int": (["Str"], ("List", "Int"), None, _str_to_int),
+    "str-lt": (["Str", "Str"], "Bool", None, lambda a, b: a < b),
+}
+OTHER |= set(STR_BUILTINS)
 
 LOOP_CLAUSES = ("vars", "invariant", "decreases", "until", "with", "next", "result")
 
@@ -458,6 +497,18 @@ class Checker:
                 if t != t0: raise AxError("E_TYPE", f"list elements differ: {tstr(t0)} vs {tstr(t)}", P(i))
             return ("List", t0), effs
 
+        if h in ("forall", "exists"):
+            if not (len(args) == 2 and isinstance(e[1], list) and len(e[1]) == 3 and isinstance(e[1][0], Sym)):
+                raise AxError("E_FORM", f"({h} (NAME LO HI) BODY): NAME ranges over LO..HI-1", path)
+            n = e[1][0]
+            if n in RESERVED or n in env or n in CTORS:
+                raise AxError("E_SHADOW", f"'{n}' is reserved or already bound", f"{path}/1/0", fix="choose a fresh name")
+            (lt, le), (ht, he) = self.tc(e[1][1], env, f"{path}/1/1"), self.tc(e[1][2], env, f"{path}/1/2")
+            self.want(lt, "Int", f"{path}/1/1", f"{h} lower bound"); self.want(ht, "Int", f"{path}/1/2", f"{h} upper bound")
+            bt, be = self.tc(e[2], {**env, n: "Int"}, f"{path}/2")
+            self.want(bt, "Bool", f"{path}/2", f"{h} body")
+            if be: raise AxError("E_IMPURE_CONTRACT", f"{h} body must be pure, found {sorted(be)}", f"{path}/2")
+            return "Bool", U(le, he)
         if h == "match":
             if len(args) < 2: raise AxError("E_FORM", "(match EXPR (case (Ctor binder...) BODY)...)", path)
             st, effs = sub(1)
@@ -529,6 +580,8 @@ class Checker:
                 raise AxError("E_TYPE", f"'=' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
             return "Bool", effs
         if h == "range": return sig(["Int"], ("List", "Int"))
+        if h in ("min", "max"): return sig(["Int", "Int"], "Int")
+        if h in STR_BUILTINS: return sig(STR_BUILTINS[h][0], STR_BUILTINS[h][1])
         if h == "len": arity(1); self.elem(ts[0], P(1), "len"); return "Int", effs
         if h == "get":
             arity(2); el = self.elem(ts[0], P(1), "get"); self.want(ts[1], "Int", P(2), "index")
@@ -603,6 +656,12 @@ class Interp:
         if h == "nil": return []
         if h == "and": return self.ev(e[1], env, path + "/1") and self.ev(e[2], env, path + "/2")
         if h == "or": return self.ev(e[1], env, path + "/1") or self.ev(e[2], env, path + "/2")
+        if h in ("forall", "exists"):
+            n, lo, hi = e[1][0], self.ev(e[1][1], env, path + "/1/1"), self.ev(e[1][2], env, path + "/1/2")
+            want = h == "forall"
+            for i in range(lo, hi):
+                if bool(self.ev(e[2], {**env, n: i}, path + "/2")) != want: return not want
+            return want
         if h == "match":
             v = self.ev(e[1], env, path + "/1")
             for i in range(2, len(e)):
@@ -622,6 +681,16 @@ class Interp:
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
         if h in ARITH: return ARITH[h](*a)
+        if h == "min": return min(a)
+        if h == "max": return max(a)
+        if h in STR_BUILTINS:
+            _, _, pre, impl = STR_BUILTINS[h]
+            if pre:
+                ok, why = pre(*a)
+                if not ok:
+                    raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: {why}", path,
+                                  args=[dshow(x) for x in a])
+            return impl(*a)
         if h == "range":
             if a[0] < 0:
                 raise AxError("E_REQUIRES", "precondition of builtin 'range' violated: n >= 0", path, args=[dshow(a[0])])
@@ -750,6 +819,9 @@ class Hasher:
         if h == "let":
             return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
         if h == "nil": return ["nil", tstr(parse_type(e[1], ""))]
+        if h in ("forall", "exists"):
+            sc2 = {**sc, e[1][0]: f"$l{len(sc)}"}
+            return [str(h), self.c(e[1][1], sc, me), self.c(e[1][2], sc, me), self.c(e[2], sc2, me)]
         if h == "loop":
             lvars, cl = loop_parts(e, "")
             sc2 = dict(sc)
@@ -788,7 +860,9 @@ class Hasher:
 def gen(t, rnd, depth=0):
     if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
     if t == "Bool": return rnd.random() < 0.5
-    if t == "Str": return rnd.choice(["", "a", "ab", "Hello", "".join(rnd.choice("xyz ") for _ in range(4))])
+    if t == "Str":
+        return rnd.choice(["", "a", "ab", "Hello", "héllo", 'a"b\\c', "x\ty", "-12", "007",
+                           "".join(rnd.choice("xyz -1") for _ in range(rnd.randint(1, 6)))])
     if t == "Unit": return None
     if t[0] == "Adt":
         ctors = TYPES[t[1]]
@@ -981,7 +1055,7 @@ INFIX = {"+": "+", "-": "-", "*": "*", "div": "/", "mod": "%", "<": "<", "<=": "
 
 def rx(e):
     if isinstance(e, bool): return "true" if e else "false"
-    if isinstance(e, Str): return json.dumps(str(e))
+    if isinstance(e, Str): return ax_quote(e)
     if not isinstance(e, list): return str(e)
     h = e[0]
     if h in INFIX: return f"({rx(e[1])} {INFIX[h]} {rx(e[2])})"
@@ -992,6 +1066,8 @@ def rx(e):
     if h == "nil": return f"[]: {tstr(parse_type(e[1], ''))}"
     if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
     if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
+    if h in ("forall", "exists"):
+        return f"({h} {e[1][0]} in {strip(rx(e[1][1]))}..{strip(rx(e[1][2]))}: {strip(rx(e[2]))})"
     if h == "do": return "{ " + "; ".join(rx(x) for x in e[1:]) + " }"
     if h == "loop":
         out = []; rs(e, 0, False, out); return "(" + " | ".join(x.strip() for x in out) + ")"
