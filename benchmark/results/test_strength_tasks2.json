@@ -1,0 +1,49 @@
+{
+ "date_add": {
+  "killed": 8,
+  "survived": 0,
+  "not_compiling": 0,
+  "survivors": []
+ },
+ "csv_fields": {
+  "killed": 7,
+  "survived": 0,
+  "not_compiling": 1,
+  "survivors": []
+ },
+ "semver_cmp": {
+  "killed": 5,
+  "survived": 0,
+  "not_compiling": 3,
+  "survivors": []
+ },
+ "glob_match": {
+  "killed": 5,
+  "survived": 2,
+  "not_compiling": 1,
+  "survivors": [
+   "+ 1 -> + 2",
+   "< -> <="
+  ]
+ },
+ "fifo_profit": {
+  "killed": 4,
+  "survived": 0,
+  "not_compiling": 4,
+  "survivors": []
+ },
+ "roman_strict": {
+  "killed": 3,
+  "survived": 1,
+  "not_compiling": 2,
+  "survivors": [
+   "|| -> &&"
+  ]
+ },
+ "wrap_text": {
+  "killed": 2,
+  "survived": 0,
+  "not_compiling": 6,
+  "survivors": []
+ }
+}

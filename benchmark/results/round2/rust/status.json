@@ -1,0 +1,9 @@
+{
+  "csv_fields": {"done": true, "confidence": 0.93, "notes": "char state machine"},
+  "date_add": {"done": true, "confidence": 0.95, "notes": "days_from_civil arithmetic, range checked"},
+  "fifo_profit": {"done": true, "confidence": 0.9, "notes": "VecDeque lots; strict parsing"},
+  "glob_match": {"done": true, "confidence": 0.9, "notes": "tokenize + DP"},
+  "roman_strict": {"done": true, "confidence": 0.98, "notes": "compare against canonical generation"},
+  "semver_cmp": {"done": true, "confidence": 0.93, "notes": "full validation + precedence"},
+  "wrap_text": {"done": true, "confidence": 0.94, "notes": "greedy per spec"}
+}

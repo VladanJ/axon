@@ -90,3 +90,67 @@ A validation run with deliberately weak solutions showed that a "solution" which
 number passed 134/159 `rpn_eval` cases: 78% of the generated expressions were invalid, so `[]` was usually right.
 Generators were rebalanced (most expressions valid, balanced brackets more common, fewer empty inputs) and the
 answer distribution of every task was checked before the real run.
+
+## Round 2: 7 specification-dense tasks (1,078 hidden cases)
+
+Designed to be harder: novel combinations of many interacting rules, where LLMs typically slip on edge cases.
+Tasks: `date_add` (proleptic Gregorian, leap rules, range limits), `csv_fields` (quoting, doubled quotes,
+validity), `semver_cmp` (full SemVer 2.0.0 validation and precedence), `glob_match` (`?`, `*`, sets with negation,
+ranges, literal `]`/`-`, escapes, invalid patterns), `fifo_profit` (FIFO lots, partial consumption, strict command
+parsing), `roman_strict` (only canonical numerals), `wrap_text` (greedy wrapping with splitting of long words).
+Reference implementations were cross-checked against Python's `csv` module and `fnmatch` (0 mismatches). The Axon
+contestant used Axon v0.6, which includes the round-1 feedback.
+
+| Contender | Tasks fully correct | Hidden cases | Tool runs (failed) | Span of tool runs | Impl. tokens | Test tokens | Overconfident |
+|---|---|---|---|---|---|---|---|
+| rust | 7/7 | 1078/1078 | **8 (1)** | **0.1 min** (78 s total) | 3,332 | 1,322 | none |
+| rust-tools | 7/7 | 1078/1078 | 18 (2) | 0.5 min | 3,411 | 4,365 | n/a* |
+| axon | 7/7 | 1078/1078 | 21 (5) | 2.6 min | 6,301 | 1,775 | none |
+
+\* The rust-tools contestant was interrupted by a session restart after it had implemented, tested and
+clippy-checked all 7 solutions, but before it ran cargo-mutants or wrote `status.json`. Its solutions were scored
+as they stood.
+
+The only failed run of plain Rust was a wrong expectation in its own test (ASCII order of `a` vs `1`), not a code
+bug. Raw data: [results/round2/](./benchmark/results/round2).
+
+### Are the hidden tests strong enough? (`benchmark/test_strength.py`)
+
+Two rounds of 100% raise the obvious question. To check, single-point mutations (`<`↔`<=`, `==`↔`!=`, `+ 1`→`+ 2`,
+`&&`↔`||`, ...) were applied to the plain-Rust round-2 solutions and each compiling mutant was scored on the hidden
+tests: **34 of 37 were rejected (92%)**. The 3 survivors are in `glob_match` and `roman_strict`, where several
+changes are equivalent; for example the canonical re-encoding check in `roman_strict` makes some parser branches
+redundant. So the hidden tests do catch realistic bugs; the contestants simply didn't make any.
+
+## Conclusions
+
+1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**
+   19 tasks and 2,776 hidden cases gave 100% for every contender, and the tests are strong enough to catch
+   realistic bugs (92% mutant kill rate). Plain Rust needed one `cargo test` per task in most cases. On such tasks,
+   **verification, whether Axon or Rust tooling, cannot reduce bugs, because there are none to reduce.** It is
+   pure cost.
+2. **Axon cost the most:** about 2× the implementation tokens of Rust in both rounds, and the most tool runs.
+   Part of this is learning a language never seen before, which the "trained on Axon" scenario would remove. Part
+   is inherent: contracts, invariants, measures, and the lack of a standard library. Round 2 was cheaper for Axon
+   than round 1 (2.6 min of tool activity and 21 runs, vs 47 runs), which suggests the learning cost shrinks fast.
+3. **Self-assessed confidence was calibrated and identical across setups** (0.88–0.98, never wrong). Axon's tools
+   didn't make the model more confident, and didn't need to.
+4. **What the experiment does *not* show:** the conditions where the Axon thesis would matter were absent. There
+   were no large codebases, so no context pressure; no ambiguous or evolving requirements; no refactoring of
+   existing code; and no long multi-step changes. Earlier in this project, mutation testing caught a real
+   regression only during a **refactor** (CASE_STUDY_BINSEARCH.md, round 3), the kind of situation this benchmark
+   doesn't contain.
+5. **Honest answer to "is it worth investing time?":** for writing *new, small, well-specified* functions, **no**:
+   plain Rust is faster and was just as correct. The remaining case for Axon is about **maintenance at scale**:
+   editing code the model didn't just write, under limited context, with specs that must survive refactors. That
+   needs a different benchmark (see below) before further investment in the language itself.
+
+### What a decisive next benchmark would need
+
+- **Maintenance tasks:** modify an existing 2–5k-line codebase (add a feature, fix a bug report, refactor), with
+  hidden regression tests, so context, existing contracts and refactoring safety come into play.
+- **Ambiguity:** specs with deliberate gaps, scored on whether the model's assumptions are surfaced (contracts
+  make assumptions explicit).
+- **Weaker or cheaper models:** a ceiling for this model may not be a ceiling for smaller ones, where verification
+  feedback could matter more.
+- **Repeated runs** (temperature > 0) to measure variance; here each contender ran once per round.

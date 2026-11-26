@@ -4,6 +4,22 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.7: benchmark, round 2 and conclusions
+
+- **Round 2**: 7 novel, specification-dense tasks (dates, CSV, SemVer, glob, FIFO accounting, strict Roman
+  numerals, word wrapping), 1,078 hidden cases, references cross-checked against Python's `csv` and `fnmatch`.
+  Result: **100% for plain Rust, Rust + tools and Axon v0.6** again. Plain Rust: 8 tool runs and 78 s. Axon:
+  21 runs and about 2× the implementation tokens. The rust-tools contestant was interrupted by a session restart
+  after finishing its solutions (scored as they stood).
+- **Hidden-test strength** (`benchmark/test_strength.py`): 92% of single-point mutants of the round-2 solutions are
+  rejected by the hidden tests, so the perfect scores are not an artifact of weak tests.
+- **Conclusion** (BENCHMARK.md): on small, well-specified tasks this model makes no bugs in any setup, so
+  verification is pure cost and Axon is the most expensive option. The case for Axon now rests on maintenance at
+  scale (large codebases, refactoring, ambiguous specs), which needs a different benchmark before further
+  investment in the language.
+- The benchmark scripts select the task set via `BENCH_TASKS=tasks2`; contestant workspaces include
+  `examples/v06.ax`.
+
 ## v0.6: the first user's feedback
 
 Motivation: the Axon contestant in benchmark round 1, a model writing Axon for the first time, reported concrete

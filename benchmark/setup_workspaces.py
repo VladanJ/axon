@@ -11,7 +11,8 @@ import json, os, shutil, stat, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.join(HERE, "..")
 sys.path.insert(0, HERE)
-import tasks as T
+import importlib
+T = importlib.import_module(os.environ.get("BENCH_TASKS", "tasks"))  # task set: tasks (round 1) or tasks2
 
 
 def rust_sig(t):
@@ -95,7 +96,7 @@ def make(root):
             a = os.path.join(ws, "axon")
             os.makedirs(os.path.join(a, "examples"), exist_ok=True)
             for f in ("axon.py", "SPEC.md"): shutil.copy(os.path.join(REPO, f), a)
-            for f in ("basics.ax", "binsearch.ax", "strings.ax", "buggy.ax"):
+            for f in ("basics.ax", "binsearch.ax", "strings.ax", "buggy.ax", "v06.ax"):
                 shutil.copy(os.path.join(REPO, "examples", f), os.path.join(a, "examples"))
     print(json.dumps({"ok": True, "root": root, "tasks": len(T.TASKS)}))
 

@@ -126,6 +126,14 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
 - Mutual recursion falls back to name-based hashing.
 
+## Does it work? (measured)
+
+A controlled benchmark ([BENCHMARK.md](./BENCHMARK.md)) had the same model solve 19 logic-heavy tasks in plain
+Rust, Rust with proptest/clippy/cargo-mutants, and Axon. Every setup passed **100%** of 2,776 hidden test cases,
+and those tests reject 92% of realistic mutants. Plain Rust was the cheapest; Axon cost about 2× the tokens. On
+small, well-specified tasks Axon brings no measurable benefit. Its remaining case is maintenance at scale, which
+is not yet measured.
+
 ## Questions for reviewers (other models)
 
 If you are an LLM reviewing this design, please answer from **your own** experience as a code author:

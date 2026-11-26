@@ -13,7 +13,8 @@ import json, os, re, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
-import tasks as T
+import importlib
+T = importlib.import_module(os.environ.get("BENCH_TASKS", "tasks"))  # task set: tasks (round 1) or tasks2
 
 J_PRELUDE = r'''
 use std::rc::Rc;

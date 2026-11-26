@@ -1,0 +1,277 @@
+{
+ "summary": {
+  "axon": {
+   "full": 7,
+   "passed": 1078,
+   "total": 1078,
+   "attempts": 21,
+   "failed_attempts": 5,
+   "tool_secs": 13,
+   "span_min": 2.6,
+   "overconfident": [],
+   "impl_tokens": 6301,
+   "test_tokens": 1775,
+   "kinds": {
+    "mutate": 3,
+    "test": 18
+   }
+  },
+  "rust": {
+   "full": 7,
+   "passed": 1078,
+   "total": 1078,
+   "attempts": 8,
+   "failed_attempts": 1,
+   "tool_secs": 2,
+   "span_min": 0.1,
+   "overconfident": [],
+   "impl_tokens": 3332,
+   "test_tokens": 1322,
+   "kinds": {
+    "test": 8
+   }
+  },
+  "rust-tools": {
+   "full": 7,
+   "passed": 1078,
+   "total": 1078,
+   "attempts": 18,
+   "failed_attempts": 2,
+   "tool_secs": 17,
+   "span_min": 0.5,
+   "overconfident": [],
+   "impl_tokens": 3411,
+   "test_tokens": 4365,
+   "kinds": {
+    "clippy": 8,
+    "test": 10
+   }
+  }
+ },
+ "per_task": {
+  "date_add": {
+   "axon": {
+    "status": "ok",
+    "passed": 162,
+    "total": 162,
+    "attempts": 4,
+    "failed_attempts": 1,
+    "conf": 0.94,
+    "impl_tokens": 1068,
+    "test_tokens": 369
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 162,
+    "total": 162,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.95,
+    "impl_tokens": 671,
+    "test_tokens": 160
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 162,
+    "total": 162,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": null,
+    "impl_tokens": 688,
+    "test_tokens": 781
+   }
+  },
+  "csv_fields": {
+   "axon": {
+    "status": "ok",
+    "passed": 160,
+    "total": 160,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": 0.93,
+    "impl_tokens": 338,
+    "test_tokens": 217
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 160,
+    "total": 160,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.93,
+    "impl_tokens": 233,
+    "test_tokens": 250
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 160,
+    "total": 160,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": null,
+    "impl_tokens": 245,
+    "test_tokens": 533
+   }
+  },
+  "semver_cmp": {
+   "axon": {
+    "status": "ok",
+    "passed": 149,
+    "total": 149,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": 0.92,
+    "impl_tokens": 1195,
+    "test_tokens": 318
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 149,
+    "total": 149,
+    "attempts": 2,
+    "failed_attempts": 1,
+    "conf": 0.93,
+    "impl_tokens": 829,
+    "test_tokens": 246
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 149,
+    "total": 149,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": null,
+    "impl_tokens": 866,
+    "test_tokens": 630
+   }
+  },
+  "glob_match": {
+   "axon": {
+    "status": "ok",
+    "passed": 167,
+    "total": 167,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": 0.88,
+    "impl_tokens": 1327,
+    "test_tokens": 285
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 167,
+    "total": 167,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.9,
+    "impl_tokens": 681,
+    "test_tokens": 211
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 167,
+    "total": 167,
+    "attempts": 3,
+    "failed_attempts": 0,
+    "conf": null,
+    "impl_tokens": 664,
+    "test_tokens": 787
+   }
+  },
+  "fifo_profit": {
+   "axon": {
+    "status": "ok",
+    "passed": 143,
+    "total": 143,
+    "attempts": 7,
+    "failed_attempts": 4,
+    "conf": 0.9,
+    "impl_tokens": 1204,
+    "test_tokens": 203
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 143,
+    "total": 143,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.9,
+    "impl_tokens": 386,
+    "test_tokens": 201
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 143,
+    "total": 143,
+    "attempts": 3,
+    "failed_attempts": 1,
+    "conf": null,
+    "impl_tokens": 408,
+    "test_tokens": 618
+   }
+  },
+  "roman_strict": {
+   "axon": {
+    "status": "ok",
+    "passed": 153,
+    "total": 153,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": 0.97,
+    "impl_tokens": 599,
+    "test_tokens": 210
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 153,
+    "total": 153,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.98,
+    "impl_tokens": 218,
+    "test_tokens": 110
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 153,
+    "total": 153,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": null,
+    "impl_tokens": 216,
+    "test_tokens": 388
+   }
+  },
+  "wrap_text": {
+   "axon": {
+    "status": "ok",
+    "passed": 144,
+    "total": 144,
+    "attempts": 2,
+    "failed_attempts": 0,
+    "conf": 0.94,
+    "impl_tokens": 570,
+    "test_tokens": 173
+   },
+   "rust": {
+    "status": "ok",
+    "passed": 144,
+    "total": 144,
+    "attempts": 1,
+    "failed_attempts": 0,
+    "conf": 0.94,
+    "impl_tokens": 314,
+    "test_tokens": 144
+   },
+   "rust-tools": {
+    "status": "ok",
+    "passed": 144,
+    "total": 144,
+    "attempts": 4,
+    "failed_attempts": 1,
+    "conf": null,
+    "impl_tokens": 324,
+    "test_tokens": 628
+   }
+  }
+ }
+}

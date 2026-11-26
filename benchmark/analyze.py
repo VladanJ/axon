@@ -7,7 +7,8 @@ import json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import tasks as T
+import importlib
+T = importlib.import_module(os.environ.get("BENCH_TASKS", "tasks"))  # task set: tasks (round 1) or tasks2
 
 
 def tokens(text):
@@ -76,7 +77,7 @@ def main():
     out = ["| Contender | Tasks fully correct | Hidden cases passed | Tool runs (failed) | Active time | "
            "Impl tokens | Test tokens | Overconfident (≥0.9, wrong) |", "|---|---|---|---|---|---|---|---|"]
     for ws, r in rows.items():
-        out.append(f"| {ws} | {r['full']}/12 | {r['passed']}/{r['total']} ({r['passed'] / max(1, r['total']):.1%}) | "
+        out.append(f"| {ws} | {r['full']}/{len(names)} | {r['passed']}/{r['total']} ({r['passed'] / max(1, r['total']):.1%}) | "
                    f"{r['attempts']} ({r['failed_attempts']}) | {r['span_min']} min | {r['impl_tokens']} | "
                    f"{r['test_tokens']} | {', '.join(r['overconfident']) or 'none'} |")
     out += ["", "Tool runs by kind: " + "; ".join(f"{ws}: {r['kinds']}" for ws, r in rows.items()), "",
