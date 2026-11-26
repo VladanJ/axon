@@ -1,0 +1,62 @@
+{
+ "balanced": {
+  "done": true,
+  "confidence": 0.98,
+  "notes": "implemented, local tests pass"
+ },
+ "edit_distance": {
+  "done": true,
+  "confidence": 0.98,
+  "notes": "implemented, local tests pass"
+ },
+ "int_to_roman": {
+  "done": true,
+  "confidence": 0.99,
+  "notes": "implemented, local tests pass"
+ },
+ "ledger": {
+  "done": true,
+  "confidence": 0.93,
+  "notes": "implemented, local tests pass"
+ },
+ "lis_length": {
+  "done": true,
+  "confidence": 0.98,
+  "notes": "implemented, local tests pass"
+ },
+ "merge_intervals": {
+  "done": true,
+  "confidence": 0.97,
+  "notes": "implemented, local tests pass"
+ },
+ "next_permutation": {
+  "done": true,
+  "confidence": 0.98,
+  "notes": "implemented, local tests pass"
+ },
+ "parse_int_strict": {
+  "done": true,
+  "confidence": 0.93,
+  "notes": "implemented, local tests pass"
+ },
+ "rle_encode": {
+  "done": true,
+  "confidence": 0.98,
+  "notes": "implemented, local tests pass"
+ },
+ "rpn_eval": {
+  "done": true,
+  "confidence": 0.92,
+  "notes": "implemented, local tests pass"
+ },
+ "spiral_order": {
+  "done": true,
+  "confidence": 0.97,
+  "notes": "implemented, local tests pass"
+ },
+ "topo_order": {
+  "done": true,
+  "confidence": 0.97,
+  "notes": "implemented, local tests pass"
+ }
+}

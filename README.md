@@ -16,6 +16,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon: loop, recursive and buggy versions) |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
+| [BENCHMARK.md](./BENCHMARK.md) | Controlled experiment: the same model in Rust, Rust + verification tools, and Axon, graded by hidden tests |
 | [CHANGELOG.md](./CHANGELOG.md) | How the design evolved, and which experiment motivated each change |
 
 ## Quick start

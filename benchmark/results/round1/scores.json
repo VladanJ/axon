@@ -1,0 +1,224 @@
+{
+ "axon": {
+  "balanced": {
+   "status": "ok",
+   "passed": 153,
+   "total": 153,
+   "failures": []
+  },
+  "rpn_eval": {
+   "status": "ok",
+   "passed": 159,
+   "total": 159,
+   "failures": []
+  },
+  "merge_intervals": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "int_to_roman": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "lis_length": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "edit_distance": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "rle_encode": {
+   "status": "ok",
+   "passed": 139,
+   "total": 139,
+   "failures": []
+  },
+  "next_permutation": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "spiral_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "parse_int_strict": {
+   "status": "ok",
+   "passed": 150,
+   "total": 150,
+   "failures": []
+  },
+  "topo_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "ledger": {
+   "status": "ok",
+   "passed": 135,
+   "total": 135,
+   "failures": []
+  }
+ },
+ "rust": {
+  "balanced": {
+   "status": "ok",
+   "passed": 153,
+   "total": 153,
+   "failures": []
+  },
+  "rpn_eval": {
+   "status": "ok",
+   "passed": 159,
+   "total": 159,
+   "failures": []
+  },
+  "merge_intervals": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "int_to_roman": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "lis_length": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "edit_distance": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "rle_encode": {
+   "status": "ok",
+   "passed": 139,
+   "total": 139,
+   "failures": []
+  },
+  "next_permutation": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "spiral_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "parse_int_strict": {
+   "status": "ok",
+   "passed": 150,
+   "total": 150,
+   "failures": []
+  },
+  "topo_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "ledger": {
+   "status": "ok",
+   "passed": 135,
+   "total": 135,
+   "failures": []
+  }
+ },
+ "rust-tools": {
+  "balanced": {
+   "status": "ok",
+   "passed": 153,
+   "total": 153,
+   "failures": []
+  },
+  "rpn_eval": {
+   "status": "ok",
+   "passed": 159,
+   "total": 159,
+   "failures": []
+  },
+  "merge_intervals": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "int_to_roman": {
+   "status": "ok",
+   "passed": 148,
+   "total": 148,
+   "failures": []
+  },
+  "lis_length": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "edit_distance": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "rle_encode": {
+   "status": "ok",
+   "passed": 139,
+   "total": 139,
+   "failures": []
+  },
+  "next_permutation": {
+   "status": "ok",
+   "passed": 138,
+   "total": 138,
+   "failures": []
+  },
+  "spiral_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "parse_int_strict": {
+   "status": "ok",
+   "passed": 150,
+   "total": 150,
+   "failures": []
+  },
+  "topo_order": {
+   "status": "ok",
+   "passed": 126,
+   "total": 126,
+   "failures": []
+  },
+  "ledger": {
+   "status": "ok",
+   "passed": 135,
+   "total": 135,
+   "failures": []
+  }
+ }
+}

@@ -1,0 +1,14 @@
+{
+  "balanced": {"done": true, "confidence": 0.97, "notes": "stack of opener codes; tests + mutation checked"},
+  "edit_distance": {"done": true, "confidence": 0.97, "notes": "row DP on code points; bound contracts"},
+  "int_to_roman": {"done": true, "confidence": 0.98, "notes": "greedy table; mutation score 1.0"},
+  "ledger": {"done": true, "confidence": 0.93, "notes": "split on single space, digit validation, str-to-int"},
+  "lis_length": {"done": true, "confidence": 0.97, "notes": "O(n^2) DP"},
+  "merge_intervals": {"done": true, "confidence": 0.95, "notes": "insertion sort by start then merge; contracts on output"},
+  "next_permutation": {"done": true, "confidence": 0.97, "notes": "standard pivot/swap/reverse"},
+  "parse_int_strict": {"done": true, "confidence": 0.92, "notes": "manual validation then str-to-int for range"},
+  "rle_encode": {"done": true, "confidence": 0.97, "notes": "run scan, show counts"},
+  "rpn_eval": {"done": true, "confidence": 0.92, "notes": "stack with sp; truncating division via floor div fixup"},
+  "spiral_order": {"done": true, "confidence": 0.96, "notes": "boundary layers; many shape tests"},
+  "topo_order": {"done": true, "confidence": 0.93, "notes": "Kahn with smallest-available scan; ensures validity; harness"}
+}

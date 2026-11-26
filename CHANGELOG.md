@@ -4,6 +4,25 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.5: benchmark, round 1
+
+Motivation: the recommendation from the "is Axon worth it?" discussion: measure, rather than speculate, whether
+an LLM writes better code in Axon than in Rust or Rust with verification tools.
+
+- **Benchmark infrastructure** in `benchmark/`:
+  - `tasks.py`: 12 tasks, each with a specification, signatures, a Python reference implementation and an
+    edge-case-heavy generator.
+  - `setup_workspaces.py`: contestant workspaces, with a logging `./check` wrapper.
+  - `harness.py`: hidden-test scoring. Both languages are compiled to Rust, with assertions and overflow
+    checks on and per-case isolation.
+  - `analyze.py`: the metrics.
+- **Round 1 results** (see BENCHMARK.md): plain Rust, Rust + proptest/clippy/cargo-mutants, and Axon (learned
+  from SPEC.md only) all scored **100%** of 1,698 hidden cases. That's a ceiling effect, so correctness can't
+  discriminate on classic tasks. Cost differed strongly: plain Rust 70 s and 12 tool runs; Rust + tools 447 s;
+  Axon 888 s with 2.2× the implementation tokens.
+- **First-hand feedback** from the Axon contestant is recorded in BENCHMARK.md and drives v0.6.
+- Raw data (solutions, attempt logs, confidence, scores, hidden cases) in `benchmark/results/round1/`.
+
 ## v0.4: strings, quantifiers, min/max
 
 Motivation: preparing a benchmark of logic-heavy tasks (parsers, text processing) showed that Axon could not even read a character from a string, and that contracts over lists needed hand-written helper loops.

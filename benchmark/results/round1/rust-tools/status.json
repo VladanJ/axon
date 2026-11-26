@@ -1,0 +1,62 @@
+{
+  "balanced": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "edit_distance": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "int_to_roman": {
+    "done": true,
+    "confidence": 0.99,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "ledger": {
+    "done": true,
+    "confidence": 0.93,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "lis_length": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "merge_intervals": {
+    "done": true,
+    "confidence": 0.97,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "next_permutation": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "parse_int_strict": {
+    "done": true,
+    "confidence": 0.94,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "rle_encode": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "rpn_eval": {
+    "done": true,
+    "confidence": 0.94,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "spiral_order": {
+    "done": true,
+    "confidence": 0.98,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  },
+  "topo_order": {
+    "done": true,
+    "confidence": 0.97,
+    "notes": "tests+proptest vs reference, clippy clean, mutants caught"
+  }
+}

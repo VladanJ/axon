@@ -1,0 +1,33 @@
+(module balanced)
+
+(fn opener-of
+  (params (c Int)) (returns Int) (effects)
+  (doc "For a closing bracket code, the matching opener code; else -1.")
+  (body (if (= c 41) 40 (if (= c 93) 91 (if (= c 125) 123 -1)))))
+
+(fn balanced
+  (params (s Str)) (returns Bool) (effects)
+  (body (loop (vars (i Int 0) (st (List Int) (nil Int)) (sp Int 0) (ok Bool true))
+          (invariant (>= sp 0) (<= sp (len st)))
+          (decreases (- (str-len s) i))
+          (until (or (not ok) (= i (str-len s))))
+          (with (c (str-code s i))
+                (isopen (or (= c 40) (or (= c 91) (= c 123))))
+                (op (opener-of c))
+                (isclose (>= op 0))
+                (matches (and isclose (and (> sp 0) (= (get st (- sp 1)) op)))))
+          (next (+ i 1)
+                (if isopen (if (< sp (len st)) (set st sp c) (push st c)) st)
+                (if isopen (+ sp 1) (if matches (- sp 1) sp))
+                (if isclose matches true))
+          (result (and ok (= sp 0))))))
+
+(test t1 (balanced "a(b[c]{d}e)f"))
+(test t2 (not (balanced "(]")))
+(test t3 (balanced ""))
+(test t4 (not (balanced "(()")))
+(test t5 (not (balanced ")(")))
+(test t6 (balanced "{[()()]}x"))
+(test t7 (not (balanced "([)]")))
+(test t8 (not (balanced "}")))
+(test t9 (balanced "(())[]"))
