@@ -189,20 +189,47 @@ Nobody ships production code on a tree-walking interpreter: it ran the binary-se
 
 Result on the benchmark: after adding the `set` builtin and "Vec mode" (list loop variables become plain `Vec<T>` when they're only borrowed or threaded through `set`/`push`), the generated sort and search are **on par with C and with hand-written safe Rust**. This is the only optimization in the backend that needed real analysis, and it came from measuring a 5.5× gap against hand-written Rust.
 
-## 14. What was deliberately left out (for now) and why
+## 14. Writing cost → *a familiar surface over the verified core*
+
+The benchmark (BENCHMARK.md) showed Axon costing about 2× the tokens of Rust, with no correctness gain on small
+tasks. Asked why, the model's answer was: prefix syntax costs attention, there is no standard library, and every
+loop needs ceremony. Section 3's choice of S-expressions was right for the **stored** form (unambiguous, hashable,
+addressable by path) but wrong as the **written** form, because the author's fluency comes from training data in
+Rust/Python-like notation.
+
+v0.8 separates the two:
+
+- `.axs` **surface syntax** with `let`/`var`, assignment, `while`/`for`, `return`, infix operators, method calls,
+  lambdas, records, `Option`. A translator turns it into the unchanged verified core, so hashing, contracts,
+  mutation testing, `context` and the Rust backend all keep working.
+- **Mutation is only notation.** `var` + assignment become fresh immutable bindings (SSA), loops become the
+  verified `loop` form with simultaneous updates, and `return` in a loop becomes an exit flag. Each variable's
+  next value is computed from a **slice** of the loop body (only the statements it depends on), and the Rust
+  backend turns the result back into in-place updates. The surface insertion sort compiles to code as fast as C.
+- **Ceremony is inferred, not dropped:** the termination measure of a `while` comes from its condition (the
+  runtime check stays), named arguments are not required when variable names already match parameter names, and
+  `var xs = []` learns its element type from the loop.
+- **Diagnostics speak the surface language:** errors carry surface line numbers, contract violations are printed in
+  surface notation, and fixes are written as surface code.
+
+What stayed: contracts, effects, exhaustive `match` with no catch-all, no shadowing, checked preconditions,
+mandatory termination (now usually inferred), content hashing.
+
+## 15. What was deliberately left out (for now) and why
 
 | Feature | Status | Reasoning |
 |---|---|---|
 | Sum types + exhaustive match | **done** (§11) | |
-| Type parameters (`(Option T)`), records | planned | Needed for real programs; left out to keep the checker small |
+| `Option`, records | **done** (v0.8) | |
+| User-defined generic functions and types | planned | Library functions are generic; user code is not yet |
 | Catch-all `match` case | **never** | Absorbs new constructors silently (§11) |
-| Higher-order functions | planned, with effect polymorphism | Effects must flow through `map`/`fold` precisely |
+| Higher-order functions | **partly done** (v0.8) | Lambdas as arguments of library functions only; their effects flow to the call. First-class functions: not yet |
 | Mutation | maybe never in the core | Replace with a `state` effect plus linear/unique types |
 | Macros | **never** | They destroy locality: code means something other than what it says |
 | Overloading / implicit typeclasses | **never** | Resolution is hidden behavior |
 | Inheritance | **never** | Behavior spread across files: the worst case for context |
 
-## 15. Intended evolution
+## 16. Intended evolution
 
 1. SMT-backed `verify` command, with proof results cached by hash.
 2. Type parameters for sum types; typed failure `(effects (fail NotFound ParseError))`.
@@ -210,7 +237,7 @@ Result on the benchmark: after adding the `set` builtin and "Vec mode" (list loo
 4. `render` targets: Python-like, TypeScript-like and prose, so a human audits **intent and contracts**.
 5. ~~Transpile to Rust~~ (done, §13). Next: typed `fail` mapped to Rust error enums, affine resource types mapped to Rust ownership, and FFI to crates as an explicit effect.
 
-## 16. The trade-offs I'm least sure about
+## 17. The trade-offs I'm least sure about
 
 - **Training data:** a new language starts with none. Mitigation: a familiar S-expression core; synthetic corpora from translating existing code.
 - **Verbosity:** mandatory headers cost tokens. I bet that one header token saves many tokens of reading bodies and debugging.

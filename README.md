@@ -9,7 +9,8 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | File | Contents |
 |---|---|
 | [DESIGN.md](./DESIGN.md) | Rationale: what makes LLMs inefficient, and how each feature addresses it |
-| [SPEC.md](./SPEC.md) | Language reference: grammar, types, effects, contracts, hashing, error format, CLI |
+| [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`): how to write Axon day to day |
+| [SPEC.md](./SPEC.md) | Core language reference: grammar, types, effects, contracts, hashing, error format, CLI |
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
 | [axon.py](./axon.py) | Reference implementation (~1,150 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
@@ -34,6 +35,27 @@ python3 axon.py rust    examples/binsearch.ax out/bs && (cd out/bs && cargo test
 ```
 
 ## What it looks like
+
+Since v0.8 you write Axon in a familiar **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files) that translates
+to the verified core shown below:
+
+```rust
+fn bsearch(xs: List<Int>, key: Int) -> Found
+    requires is_sorted(xs)
+    ensures match result { At(i) => xs[i] == key, Missing => !xs.contains(key) }
+{
+    var lo = 0
+    var hi = xs.len()
+    while lo < hi {                      // termination measure inferred and checked: hi - lo
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == key { return At(mid) }
+        if xs[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    Missing
+}
+```
+
+The core form (S-expressions):
 
 ```lisp
 (fn gcd

@@ -28,7 +28,7 @@ def lit(v, t):
 
 def main():
     path, n = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 50
-    mod = A.load(open(path).read())
+    mod = A.load(open(path).read(), surface=path.endswith(".axs"))
     ck = A.Checker(mod); good = ck.check()
     if ck.errors: print(json.dumps({"ok": False, "errors": ck.errors})); return 1
     rnd, cases = random.Random(1), []

@@ -1,0 +1,878 @@
+"""Axon surface syntax (.axs): a familiar, Rust/Python-like notation that translates to core Axon.
+
+The core language (S-expressions) stays the canonical, hashed, verified form; this module only parses
+surface text and translates it. Mutable-looking code is translated to immutable core constructs:
+`var` + assignment become fresh bindings (SSA), `while`/`for` become the verified `loop` form (with
+the termination measure inferred), and `return` inside a loop becomes an exit flag.
+"""
+import re
+from axon import Sym, Str, AxError
+
+KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "type", "test", "requires",
+            "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
+            "module"}
+OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
+       "{", "}", "|", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!"]
+CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", ",",
+                  "(", "[", "{", "->", "=>", ":", ".", "|", ".."}
+ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+
+LINES = {}  # id(core node) -> surface line, for diagnostics
+ITEM_LINES = {}  # "fn:NAME" / "test:NAME" / "type:NAME" -> line
+
+
+def err(msg, line, fix=None, code="E_SYNTAX"):
+    e = AxError(code, msg, f"line:{line}", fix=fix)
+    e.d["line"] = line
+    return e
+
+
+# ------------------------------------------------------------------ lexer
+
+def lex(src):
+    toks, i, line, depth = [], 0, 1, 0
+    while i < len(src):
+        c = src[i]
+        if c == "\n":
+            if depth == 0 and toks and toks[-1][1] not in CONTINUE_AFTER and toks[-1][0] != "NL":
+                j = i + 1
+                while j < len(src) and src[j] in " \t\r": j += 1
+                if not src.startswith(".", j) or src.startswith("..", j):  # a line starting with '.' continues
+                    toks.append(("NL", "\n", line))
+            line += 1; i += 1
+        elif c in " \t\r": i += 1
+        elif src.startswith("//", i):
+            while i < len(src) and src[i] != "\n": i += 1
+        elif c in "\"'":
+            j, buf = i + 1, []
+            while j < len(src) and src[j] != c:
+                if src[j] == "\n": raise err("unterminated string", line)
+                if src[j] == "\\":
+                    j += 1
+                    if j >= len(src) or src[j] not in ESC:
+                        raise err(f"unknown escape '\\{src[j] if j < len(src) else ''}'", line,
+                                  fix="escapes: \\n \\t \\r \\\\ \\\" \\' \\0")
+                    buf.append(ESC[src[j]])
+                else: buf.append(src[j])
+                j += 1
+            if j >= len(src): raise err("unterminated string", line)
+            s = "".join(buf)
+            if c == "'" and len(s) != 1:
+                raise err(f"a character literal holds exactly one character, got {s!r}", line,
+                          fix='use "..." for strings')
+            toks.append(("STR", s, line)); i = j + 1
+        elif c.isdigit():
+            j = i
+            while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
+            toks.append(("NUM", int(src[i:j].replace("_", "")), line)); i = j
+        elif c.isalpha() or c == "_":
+            j = i
+            while j < len(src) and (src[j].isalnum() or src[j] == "_"): j += 1
+            w = src[i:j]
+            if "__" in w: raise err(f"identifier '{w}': '__' is reserved for generated names", line)
+            toks.append(("KW" if w in KEYWORDS else "ID", w, line)); i = j
+        else:
+            for op in OPS:
+                if src.startswith(op, i):
+                    if op in "([": depth += 1
+                    elif op in ")]": depth = max(0, depth - 1)
+                    toks.append(("OP", op, line)); i += len(op); break
+            else:
+                raise err(f"unexpected character {c!r}", line)
+    toks.append(("NL", "\n", line)); toks.append(("EOF", "", line))
+    return toks
+
+
+# ------------------------------------------------------------------ parser (produces a small surface AST)
+
+class Parser:
+    def __init__(self, src): self.t, self.p = lex(src), 0
+
+    def peek(self, k=0): return self.t[self.p + k]
+    def line(self): return self.peek()[2]
+    def at(self, v, k=0): return self.peek(k)[1] == v and self.peek(k)[0] in ("OP", "KW")
+
+    def eat(self, v=None, kind=None):
+        tk = self.peek()
+        if (v is not None and (tk[1] != v or tk[0] not in ("OP", "KW"))) or (kind and tk[0] != kind):
+            want = repr(v) if v else kind.lower()
+            got = "end of line" if tk[0] == "NL" else repr(tk[1]) if tk[0] != "EOF" else "end of file"
+            raise err(f"expected {want}, found {got}", tk[2])
+        self.p += 1
+        return tk
+
+    def nl(self):
+        while self.peek()[0] == "NL" or self.at(";"): self.p += 1
+
+    def end_stmt(self):
+        if self.at("}") or self.peek()[0] == "EOF": return
+        if self.peek()[0] != "NL" and not self.at(";"):
+            raise err(f"unexpected {self.peek()[1]!r} (one statement per line, or separate with ';')", self.line())
+        self.nl()
+
+    # ---- items
+    def program(self):
+        items = []
+        self.nl()
+        while self.peek()[0] != "EOF":
+            items.append(self.item()); self.nl()
+        return items
+
+    def item(self):
+        ln = self.line()
+        if self.at("module"): self.eat(); return ("module", self.eat(kind="ID")[1], ln)
+        if self.at("type"): return self.type_decl()
+        if self.at("fn"): return self.fn_decl()
+        if self.at("test"):
+            self.eat(); name = self.eat(kind="ID")[1]
+            if self.at("{"): return ("test", name, self.block(), ln)
+            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln)
+        raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
+
+    def type_decl(self):
+        ln = self.eat("type")[2]
+        name = self.eat(kind="ID")[1]
+        if self.at("{"):  # record
+            self.eat("{"); self.nl()
+            fields = self.fields("}")
+            self.eat("}")
+            return ("type", name, [(name, fields)], ln)
+        self.eat("=")
+        ctors = []
+        while True:
+            self.nl()
+            c = self.eat(kind="ID")[1]
+            fields = []
+            if self.at("("): self.eat("("); fields = self.fields(")"); self.eat(")")
+            ctors.append((c, fields))
+            if not self.at("|"): break
+            self.eat("|")
+        return ("type", name, ctors, ln)
+
+    def fields(self, close):
+        out = []
+        while not self.at(close):
+            n = self.eat(kind="ID")[1]; self.eat(":"); out.append((n, self.typ()))
+            self.nl()
+            if self.at(","): self.eat(","); self.nl()
+        return out
+
+    def typ(self):
+        name = self.eat(kind="ID")[1]
+        if name in ("List", "Option"):
+            self.eat("<"); inner = self.typ(); self.eat(">")
+            return [Sym(name), inner]
+        return Sym(name)
+
+    def fn_decl(self):
+        ln = self.eat("fn")[2]
+        name = self.eat(kind="ID")[1]
+        self.eat("(")
+        params = []
+        while not self.at(")"):
+            pn = self.eat(kind="ID")[1]; self.eat(":"); params.append((pn, self.typ()))
+            if self.at(","): self.eat(",")
+        self.eat(")")
+        ret = Sym("Unit")
+        if self.at("->"): self.eat("->"); ret = self.typ()
+        clauses = {"requires": [], "ensures": [], "effects": [], "domain": [], "doc": None}
+        self.nl()
+        while not self.at("{"):
+            kw = self.peek()
+            if self.at("requires") or self.at("ensures"):
+                self.eat(); clauses[kw[1]].append(self.expr())
+            elif self.at("effects"):
+                self.eat()
+                while self.peek()[0] == "ID":
+                    clauses["effects"].append(self.eat()[1])
+                    if self.at(","): self.eat(",")
+            elif self.at("domain"):
+                self.eat(); pn = self.eat(kind="ID")[1]; self.eat("in")
+                lo = self.signed_int(); self.eat(".."); hi = self.signed_int()
+                clauses["domain"].append((pn, lo, hi))
+            elif self.at("doc"):
+                self.eat(); clauses["doc"] = self.eat(kind="STR")[1]
+            else:
+                raise err(f"expected requires/ensures/effects/domain/doc or '{{', found {kw[1]!r}", kw[2])
+            self.nl()
+        return ("fn", name, params, ret, clauses, self.block(), ln)
+
+    def signed_int(self):
+        neg = self.at("-")
+        if neg: self.eat("-")
+        v = self.eat(kind="NUM")[1]
+        return -v if neg else v
+
+    # ---- statements
+    def block(self):
+        self.eat("{"); self.nl()
+        stmts = []
+        while not self.at("}"):
+            stmts.append(self.stmt()); self.end_stmt()
+        self.eat("}")
+        return stmts
+
+    def stmt(self):
+        ln = self.line()
+        if self.at("let") or self.at("var"):
+            kind = self.eat()[1]; name = self.eat(kind="ID")[1]
+            ty = None
+            if self.at(":"): self.eat(":"); ty = self.typ()
+            self.eat("=")
+            return (kind, name, ty, self.expr(), ln)
+        if self.at("return"):
+            self.eat()
+            if self.at("}") or self.peek()[0] == "NL": return ("return", ("unit", ln), ln)
+            return ("return", self.expr(), ln)
+        if self.at("while"):
+            self.eat(); cond = self.expr()
+            inv, dec = [], None
+            self.nl()
+            while self.at("invariant") or self.at("decreases"):
+                if self.eat()[1] == "invariant": inv.append(self.expr())
+                else: dec = self.expr()
+                self.nl()
+            return ("while", cond, inv, dec, self.block(), ln)
+        if self.at("for"):
+            self.eat(); var = self.eat(kind="ID")[1]; self.eat("in")
+            a = self.expr()
+            b = None
+            if self.at(".."): self.eat(".."); b = self.expr()
+            inv = []
+            self.nl()
+            while self.at("invariant"): self.eat(); inv.append(self.expr()); self.nl()
+            return ("for", var, a, b, inv, self.block(), ln)
+        e = self.expr()
+        if self.at("=") or self.at("+=") or self.at("-=") or self.at("*="):
+            op = self.eat()[1]
+            rhs = self.expr()
+            if op != "=": rhs = ("bin", op[0], e, rhs, ln)
+            if e[0] == "name": return ("assign", e[1], rhs, ln)
+            if e[0] == "index" and e[1][0] == "name":
+                return ("iassign", e[1][1], e[2], rhs, ln)
+            raise err("can only assign to a variable or an element xs[i] of a variable", ln)
+        if e[0] == "mcall" and e[2] in ("push", "pop") and e[1][0] == "name":  # xs.push(v) as a statement
+            return ("assign", e[1][1], ("call", e[2], [(None, e[1])] + e[3], ln), ln)
+        return ("expr", e, ln)
+
+    # ---- expressions
+    def expr(self):
+        if self.at("forall") or self.at("exists"):
+            ln = self.line(); q = self.eat()[1]; v = self.eat(kind="ID")[1]; self.eat("in")
+            a = self.binary(0); self.eat(".."); b = self.binary(0); self.eat(":")
+            return ("quant", q, v, a, b, self.expr(), ln)
+        return self.binary(0)
+
+    PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("*", "/", "%")]
+
+    def binary(self, lvl):
+        if lvl == len(self.PREC): return self.unary()
+        lhs = self.binary(lvl + 1)
+        while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl]:
+            op, ln = self.eat()[1], self.line()
+            rhs = self.binary(lvl + 1)
+            if lvl == 2 and lhs[0] == "bin" and lhs[1] in self.PREC[2]:
+                raise err(f"comparisons don't chain: write (a {lhs[1]} b) && (b {op} c)", ln)
+            lhs = ("bin", op, lhs, rhs, ln)
+        return lhs
+
+    def unary(self):
+        ln = self.line()
+        if self.at("-"):
+            self.eat()
+            if self.peek()[0] == "NUM": return self.postfix(("num", -self.eat()[1], ln))
+            return ("neg", self.unary(), ln)
+        if self.at("!"): self.eat(); return ("not", self.unary(), ln)
+        return self.postfix(self.primary())
+
+    def args(self):
+        self.eat("(")
+        out = []
+        while not self.at(")"):
+            name = None
+            if self.peek()[0] == "ID" and self.at(":", 1) and not self.at("::", 1):
+                name = self.eat()[1]; self.eat(":")
+            out.append((name, self.expr()))
+            if self.at(","): self.eat(",")
+        self.eat(")")
+        return out
+
+    def postfix(self, e):
+        while True:
+            ln = self.line()
+            if self.at("."):
+                self.eat(); m = self.eat(kind="ID")[1]
+                e = ("mcall", e, m, self.args(), ln) if self.at("(") else ("field", e, m, ln)
+            elif self.at("["):
+                self.eat("["); i = self.expr(); self.eat("]"); e = ("index", e, i, ln)
+            else:
+                return e
+
+    def primary(self):
+        tk = self.peek(); ln = tk[2]
+        if tk[0] == "NUM": self.eat(); return ("num", tk[1], ln)
+        if tk[0] == "STR": self.eat(); return ("str", tk[1], ln)
+        if self.at("true") or self.at("false"): self.eat(); return ("bool", tk[1] == "true", ln)
+        if tk[0] == "ID":
+            self.eat()
+            if self.at("("): return ("call", tk[1], self.args(), ln)
+            return ("name", tk[1], ln)
+        if self.at("("):
+            self.eat("(")
+            if self.at(")"): self.eat(")"); return ("unit", ln)
+            e = self.expr(); self.eat(")"); return e
+        if self.at("["):
+            self.eat("["); items = []
+            while not self.at("]"):
+                items.append(self.expr())
+                if self.at(","): self.eat(",")
+            self.eat("]")
+            return ("list", items, ln)
+        if self.at("|"):
+            self.eat("|"); ps = []
+            while not self.at("|"):
+                ps.append(self.eat(kind="ID")[1])
+                if self.at(","): self.eat(",")
+            self.eat("|")
+            body = self.block() if self.at("{") else [("expr", self.expr(), ln)]
+            return ("lambda", ps, body, ln)
+        if self.at("if"):
+            self.eat(); c = self.expr(); a = self.block()
+            b = None
+            save = self.p
+            self.nl()
+            if self.at("else"):
+                self.eat()
+                b = [("expr", self.primary(), self.line())] if self.at("if") else self.block()
+            else:
+                self.p = save
+            return ("if", c, a, b, ln)
+        if self.at("match"):
+            self.eat(); s = self.expr(); self.eat("{"); self.nl()
+            arms = []
+            while not self.at("}"):
+                aln = self.line()
+                ctor = self.eat(kind="ID")[1]
+                binders = []
+                if self.at("("):
+                    self.eat("(")
+                    while not self.at(")"):
+                        binders.append(self.eat(kind="ID")[1])
+                        if self.at(","): self.eat(",")
+                    self.eat(")")
+                self.eat("=>")
+                body = self.block() if self.at("{") else [self.stmt()]
+                arms.append((ctor, binders, body, aln))
+                self.nl()
+                if self.at(","): self.eat(","); self.nl()
+            self.eat("}")
+            return ("match", s, arms, ln)
+        what = "end of line" if tk[0] == "NL" else repr(tk[1])
+        raise err(f"expected an expression, found {what}", ln)
+
+
+# ------------------------------------------------------------------ translation to core
+
+BINOP = {"+": "+", "-": "-", "*": "*", "/": "quot", "%": "rem", "==": "=", "<": "<", "<=": "<=", ">": ">",
+         ">=": ">=", "&&": "and", "||": "or"}
+
+
+class V:
+    """A surface name in scope: its current core name, kind (let/var/param/...), optional core type."""
+    def __init__(self, core, kind, ty=None): self.core, self.kind, self.ty = core, kind, ty
+
+
+def mark(node, line):
+    if isinstance(node, list): LINES.setdefault(id(node), line)
+    return node
+
+
+def S(name): return Sym(name)
+
+
+def assigned(stmts, out=None):
+    """Surface names assigned anywhere in stmts (including nested blocks and loops)."""
+    out = [] if out is None else out
+    for st in stmts:
+        k = st[0]
+        if k in ("assign", "iassign") and st[1] not in out: out.append(st[1])
+        elif k == "while": assigned(st[4], out)
+        elif k == "for": assigned(st[5], out)
+        elif k == "expr" and st[1][0] == "if":
+            assigned(st[1][2], out); assigned(st[1][3] or [], out)
+        elif k == "expr" and st[1][0] == "match":
+            for arm in st[1][2]: assigned(arm[2], out)
+    return out
+
+
+def contains_return(stmts, in_loop=False):
+    for st in stmts:
+        k = st[0]
+        if k == "return": return True
+        if k in ("while", "for") and contains_return(st[4] if k == "while" else st[5]): return True
+        if k == "expr" and st[1][0] == "if" and (contains_return(st[1][2]) or contains_return(st[1][3] or [])): return True
+        if k == "expr" and st[1][0] == "match" and any(contains_return(a[2]) for a in st[1][2]): return True
+    return False
+
+
+def terminates(stmts):
+    if not stmts: return False
+    st = stmts[-1]
+    if st[0] == "return": return True
+    if st[0] == "expr" and st[1][0] == "if" and st[1][3] is not None:
+        return terminates(st[1][2]) and terminates(st[1][3])
+    if st[0] == "expr" and st[1][0] == "match": return all(terminates(a[2]) for a in st[1][2])
+    return False
+
+
+def expand_iassign(stmts, tr):
+    out = []
+    for st in stmts:
+        if st[0] == "iassign":
+            _, name, idx, rhs, ln = st
+            tmp = tr.fresh_surface("elem")
+            out.append(("let", tmp, None, rhs, ln))
+            out.append(("assign", name, ("call", "set", [(None, ("name", name, ln)), (None, idx), (None, ("name", tmp, ln))],
+                                          ln), ln))
+        elif st[0] == "while":
+            out.append(st[:4] + (expand_iassign(st[4], tr),) + st[5:])
+        elif st[0] == "for":
+            out.append(st[:5] + (expand_iassign(st[5], tr),) + st[6:])
+        elif st[0] == "expr" and st[1][0] == "if":
+            e = st[1]
+            out.append(("expr", ("if", e[1], expand_iassign(e[2], tr), expand_iassign(e[3], tr) if e[3] else None, e[4]), st[2]))
+        elif st[0] == "expr" and st[1][0] == "match":
+            e = st[1]
+            out.append(("expr", ("match", e[1], [(c, b, expand_iassign(body, tr), l) for c, b, body, l in e[2]], e[3]), st[2]))
+        else:
+            out.append(st)
+    return out
+
+
+def reads(node, out=None):
+    """Surface names read by an AST node (statement or expression)."""
+    out = set() if out is None else out
+    if isinstance(node, tuple):
+        if node and node[0] == "name": out.add(node[1])
+        for x in node[1:]: reads(x, out)
+    elif isinstance(node, list):
+        for x in node: reads(x, out)
+    return out
+
+
+def slice_for(stmts, want):
+    """Keep only the statements that can affect the final value of `want` (pure code: dropping the rest is
+    safe; returns and fails are always kept)."""
+    need, out = {want}, []
+    for st in reversed(stmts):
+        k = st[0]
+        if k in ("let", "var"):
+            keep = st[1] in need
+            if keep: need |= reads(st[3])
+        elif k == "assign":
+            keep = st[1] in need
+            if keep: need |= reads(st[2])
+        elif k == "expr" and st[1][0] not in ("if", "match"):
+            keep = st[1][0] == "call" and st[1][1] == "fail"
+            if keep: need |= reads(st[1])
+        else:  # if / match / while / for / return
+            keep = k == "return" or contains_return([st]) or _has_fail([st]) or bool(set(assigned([st])) & need)
+            if keep: need |= reads(st)
+        if keep: out.append(st)
+    return out[::-1]
+
+
+def push_returns(stmts):
+    """Move the statements after a branching statement that may return into its non-returning branches,
+    so every `return` ends up in tail position."""
+    out = []
+    for i, st in enumerate(stmts):
+        if st[0] == "expr" and st[1][0] in ("if", "match") and contains_return([st]) and i < len(stmts) - 1:
+            rest = stmts[i + 1:]
+            e = st[1]
+            if e[0] == "if":
+                a = e[2] if terminates(e[2]) else e[2] + rest
+                b0 = e[3] or []
+                b = b0 if terminates(b0) else b0 + rest
+                out.append(("expr", ("if", e[1], push_returns(a), push_returns(b), e[4]), st[2]))
+            else:
+                arms = [(c, bs, push_returns(body if terminates(body) else body + rest), ln) for c, bs, body, ln in e[2]]
+                out.append(("expr", ("match", e[1], arms, e[3]), st[2]))
+            return out
+        if st[0] == "expr" and st[1][0] == "if":
+            e = st[1]; st = ("expr", ("if", e[1], push_returns(e[2]), push_returns(e[3]) if e[3] else None, e[4]), st[2])
+        out.append(st)
+    return out
+
+
+def uses_name(core, name):
+    if isinstance(core, Sym): return core == name
+    return isinstance(core, list) and any(uses_name(x, name) for x in core)
+
+
+def pure_value(core):
+    """No print and no calls to user functions (which might perform io): safe to drop if unused."""
+    if not isinstance(core, list) or not core: return True
+    if core[0] in ("print",) or (isinstance(core[0], Sym) and core[0] in Translator.user_fns): return False
+    return all(pure_value(x) for x in core[1:])
+
+
+def let(name, val, body):
+    """(let name val body), dropping it when name is unused and val is pure (keeps output compact)."""
+    if not uses_name(body, name) and pure_value(val): return body
+    return [S("let"), S(name), val, body]
+
+
+class Translator:
+    user_fns, ctors = set(), set()
+
+    def __init__(self, fn_ret=None):
+        self.n, self.fn_ret = 0, fn_ret
+
+    def fresh(self, base):
+        self.n += 1
+        return f"{base}__{self.n}"
+
+    def fresh_surface(self, base):
+        self.n += 1
+        return f"{base}_t{self.n}x"
+
+    # ---- expressions
+    def E(self, e, env):
+        k, ln = e[0], e[-1]
+        out = self._E(e, env)
+        return mark(out, ln)
+
+    def _E(self, e, env):
+        k = e[0]
+        if k == "num": return e[1]
+        if k == "str": return Str(e[1])
+        if k == "bool": return e[1]
+        if k == "unit": return S("unit")
+        if k == "name":
+            if e[1] == "None" or (e[1] in Translator.ctors and e[1] not in env): return [S(e[1])]
+            if e[1] in env: return S(env[e[1]].core)
+            if e[1] == "result": return S("result")
+            raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND",
+                      fix=_suggest(e[1], [n for n in env]))
+        if k == "list":
+            return [S("list")] + [self.E(x, env) for x in e[1]] if e[1] else [S("nil"), S("?")]
+        if k == "bin":
+            op, a, b = e[1], self.E(e[2], env), self.E(e[3], env)
+            if op == "!=": return [S("not"), [S("="), a, b]]
+            return [S(BINOP[op]), a, b]
+        if k == "neg": return [S("-"), 0, self.E(e[1], env)]
+        if k == "not": return [S("not"), self.E(e[1], env)]
+        if k == "index": return [S("get"), self.E(e[1], env), self.E(e[2], env)]
+        if k == "field": return [S("field"), self.E(e[1], env), S(e[2])]
+        if k == "call": return self.call(e[1], e[2], env, e[3])
+        if k == "mcall":
+            name, args = e[2], e[3]
+            if name == "code": name = "str-code" if args else "code"
+            return self.call(name, [(None, e[1])] + args, env, e[4])
+        if k == "quant":
+            _, q, v, a, b, body, ln = e
+            if v in env: raise err(f"'{v}' is already bound", ln, code="E_SHADOW")
+            return [S(q), [S(v), self.E(a, env), self.E(b, env)], self.E(body, {**env, v: V(v, "let")})]
+        if k == "lambda":
+            _, ps, body, ln = e
+            env2 = dict(env)
+            for p in ps:
+                if p in env: raise err(f"lambda parameter '{p}' is already bound", ln, code="E_SHADOW")
+                env2[p] = V(p, "let")
+            return [S("lambda"), [S(p) for p in ps], self.block(body, env2, "value", None, None)]
+        if k == "if":
+            _, c, a, b, ln = e
+            if b is None: raise err("an if used as a value needs an else branch", ln)
+            return [S("if"), self.E(c, env), self.block(a, env, "value", None, None),
+                    self.block(b, env, "value", None, None)]
+        if k == "match":
+            _, sc, arms, ln = e
+            return [S("match"), self.E(sc, env)] + [self.arm(arm, env, "value", None, None) for arm in arms]
+        raise err(f"unsupported expression {k}", e[-1])
+
+    ALIASES = {"str_from_code": "str-from-code"}
+
+    def call(self, name, args, env, ln):
+        if name == "fail" and len(args) == 1: return [S("fail"), self.E(args[0][1], env)]
+        name = self.ALIASES.get(name, name)
+        out = [S(name)]
+        for n, a in args:
+            if n is not None: out.append(S(":" + n))
+            out.append(self.E(a, env))
+        return out
+
+    def arm(self, arm, env, mode, k, ret, want=None):
+        ctor, binders, body, ln = arm
+        env2 = dict(env)
+        for b in binders:
+            if b != "_":
+                if b in env: raise err(f"'{b}' is already bound", ln, code="E_SHADOW", fix="choose a fresh name")
+                env2[b] = V(b, "let")
+        return [S("case"), [S(ctor)] + [S(b) for b in binders], self.block(body, env2, mode, k, ret, want)]
+
+    # ---- blocks
+    def block(self, stmts, env, mode, k, ret, want=None):
+        """mode: 'value' (block's value is its last expression), 'io' (keep effects, value unit / k),
+        'var' (only compute k(env); expression statements other than fail are dropped). In var mode,
+        `want` names the surface variable whose final value k returns; unrelated statements are sliced away."""
+        stmts = push_returns(expand_iassign(stmts, self))
+        if mode == "var" and want is not None: stmts = slice_for(stmts, want)
+        return self.seq(stmts, 0, dict(env), mode, k, ret)
+
+    def seq(self, stmts, i, env, mode, k, ret):
+        if i == len(stmts):
+            return k(env) if k else S("unit")
+        st, last = stmts[i], i == len(stmts) - 1
+        kind, ln = st[0], st[-1]
+        nxt = lambda env2: self.seq(stmts, i + 1, env2, mode, k, ret)
+        if kind in ("let", "var"):
+            _, name, ty, val, _ = st
+            if name in env: raise err(f"'{name}' is already bound; shadowing is not allowed", ln, code="E_SHADOW",
+                                      fix=f"assign to it instead ({name} = ...)" if env[name].kind == "var"
+                                      else "choose a fresh name")
+            v = self.E(val, env)
+            if ty is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(ty, list):
+                v = mark([S("nil"), ty[1]], ln)
+            core = self.fresh(name) if any(x.core == name for x in env.values()) else name
+            return mark(let(core, v, nxt({**env, name: V(core, kind, ty)})), ln)
+        if kind == "assign":
+            _, name, val, _ = st
+            if name not in env: raise err(f"unknown variable '{name}'", ln, code="E_UNBOUND",
+                                          fix=f"declare it first: var {name} = ...")
+            if env[name].kind != "var":
+                raise err(f"cannot assign to '{name}': it is not a var", ln, fix=f"declare it with: var {name} = ...")
+            core = self.fresh(name)
+            return mark(let(core, self.E(val, env), nxt({**env, name: V(core, "var", env[name].ty)})), ln)
+        if kind == "return":
+            if ret is None: raise err("return is only allowed in a function body", ln)
+            return ret(self.E(st[1], env), env)
+        if kind == "expr" and st[1][0] in ("if", "match"):
+            return self.branch(st[1], stmts, i, env, mode, k, ret, last)
+        if kind == "expr":
+            e = st[1]
+            if mode == "value" and last: return self.E(e, env)
+            is_fail = e[0] == "call" and e[1] == "fail"
+            if mode == "var" and not is_fail: return nxt(env)
+            return mark([S("do"), self.E(e, env), nxt(env)], ln)
+        if kind == "while": return self.while_(st, stmts, i, env, mode, k, ret)
+        if kind == "for": return self.for_(st, stmts, i, env, mode, k, ret)
+        raise err(f"unsupported statement {kind}", ln)
+
+    def branch(self, e, stmts, i, env, mode, k, ret, last):
+        ln = e[-1]
+        if e[0] == "if":
+            parts = [(None, e[2]), (None, e[3] or [])]
+            build = lambda vals: [S("if"), self.E(e[1], env), vals[0], vals[1]]
+        else:
+            parts = [(arm, arm[2]) for arm in e[2]]
+            build = lambda vals: [S("match"), self.E(e[1], env)] + vals
+        def sub(arm, body, md, kk, want=None):
+            if arm is None: return self.block(body, env, md, kk, ret, want)
+            return self.arm((arm[0], arm[1], body, arm[3]), env, md, kk, ret, want)
+        if last or contains_return([("expr", e, ln)]):  # tail position: each branch continues to the end
+            if mode == "value" and e[0] == "if" and e[3] is None and not contains_return(e[2]):
+                return mark([S("do"), build([sub(a, b, "io", lambda en: S("unit")) for a, b in parts]), S("unit")], ln)
+            return mark(build([sub(a, b, mode, k) for a, b in parts]), ln)
+        # not in tail position: merge the variables the branches assign, keep their effects once
+        names = [n for n in assigned([("expr", e, ln)]) if n in env and env[n].kind == "var"]
+        has_fx = any(_has_effects(body) for _, body in parts)
+        out_env, lets = dict(env), []
+        if mode != "var" and has_fx:
+            lets.append((None, build([sub(a, b, "io", lambda en: S("unit")) for a, b in parts])))
+        elif mode == "var" and any(_has_fail(body) for _, body in parts):
+            lets.append((None, build([sub(a, b, "var", lambda en: S("unit")) for a, b in parts])))
+        for n in names:
+            core = self.fresh(n)
+            lets.append((core, build([sub(a, b, "var", lambda en, n=n: S(en[n].core), n) for a, b in parts])))
+            out_env[n] = V(core, "var", env[n].ty)
+        body = self.seq(stmts, i + 1, out_env, mode, k, ret)
+        for name, val in reversed(lets):
+            body = [S("do"), val, body] if name is None else let(name, val, body)
+        return mark(body, ln)
+
+    def infer_measure(self, cond, env, ln):
+        c = cond
+        while c[0] == "bin" and c[1] == "&&":
+            for side in (c[2], c[3]):
+                if side[0] == "bin" and side[1] in ("<", "<=", ">", ">="): c = side; break
+            else: break
+        if not (c[0] == "bin" and c[1] in ("<", "<=", ">", ">=")):
+            raise err("cannot infer a termination measure for this while loop", ln, code="E_MISSING_DECREASES",
+                      fix="add `decreases EXPR` after the condition: a non-negative Int that shrinks every iteration")
+        a, b = self.E(c[2], env), self.E(c[3], env)
+        if c[1] in ("<", "<="): a, b = b, a
+        m = [S("-"), a, b]
+        return [S("+"), m, 1] if c[1] in ("<=", ">=") else m
+
+    def while_(self, st, stmts, i, env, mode, k, ret, hide=()):
+        _, cond, invs, dec, body, ln = st
+        names = [n for n in assigned(body) if n in env]
+        for n in names:
+            if env[n].kind != "var":
+                raise err(f"cannot assign to '{n}' inside the loop: it is not a var", ln,
+                          fix=f"declare it with: var {n} = ...")
+        has_ret = contains_return(body)
+        if has_ret and ret is not None and getattr(ret, "in_loop", False):
+            raise err("return inside a nested loop is not supported", ln, fix="use a flag variable and exit both loops")
+        body = push_returns(expand_iassign(body, self))
+        has_fx = _has_effects(body)
+        lenv, lvars = dict(env), []
+        for n in names:
+            core = self.fresh(n)
+            lvars.append((core, env[n].ty if env[n].ty is not None else S("_"), S(env[n].core), n))
+            lenv[n] = V(core, "var", env[n].ty)
+        done = ret_v = io = None
+        if has_ret:
+            done, ret_v = self.fresh("done"), self.fresh("ret")
+            lvars += [(done, S("Bool"), False, None), (ret_v, [S("Option"), self.fn_ret], [S("None")], None)]
+        if has_fx:
+            io = self.fresh("io")
+            lvars.insert(0, (io, S("Unit"), S("unit"), None))
+        c = self.E(cond, lenv)
+        until = [S("not"), c]
+        if has_ret: until = [S("or"), S(done), until]
+        measure = self.E(dec, lenv) if dec is not None else self.infer_measure(cond, lenv, ln)
+        # straight-line prefix of the body -> `with` bindings shared by all next values
+        withs, wenv, j, direct = [], dict(lenv), 0, {}
+        prefix_len = 0
+        while prefix_len < len(body) and body[prefix_len][0] in ("let", "var", "assign"): prefix_len += 1
+        while j < len(body) and body[j][0] in ("let", "var", "assign"):
+            s2 = body[j]
+            later = body[j + 1:]
+            if s2[0] == "assign" and s2[1] in lenv and prefix_len == len(body) \
+                    and not any(s2[1] in reads(x) or (x[0] == "assign" and x[1] == s2[1]) for x in later):
+                direct[s2[1]] = self.E(s2[2], wenv)  # last update, read by nothing after: the next value itself
+            elif s2[0] == "assign":
+                core = self.fresh(s2[1]); withs.append([S(core), self.E(s2[2], wenv)])
+                wenv[s2[1]] = V(core, "var", wenv[s2[1]].ty)
+            else:
+                if s2[1] in wenv: raise err(f"'{s2[1]}' is already bound", s2[-1], code="E_SHADOW")
+                core = s2[1]; v = self.E(s2[3], wenv)
+                if s2[2] is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(s2[2], list):
+                    v = [S("nil"), s2[2][1]]
+                withs.append([S(core), v]); wenv[s2[1]] = V(core, s2[0], s2[2])
+            j += 1
+        rest = body[j:]
+        rest_assigned = set(assigned(rest)) | (set() if not contains_return(rest) else {"<ret>"})
+
+        def loop_ret(var):
+            def r(e, en):
+                if var == done: return True
+                if var == ret_v: return [S("Some"), e]
+                if var == io: return S("unit")
+                return S(en[lookup[var]].core)
+            r.in_loop = True
+            return r
+        lookup = {core: n for core, _, _, n in lvars if n is not None}
+        nexts = []
+        for core, _, _, n in lvars:
+            if n in direct and n not in rest_assigned:
+                nexts.append(direct[n]); continue
+            if core == io:
+                nexts.append(self.block(rest, wenv, "io", lambda en: S("unit"), loop_ret(core)))
+            elif (n is None and "<ret>" not in rest_assigned) or (n is not None and n not in rest_assigned
+                                                                and "<ret>" not in rest_assigned):
+                nexts.append(S(wenv[n].core) if n is not None else S(core))
+            else:
+                kk = (lambda en, n=n: S(en[n].core)) if n is not None else (lambda en, c2=core: S(c2))
+                nexts.append(self.block(rest, wenv, "var", kk, loop_ret(core), n))
+        after = {nm: v for nm, v in lenv.items() if nm not in hide}
+        result = self.seq(stmts, i + 1, after, mode, k, ret)
+        if has_ret:
+            r = self.fresh("r")
+            result = [S("match"), S(ret_v), [S("case"), [S("Some"), S(r)], ret(S(r), after)],
+                      [S("case"), [S("None")], result]]
+        if not lvars:  # a loop that changes nothing: still runs (for its termination/invariant checks)
+            dummy = self.fresh("tick")
+            lvars.append((dummy, S("Unit"), S("unit"), None)); nexts.append(S("unit"))
+        form = [S("loop"), [S("vars")] + [[S(cn), t, init] for cn, t, init, _ in lvars]]
+        if invs: form.append([S("invariant")] + [self.E(x, lenv) for x in invs])
+        form += [[S("decreases"), measure], [S("until"), until]]
+        if withs: form.append([S("with")] + withs)
+        form += [[S("next")] + nexts, [S("result"), result]]
+        return mark(form, ln)
+
+    def for_(self, st, stmts, i, env, mode, k, ret):
+        _, var, a, b, invs, body, ln = st
+        if var in env: raise err(f"'{var}' is already bound", ln, code="E_SHADOW")
+        if var in assigned(body): raise err(f"cannot assign to the loop variable '{var}'", ln)
+        n = self.n + 1
+        idx, end, coll = f"for_i{n}", f"for_end{n}", f"for_xs{n}"
+        self.n += 1
+        if b is None:  # for x in xs
+            loop_body = [("let", var, None, ("index", ("name", coll, ln), ("name", idx, ln), ln), ln)] + body
+            pre = [("let", coll, None, a, ln), ("let", end, None, ("call", "len", [(None, ("name", coll, ln))], ln), ln),
+                   ("var", idx, None, ("num", 0, ln), ln)]
+            ivar, hide = idx, (idx, end, coll)
+        else:
+            loop_body = body
+            pre = [("let", end, None, b, ln), ("var", var, None, a, ln)]
+            ivar, hide = var, (var, end)
+        wh = ("while", ("bin", "<", ("name", ivar, ln), ("name", end, ln), ln), invs, None,
+              loop_body + [("assign", ivar, ("bin", "+", ("name", ivar, ln), ("num", 1, ln), ln), ln)], ln)
+        # translate: pre-statements, then the while (hiding the helper names afterwards)
+        env2 = dict(env)
+        out_lets = []
+        for s2 in pre:
+            v = self.E(s2[3], env2)
+            out_lets.append((s2[1], v))
+            env2[s2[1]] = V(s2[1], s2[0])
+        core = self.while_(wh, stmts, i, env2, mode, k, ret, hide=hide)
+        for name, v in reversed(out_lets): core = [S("let"), S(name), v, core]
+        return mark(core, ln)
+
+
+def _has_effects(stmts):
+    for st in stmts:
+        if st[0] == "expr" and st[1][0] not in ("if", "match"): return True
+        if st[0] == "expr" and st[1][0] == "if" and (_has_effects(st[1][2]) or _has_effects(st[1][3] or [])): return True
+        if st[0] == "expr" and st[1][0] == "match" and any(_has_effects(a[2]) for a in st[1][2]): return True
+        if st[0] in ("while", "for") and _has_effects(st[4] if st[0] == "while" else st[5]): return True
+    return False
+
+
+def _has_fail(stmts):
+    for st in stmts:
+        if st[0] == "expr" and st[1][0] == "call" and st[1][1] == "fail": return True
+        if st[0] == "expr" and st[1][0] == "if" and (_has_fail(st[1][2]) or _has_fail(st[1][3] or [])): return True
+        if st[0] == "expr" and st[1][0] == "match" and any(_has_fail(a[2]) for a in st[1][2]): return True
+    return False
+
+
+def _suggest(name, cands):
+    import difflib
+    m = difflib.get_close_matches(name, cands, n=1)
+    return f"did you mean '{m[0]}'?" if m else None
+
+
+def translate(src):
+    """Surface source -> list of core top-level forms."""
+    LINES.clear(); ITEM_LINES.clear()
+    items = Parser(src).program()
+    for it in items:
+        if it[0] in ("fn", "test", "type"): ITEM_LINES[f"{it[0]}:{it[1]}"] = it[-1]
+    Translator.user_fns = {it[1] for it in items if it[0] == "fn"}
+    Translator.ctors = {c for it in items if it[0] == "type" for c, _ in it[2]}
+    forms = []
+    for it in items:
+        if it[0] == "module": forms.append([S("module"), S(it[1])])
+        elif it[0] == "type":
+            forms.append(mark([S("type"), S(it[1])] + [[S(c)] + [[S(f), t] for f, t in fs] for c, fs in it[2]], it[3]))
+        elif it[0] == "test":
+            tr = Translator()
+            forms.append(mark([S("test"), S(it[1]), tr.block(it[2], {}, "value", None, None)], it[3]))
+        else:
+            _, name, params, rett, cl, body, ln = it
+            tr = Translator(fn_ret=rett)
+            env = {p: V(p, "param", t) for p, t in params}
+            fn_ret = lambda e, en: e
+            f = [S("fn"), S(name), [S("params")] + [[S(p), t] for p, t in params], [S("returns"), rett],
+                 [S("effects")] + [S(x) for x in cl["effects"]]]
+            if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
+            if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
+            if cl["domain"]: f.append([S("domain")] + [[S(p), lo, hi] for p, lo, hi in cl["domain"]])
+            if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
+            f.append([S("body"), tr.block(body, env, "value", None, fn_ret)])
+            forms.append(mark(f, ln))
+    return forms

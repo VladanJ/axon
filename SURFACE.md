@@ -1,0 +1,145 @@
+# Axon surface syntax (`.axs`)
+
+A familiar, Rust/Python-like way to write Axon. It translates to core Axon (the S-expressions in SPEC.md),
+which remains the verified, hashed form. Every tool works on `.axs` files directly (`check`, `test`, `mutate`,
+`context`, `render`, `rust`), and diagnostics report **surface line numbers**.
+
+```rust
+type Found = At(index: Int) | Missing
+
+fn bsearch(xs: List<Int>, key: Int) -> Found
+    requires is_sorted(xs)
+    ensures match result { At(i) => xs[i] == key, Missing => !xs.contains(key) }
+{
+    var lo = 0
+    var hi = xs.len()
+    while lo < hi {                      // termination measure inferred: hi - lo
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] == key { return At(mid) }
+        if xs[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    Missing
+}
+
+test found: bsearch([1, 3, 5, 7], 5) == At(2)
+```
+
+## Items
+
+```rust
+module name                                  // optional
+type Shape = Circle(r: Int) | Rect(w: Int, h: Int) | Empty     // sum type
+type Point { x: Int, y: Int }                // record: one constructor named like the type
+fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
+    requires a >= 0                          // optional clauses, one per line, before `{`
+    ensures result != None
+    effects io                               // default: pure. Others: io, fail
+    domain a in 0..100                       // property-test inputs for Int / List<Int> params
+    doc "text"
+{ body }
+test name: expression                        // or: test name { statements; final Bool expression }
+```
+
+Types: `Int` (64-bit in compiled code; overflow is an error), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
+`Option<T>`, and declared types. Comments: `// ...`.
+
+## Statements (inside `{ }`, one per line or separated by `;`)
+
+| Statement | Meaning |
+|---|---|
+| `let x = e` / `let x: T = e` | Immutable binding |
+| `var x = e` / `var x: T = e` | Variable that may be reassigned |
+| `x = e`, `x += e`, `x -= e`, `x *= e` | Reassign a `var` (assigning a `let` or a parameter is an error) |
+| `xs[i] = e` | Replace element i of a `var` list (in place in compiled code) |
+| `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last |
+| `if c { ... } else if d { ... } else { ... }` | Statement or expression |
+| `match e { Ctor(a, b) => ..., Other => ... }` | Must list **every** constructor; no catch-all `_ =>` arm |
+| `while cond { ... }` | Optionally followed by `invariant e` and `decreases e` lines before `{` |
+| `for i in a..b { ... }` | i = a, a+1, ..., b-1 (bounds evaluated once) |
+| `for x in xs { ... }` | Each element of a list |
+| `return e` | Also inside loops (but not inside a loop nested in another loop) |
+| `fail("message")` | The `fail` effect (declare `effects fail`) |
+| any expression | e.g. `print(s)` (declare `effects io`) |
+
+The **last expression** of a block is its value (no `return` needed). Names cannot be redeclared: a second
+`let x` in scope is an error. Use `var` + assignment instead.
+
+### Loops and termination
+
+Every loop must provably terminate. For `for` loops this is automatic. For `while`, a **measure** is
+inferred from the first comparison in the condition (`a < b` → `b - a`, `a <= b` → `b - a + 1`,
+`a > b` → `a - b`, `a >= b` → `a - b + 1`). Each iteration checks that the measure is ≥ 0 and strictly
+decreases, so an infinite loop is reported at the first stuck iteration, with the loop state. If the condition
+has no usable comparison (e.g. `while i != n` or `while !done`), write one explicitly:
+
+```rust
+while !done && i < xs.len() { ... }          // inferred from `i < xs.len()`
+while i != n decreases n - i { ... }         // explicit
+while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked every iteration
+```
+
+`var xs = []` works when the loop body shows the element type (e.g. `xs.push(1)`); otherwise annotate:
+`var xs: List<Int> = []`.
+
+## Expressions
+
+| Syntax | Meaning |
+|---|---|
+| `+ - *` | Integer arithmetic; `+` also concatenates strings |
+| `/ %` | Integer division and remainder **truncating toward zero**, like Rust/C. Floor versions: `div(a, b)`, `mod(a, b)` |
+| `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
+| `&& \|\| !` | Boolean logic (short-circuit) |
+| `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
+| `p.x` | Record field |
+| `x.f(args)` | Method style: same as `f(x, args)` (works for library and your own functions) |
+| `f(a: 1, b: 2)` | Named arguments, any order |
+| `[1, 2, 3]`, `[]` | List literals |
+| `'a'` | A 1-character `Str` (escapes `\n \t \r \\ \' \" \0`) |
+| `Some(x)`, `None` | Option values; inspect with `match` or `unwrap_or` / `is_some` |
+| `if c { a } else { b }` | Conditional expression (else required) |
+| `match e { ... }` | Match expression |
+| `\|x\| x * 2`, `\|acc, x\| acc + x`, `\|x\| { ... }` | Lambdas: only as the last argument of `map`, `filter`, `fold`, `any`, `all`, `count`, `position` |
+| `forall i in a..b: cond`, `exists i in a..b: cond` | Quantifiers (mainly for contracts) |
+| `result` | The return value, inside `ensures` |
+
+### Named arguments
+
+If a function has **two or more parameters of the same type**, calls must name them, because swapping them would
+still type-check: `clamp(x: v, lo: 0, hi: 10)`. Positional calls are still fine when every argument of the shared
+type is a variable with the parameter's name (`clamp(x, lo, hi)`), and in tests when all arguments are literals.
+The error message contains the rewritten call.
+
+## Library
+
+Lists (`xs.f(...)`): `len`, `push(x)`, `pop()`, `last()`, `set(i, x)`, `slice(a, b)`, `contains(x)`,
+`find(x) -> Option<Int>`, `sort()` (Int or Str), `reverse()`, `sum()`, `map(f)`, `filter(p)`, `fold(init, f)`,
+`any(p)`, `all(p)`, `count(p)`, `position(p) -> Option<Int>`; `range(n)`, `range(a, b)`.
+
+Strings (`s.f(...)`): `len`, `s[i]`, `slice(a, b)`, `contains(sub)`, `find(sub) -> Option<Int>`, `split(sep)`
+(keeps empty parts: `"a  b".split(" ")` → `["a", "", "b"]`), `trim()` (spaces only), `starts_with(p)`,
+`ends_with(p)`, `upper()`, `lower()` (ASCII), `chars()`, `reverse()`, `parse_int() -> Option<Int>` (strict:
+optional `-`, ASCII digits, fits in 64 bits), `code()` (code point of a 1-char string), `s.code(i)` (code point
+at index i), `is_digit()`, `is_alpha()`, `is_space()`, `is_upper()`, `is_lower()` (ASCII; true if non-empty and
+all characters match); `xs.join(sep)` for `List<Str>`; `to_str(x)` for any value; `str_from_code(n)`.
+
+Numbers: `abs`, `min(a, b)`, `max(a, b)`, `div`, `mod`. Options: `unwrap_or(o, default)`, `is_some`, `is_none`.
+
+Every partial operation has a checked precondition (index in range, divisor ≠ 0, non-empty list for
+`pop`/`last`, ...). Violations are reported with the failing values, never as undefined behaviour.
+
+## How it maps to core Axon (why it is still safe)
+
+Values are immutable. `var` and assignment translate to fresh immutable bindings; loops translate to Axon's
+verified `loop` form (all loop variables updated simultaneously, with a mandatory termination measure, here
+inferred). `return` inside a loop becomes an exit flag. The Rust backend turns this back into in-place updates,
+so the generated code is as fast as hand-written loops. Use `axon.py render FILE` or read the core form to see
+the translation.
+
+## Tools
+
+```sh
+python3 axon.py test   FILE.axs     # type check, unit tests, property tests of contracts (with surface line numbers)
+python3 axon.py mutate FILE.axs     # mutation testing: changes to your code that no test/contract notices
+python3 axon.py check  FILE.axs     # type and effect check only
+python3 axon.py rust   FILE.axs OUT # compile to a Rust crate
+```

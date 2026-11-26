@@ -4,6 +4,41 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.8: easier to write (surface syntax)
+
+Motivation: asked whether Axon was easier to write, the honest answer was no. Prefix syntax, no standard
+library and per-loop ceremony cost about 2× the tokens of Rust. These changes target exactly those costs.
+
+- **Surface syntax** (`axon_surface.py`, `.axs` files, guide in SURFACE.md):
+  - `let`/`var`, assignment (`=`, `+=`, `xs[i] = e`, `xs.push(e)`), `if`/`else if`, `match` (statements or
+    expressions), `while` (optional `invariant`/`decreases`), `for i in a..b`, `for x in xs`, `return`
+    (also inside loops);
+  - infix operators with `/ %` truncating like Rust, method calls `x.f(...)`, named arguments `f(a: 1)`;
+  - lambdas `|x| ...`, list literals, character literals, records `type P { x: Int }` with `p.x`, `forall`/`exists`.
+  - It translates to the unchanged core: SSA for variables, the verified `loop` for loops, and dependency slicing
+    so each loop variable's next value only contains the statements it depends on.
+  - Diagnostics carry surface line numbers, contracts are printed in surface notation, and fixes are written as
+    surface code.
+- **Core additions:**
+  - `(Option T)` with `Some`/`None`;
+  - unknown element types (`(nil ?)`, `(None)`) fixed by context;
+  - inferred loop-variable types (`_`), refined from `next` values;
+  - lambdas for `map`/`filter`/`fold`/`any`/`all`/`count`/`position` (effects flow to the call);
+  - record field access and constructors named like their type;
+  - a generic library: `contains`, `find`, `sort`, `reverse`, `sum`, `chars`, `split`, `join`, `trim`,
+    `starts_with`, `ends_with`, `upper`, `lower`, `parse_int`, `is_digit`/`is_alpha`/..., `to_str`,
+    `unwrap_or`, `is_some`, `is_none`, `abs`, `range(a, b)`;
+  - `len`/`get`/`slice`/`+`/`<` on strings.
+- **Relaxed named arguments:** positional calls are allowed when same-typed arguments are variables named like
+  their parameters, or literal constructor values in tests.
+- **Inferred ceremony:** `while` termination measures from the condition; element types of `var xs = []` from
+  `push`/`set`.
+- **Rust backend:** all of the above (closures for lambdas, `Option<T>`, string overloads). A last assignment
+  becomes the loop's next value directly, and `let` values count as borrows in the move analysis, so the
+  surface insertion sort runs in Vec mode, **on par with C** (0.25 s vs 0.33 s at N=50,000).
+- **Verified:** the new examples `surface.axs` and `surface_more.axs`; all 8 example files pass in the
+  interpreter, in differential tests against compiled Rust (1,675 cases, 0 mismatches), and as Rust test suites.
+
 ## v0.7: benchmark, round 2 and conclusions
 
 - **Round 2**: 7 novel, specification-dense tasks (dates, CSV, SemVer, glob, FIFO accounting, strict Roman

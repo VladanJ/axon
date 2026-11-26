@@ -11,7 +11,8 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 """
 import os
 from axon import (Sym, Str, AxError, TYPES, Hasher, tstr, parse_type, loop_parts, resolve_args,
-                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T)
+                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
+                  HOF, LIB, ctors_of)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -60,6 +61,10 @@ impl<T: AxShow> AxShow for Vec<T> {{
 impl<T: AxShow + ?Sized> AxShow for Rc<T> {{
     fn show_v(&self) -> String {{ (**self).show_v() }}
     fn show_top(&self) -> String {{ (**self).show_top() }}
+}}
+
+impl<T: AxShow> AxShow for Option<T> {{
+    fn show_v(&self) -> String {{ match self {{ Some(v) => format!("(Some {{}})", v.show_v()), None => "(None)".to_string() }} }}
 }}
 
 pub fn ax_show<T: AxShow + ?Sized>(x: &T) -> Rc<str> {{ Rc::from(x.show_top()) }}
@@ -127,7 +132,7 @@ pub fn ax_str_sub(s: &str, a: i64, b: i64) -> Rc<str> {{
     else {{ Rc::from(s.chars().skip(a as usize).take((b - a) as usize).collect::<String>()) }}
 }}
 pub fn ax_str_split(s: &str, sep: &str) -> Rc<Vec<Rc<str>>> {{
-    if sep.is_empty() {{ ax_str_fail("str-split", "separator is not empty") }}
+    if sep.is_empty() {{ ax_str_fail("split", "separator is not empty") }}
     Rc::new(s.split(sep).map(Rc::from).collect())
 }}
 pub fn ax_str_join(xs: &[Rc<str>], sep: &str) -> Rc<str> {{
@@ -173,6 +178,24 @@ pub fn ax_slice<T: Clone>(xs: &[T], a: i64, b: i64) -> Rc<Vec<T>> {{
     }}
     Rc::new(xs[a as usize..b as usize].to_vec())
 }}
+pub fn ax_range2(a: i64, b: i64) -> Rc<Vec<i64>> {{ Rc::new((a..b).collect()) }}
+pub fn ax_sort<T: Ord + Clone>(xs: &[T]) -> Rc<Vec<T>> {{ let mut v = xs.to_vec(); v.sort(); Rc::new(v) }}
+pub fn ax_reverse<T: Clone>(xs: &[T]) -> Rc<Vec<T>> {{ Rc::new(xs.iter().rev().cloned().collect()) }}
+pub fn ax_s_reverse(s: &str) -> Rc<str> {{ Rc::from(s.chars().rev().collect::<String>()) }}
+pub fn ax_sum(xs: &[i64]) -> i64 {{ xs.iter().fold(0i64, |a, b| a + b) }}
+pub fn ax_chars(s: &str) -> Rc<Vec<Rc<str>>> {{ Rc::new(s.chars().map(|c| Rc::from(c.to_string())).collect()) }}
+pub fn ax_s_contains(s: &str, sub: &str) -> bool {{ s.contains(sub) }}
+pub fn ax_s_find(s: &str, sub: &str) -> Option<i64> {{ s.find(sub).map(|b| s[..b].chars().count() as i64) }}
+pub fn ax_l_find<T: PartialEq>(xs: &[T], x: &T) -> Option<i64> {{ xs.iter().position(|e| e == x).map(|i| i as i64) }}
+pub fn ax_upper(s: &str) -> Rc<str> {{ Rc::from(s.to_ascii_uppercase()) }}
+pub fn ax_lower(s: &str) -> Rc<str> {{ Rc::from(s.to_ascii_lowercase()) }}
+pub fn ax_parse_int(s: &str) -> Option<i64> {{ ax_str_to_int(s).first().copied() }}
+fn ax_all_chars(s: &str, f: fn(&char) -> bool) -> bool {{ !s.is_empty() && s.chars().all(|c| f(&c)) }}
+pub fn ax_is_digit(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_digit) }}
+pub fn ax_is_alpha(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_alphabetic) }}
+pub fn ax_is_space(s: &str) -> bool {{ ax_all_chars(s, |c| matches!(c, ' ' | '\t' | '\n' | '\r')) }}
+pub fn ax_is_upper(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_uppercase) }}
+pub fn ax_is_lower(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_lowercase) }}
 pub fn ax_range(n: i64) -> Rc<Vec<i64>> {{
     if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0 (n = {{}})", n); }}
     Rc::new((0..n).collect())
@@ -217,7 +240,9 @@ def rty(t):
     if t == "Bool": return "bool"
     if t == "Str": return "Rc<str>"
     if t == "Unit": return "()"
+    if t in ("?", "Never"): return "_"  # let Rust infer
     if t[0] == "List": return f"Rc<Vec<{rty(t[1])}>>"
+    if t[0] == "Option": return f"Option<{rty(t[1])}>"
     return t[1]
 
 
@@ -243,6 +268,9 @@ def uses(name, e):
     h = e[0]
     if h == "if": return uses(name, e[1]) + max(uses(name, e[2]), uses(name, e[3]))
     if h == "match": return uses(name, e[1]) + max([uses(name, c[2]) for c in e[2:]] or [0])
+    if h == "lambda": return 2 if uses(name, e[2]) else 0  # a lambda body runs repeatedly
+    if h == "let":  # a let value is fully evaluated (borrows end) before its body may move the name
+        return (0 if borrow_only(name, e[2]) else uses(name, e[2])) + uses(name, e[3])
     if h in ("forall", "exists"):
         return uses(name, e[1][1]) + uses(name, e[1][2]) + (2 if uses(name, e[2]) else 0)
     if h == "loop":
@@ -364,6 +392,23 @@ class RustGen:
         if h in ("and", "or"):
             return "(" + f" {'&&' if h == 'and' else '||'} ".join(E(x)[0] for x in e[1:]) + ")", "Bool"
         if h == "not": return f"(!{E(e[1])[0]})", "Bool"
+        if h == "Some":
+            c, t = E(e[1]); return f"Some({c})", ("Option", t)
+        if h == "None": return "None", ("Option", "?")
+        if h == "field":
+            scrut, st = self.ref(e[1], env, mv)
+            (cname, fields), = TYPES[st[1]].items()
+            vs = [f"__f{i}" for i in range(len(fields))]
+            k = [f for f, _ in fields].index(e[2])
+            ft = fields[k][1]
+            get = f"(**{vs[k]}).clone()" if is_adt(ft) else f"{vs[k]}.clone()"
+            return f"(match {scrut} {{ {st[1]}::{cname}({', '.join(vs)}) => {get} }})", ft
+        if h in HOF and h not in self.mod.fns: return self.emit_hof(e, env, mv)
+        if h in LIB and h not in self.mod.fns: return self.emit_lib(e, env, mv)
+        if h == "+" and self.ref(e[1], env, mv)[1] == "Str":  # string concatenation
+            acc = self.ref(e[1], env, mv)[0]
+            for x in e[2:]: acc = f"&ax_concat({acc}, {self.ref(x, env, mv)[0]})"
+            return acc[1:], "Str"
         if h in ARITH: return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", "Int"
         if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h == "last":
@@ -371,7 +416,8 @@ class RustGen:
             return f"ax_last({xs})", t[1]
         if h == "slice":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
-            return f"ax_slice({xs}, {E(e[2])[0]}, {E(e[3])[0]})", t
+            fn_ = "ax_str_sub" if t == "Str" else "ax_slice"
+            return f"{fn_}({xs}, {E(e[2])[0]}, {E(e[3])[0]})", t
         if h == "pop" and isinstance(e[1], Sym) and e[1] in self.vec:
             c, t = self.emit_vec(e, env, mv)
             return f"Rc::new({c})", t
@@ -387,9 +433,12 @@ class RustGen:
             return f"ax_concat({self.ref(e[1], env, mv)[0]}, {self.ref(e[2], env, mv)[0]})", "Str"
         if h == "show": return f"ax_show({self.ref(e[1], env, mv)[0]})", "Str"
         if h == "print": return f'{{ println!("{{}}", {self.ref(e[1], env, mv)[0]}); }}', "Unit"
-        if h == "len": return f"ax_len({self.ref(e[1], env, mv, slice_ok=True)[0]})", "Int"
+        if h == "len":
+            xs, t = self.ref(e[1], env, mv, slice_ok=True)
+            return f"{'ax_str_len' if t == 'Str' else 'ax_len'}({xs})", "Int"
         if h == "get":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
+            if t == "Str": return f"ax_str_char({xs}, {E(e[2])[0]})", "Str"
             return f"ax_get({xs}, {E(e[2])[0]})", t[1]
         if h in ("push", "set") and isinstance(e[1], Sym) and e[1] in self.vec:
             c, t = self.emit_vec(e, env, mv)
@@ -397,6 +446,7 @@ class RustGen:
         if h == "push":
             (xs, t), (x, _) = E(e[1]), E(e[2])
             return f"ax_push({xs}, {x})", t
+        if h == "range" and len(e) == 3: return f"ax_range2({E(e[1])[0]}, {E(e[2])[0]})", ("List", "Int")
         if h == "range": return f"ax_range({E(e[1])[0]})", ("List", "Int")
         if h in ("min", "max"): return f"std::cmp::{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h in STR_BUILTINS:
@@ -419,6 +469,56 @@ class RustGen:
             return f"{tn}::{h}(" + ", ".join(args) + ")", ret
         return f"{ident(h)}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
 
+    def emit_hof(self, e, env, mv):
+        h, lam = e[0], e[-1]
+        xs, xt = self.ref(e[1], env, mv, slice_ok=True)
+        el = xt[1]
+        params = lam[1]
+        if h == "fold":
+            init, it = self.emit(e[2], env, mv)
+            acc, x = params
+            body, bt = self.emit(lam[2], {**env, acc: it, x: el},
+                                 {n for n in (acc, x) if uses(n, lam[2]) == 1})
+            at = join(it, bt)
+            return (f"({xs}).iter().fold({init}, |{ident(acc)}: {rty(at)}, __x| {{ let {ident(x)}: {rty(el)} = "
+                    f"__x.clone(); {body} }})"), at
+        x = params[0]
+        body, bt = self.emit(lam[2], {**env, x: el}, {x} if uses(x, lam[2]) == 1 else set())
+        bind = f"let {ident(x)}: {rty(el)} = (*__x).clone();"
+        it = f"({xs}).iter()"
+        if h == "map": return f"Rc::new({it}.map(|__x| {{ let {ident(x)}: {rty(el)} = __x.clone(); {body} }}).collect::<Vec<_>>())", ("List", bt)
+        if h == "filter": return f"Rc::new({it}.filter(|__x| {{ {bind} {body} }}).cloned().collect::<Vec<_>>())", xt
+        if h in ("any", "all"): return f"{it}.{h}(|__x| {{ let {ident(x)}: {rty(el)} = __x.clone(); {body} }})", "Bool"
+        if h == "count": return f"({it}.filter(|__x| {{ {bind} {body} }}).count() as i64)", "Int"
+        return f"{it}.position(|__x| {{ let {ident(x)}: {rty(el)} = __x.clone(); {body} }}).map(|i| i as i64)", ("Option", "Int")
+
+    def emit_lib(self, e, env, mv):
+        h = e[0]
+        R = lambda i: self.ref(e[i], env, mv, slice_ok=True)
+        E = lambda i: self.emit(e[i], env, mv)
+        if h in ("contains", "find"):
+            (a, at), (b, _) = R(1), R(2)
+            if at == "Str": return (f"ax_s_{h}({a}, {b})", "Bool" if h == "contains" else ("Option", "Int"))
+            if h == "contains": return f"({a}).contains({b})", "Bool"
+            return f"ax_l_find({a}, {b})", ("Option", "Int")
+        if h == "sort": a, t = R(1); return f"ax_sort({a})", t
+        if h == "reverse":
+            a, t = R(1); return (f"ax_s_reverse({a})" if t == "Str" else f"ax_reverse({a})"), t
+        if h == "sum": return f"ax_sum({R(1)[0]})", "Int"
+        if h == "chars": return f"ax_chars({R(1)[0]})", ("List", "Str")
+        if h == "split": return f"ax_str_split({R(1)[0]}, {R(2)[0]})", ("List", "Str")
+        if h == "join": return f"ax_str_join({R(1)[0]}, {R(2)[0]})", "Str"
+        if h == "trim": return f"ax_str_trim({R(1)[0]})", "Str"
+        if h in ("upper", "lower"): return f"ax_{h}({R(1)[0]})", "Str"
+        if h in ("starts_with", "ends_with"): return f"({R(1)[0]}).{h}(&*{E(2)[0]})", "Bool"
+        if h == "parse_int": return f"ax_parse_int({R(1)[0]})", ("Option", "Int")
+        if h.startswith("is_") and h not in ("is_some", "is_none"): return f"ax_{h}({R(1)[0]})", "Bool"
+        if h == "to_str": return f"ax_show({R(1)[0]})", "Str"
+        if h == "abs": return f"({E(1)[0]}).abs()", "Int"
+        if h in ("is_some", "is_none"): return f"({R(1)[0]}).{h}()", "Bool"
+        (o, ot), (d, dt) = E(1), E(2)  # unwrap_or
+        return f"({o}).unwrap_or({d})", join(ot[1], dt)
+
     def emit_loop(self, e, env, mv, want_vec=False):
         lvars, cl = loop_parts(e, "")
         names = [n for n, _, _, _ in lvars]
@@ -438,7 +538,7 @@ class RustGen:
         lines = ["{"]
         env2, unboxed = dict(env), set()
         for (n, t, init, _), nx in zip(lvars, nexts):
-            ty = parse_type(t, "")
+            ty = self.emit(init, env, mv)[1] if t == "_" else parse_type(t, "")
             if unboxable(n, ty, nx):
                 unboxed.add(n)
                 lines.append(f"let mut {ident(n)}: Vec<{rty(ty[1])}> = {self.emit_vec(init, env, mv)[0]};")
@@ -501,16 +601,17 @@ class RustGen:
 
     def emit_match(self, e, env, mv):
         scrut, st = self.ref(e[1], env, mv)
+        opt = st[0] == "Option"
         tn, arms, rt = st[1], [], "Never"
         for c in e[2:]:
             ctor, binders, body = case_parts(c, "")
-            fields = TYPES[tn][ctor]
-            pat = f"{tn}::{ctor}" + ("(" + ", ".join("_" if b == "_" else ident(b) for b in binders) + ")"
-                                     if fields else "")
+            fields = ctors_of(st)[ctor]
+            pat = ("" if opt else f"{tn}::") + ctor + ("(" + ", ".join("_" if b == "_" else ident(b) for b in binders) + ")"
+                                                      if fields else "")
             binds, env2, mv2 = [], dict(env), set(mv)
             for b, (_, ft) in zip(binders, fields):
                 if b == "_": continue
-                src = f"(**{ident(b)}).clone()" if is_adt(ft) else f"{ident(b)}.clone()"
+                src = f"(**{ident(b)}).clone()" if is_adt(ft) and not opt else f"{ident(b)}.clone()"
                 binds.append(f"let {ident(b)}: {rty(ft)} = {src};")
                 env2[b] = ft
                 if uses(b, body) == 1: mv2.add(b)

@@ -1,4 +1,7 @@
-# Axon language specification (prototype v0.6)
+# Axon language specification (prototype v0.8)
+
+> This is the **core** language: the canonical, hashed, verified form. Most code is easier to write in the
+> **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files), which translates to this core.
 
 ## 1. Lexical
 
@@ -31,7 +34,7 @@
 
 ## 3. Types
 
-`Int | Bool | Str | Unit | (List T) | Name`, where `Name` is a declared type. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Bool | Str | Unit | (List T) | (Option T) | Name`, where `Name` is a declared type. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -40,7 +43,7 @@
 (type Tree  (Leaf) (Node (left Tree) (value Int) (right Tree)))   ; recursive types allowed
 ```
 
-- Type and constructor names must be **capitalized**. Function names must not collide with them.
+- Type and constructor names must be **capitalized**. Function names must not collide with them. A single-constructor type may name its constructor like the type (a record): `(type Point (Point (x Int) (y Int)))`, with fields read by `(field p x)`.
 - Constructors are globally unique within a module. Field names are unique within a constructor.
 - A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
 - The named-argument rule (§4.2) applies to constructors exactly as to functions.
@@ -62,6 +65,8 @@
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
 | `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
 | `(fail MSG)` | Never | MSG:Str; adds effect `fail` |
+| `(field E NAME)` | the field's type | E must be a record (one constructor) |
+| `(lambda (X...) BODY)` | n/a | Only as the last argument of `map filter fold any all count position`; parameter types come from the list; `fail` not allowed inside |
 | `(list E1 ... En)` | (List T) | n ≥ 1, all elements of type T |
 | `(nil T)` | (List T) | Empty list (type is explicit) |
 | `(F ARGS...)` | F's return type | User function or constructor; adds F's declared effects; see §4.2 |
@@ -103,6 +108,14 @@
 | `str-lt` | Str Str → Bool | | Code-point (lexicographic) order |
 | `print` | Str → Unit | | `io` |
 
+**Library (v0.8)**, not reserved (a user function with the same name takes precedence): `map`, `filter`,
+`fold` (init, then `(lambda (acc x) ...)`), `any`, `all`, `count`, `position` (→ `(Option Int)`), `contains`,
+`find` (→ `(Option Int)`; lists and substrings), `sort` (Int or Str lists), `reverse`, `sum`, `chars`, `split`,
+`join`, `trim`, `starts_with`, `ends_with`, `upper`, `lower`, `parse_int` (→ `(Option Int)`), `is_digit`,
+`is_alpha`, `is_space`, `is_upper`, `is_lower` (ASCII), `to_str`, `unwrap_or`, `is_some`, `is_none`, `abs`.
+`len`, `get` and `slice` also accept strings (code points); `+` concatenates strings; `< <= > >=` compare
+strings by code point; `range` also takes `(range a b)`.
+
 Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or forall exists`), `_`, `unit` and `result` are reserved.
 
 All string operations work on Unicode code points, never bytes, so slicing can never produce invalid text. String literals support exactly four escapes: `\\`, `\"`, `\n`, `\t`; every other character, including non-ASCII, is written as-is. Diagnostics and `show` print strings the same way, so they can be pasted back into source.
@@ -135,7 +148,7 @@ A call to a user function or constructor is either **positional** `(f a b)` or *
  "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
 ```
 
-Callees whose parameter types are all distinct may be called either way. **Exception:** inside a `(test ...)` form, a call whose arguments are all literals may be positional. A swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
+Callees whose parameter types are all distinct may be called either way. Positional calls are also accepted when every argument of a shared type is a variable named exactly like its parameter (`(clamp x lo hi)`). **Exception:** inside a `(test ...)` form, a call whose arguments are all literals may be positional. A swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
 
 ### 4.3 Pattern matching
 

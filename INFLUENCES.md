@@ -193,6 +193,18 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 |---|---|
 | Purely functional updates that reuse memory in place when the value is uniquely referenced (Koka's Perceus, Lean 4's reset/reuse) | The Rust backend moves each variable into its last use and implements `push` with `Rc::make_mut`: in place when the count is 1, a copy only when the list is shared |
 
+## Surface syntax (v0.8): Rust, Swift, Kotlin, Python; SSA compilers
+
+| Borrowed | In Axon |
+|---|---|
+| Rust/Swift-style blocks, `let`/`var`, `fn ... -> T`, `match` arms with `=>`, closures `\|x\| ...` | `.axs` surface syntax |
+| Swift's argument labels at call sites, `name: value` | Named arguments `f(lo: 0, hi: 9)` |
+| Kotlin/Rust method-call syntax for free functions (extension functions, UFCS) | `x.f(a)` means `f(x, a)` |
+| Rust's truncating `/` and `%` | Surface `/ %` map to `quot`/`rem` |
+| Static single assignment (SSA) form from compilers (Cytron et al.) | `var` and assignment are translated to fresh immutable bindings |
+| Program slicing (Weiser) | Each loop variable's next value is computed from only the statements it depends on |
+| Dafny's inference of `decreases` for simple loops | Termination measures inferred from the loop condition |
+
 ## Anti-influences: things C, C++, JavaScript and Java taught me *not* to do
 
 | Source | Problem | Axon's answer |

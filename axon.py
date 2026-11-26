@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Axon prototype: parser, type/effect checker, interpreter with contracts,
 content hasher, property tester and optional renderer. No dependencies."""
-import sys, json, hashlib, random, difflib, signal, time, functools
+import sys, json, hashlib, random, difflib, signal, time, functools, re
 
 sys.setrecursionlimit(50000)
 
@@ -132,6 +132,9 @@ class Con:
 
 def parse_type(t, path):
     if isinstance(t, Sym) and t in BASE: return str(t)
+    if isinstance(t, Sym) and t == "?": return "?"  # unknown element type of [] / None, fixed by context
+    if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "Option":
+        return ("Option", parse_type(t[1], path))
     if isinstance(t, Sym) and t in TYPES: return ("Adt", str(t))
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
         return ("List", parse_type(t[1], path))
@@ -142,7 +145,11 @@ def parse_type(t, path):
 
 def tstr(t):
     if isinstance(t, str): return t
-    return t[1] if t[0] == "Adt" else f"(List {tstr(t[1])})"
+    if t[0] == "Adt": return t[1]
+    return f"({t[0]} {tstr(t[1])})"
+
+
+def has_hole(t): return t == "?" or (isinstance(t, tuple) and t[0] in ("List", "Option") and has_hole(t[1]))
 
 
 def is_kw(x): return isinstance(x, Sym) and x.startswith(":") and len(x) > 1
@@ -154,9 +161,13 @@ def needs_named(params):
 
 
 def is_literal(x):
+    """Literal data: numbers, strings, lists, constructor applications of literals (keywords allowed)."""
     if isinstance(x, (bool, int, Str)): return True
-    return isinstance(x, list) and bool(x) and x[0] in ("list", "nil") and all(is_literal(y) for y in x[1:] if not
-                                                                              (x[0] == "nil"))
+    if not (isinstance(x, list) and x and isinstance(x[0], Sym)): return False
+    if x[0] == "nil": return True
+    if x[0] in ("list", "Some", "None") or x[0] in CTORS or x[0] == "-":
+        return all(is_kw(y) or is_literal(y) for y in x[1:])
+    return False
 
 
 def resolve_args(e, params, path, who, allow_positional=False):
@@ -181,13 +192,25 @@ def resolve_args(e, params, path, who, allow_positional=False):
     if len(args) != len(params):
         raise AxError("E_ARITY", f"'{who}' takes {len(params)} argument(s), got {len(args)}", path,
                       parameters=[f"{n}: {tstr(t)}" for n, t in params])
-    if needs_named(params) and not allow_positional:
+    base = lambda a: re.sub(r"__\d+$", "", str(a)) if isinstance(a, Sym) else None
+    shared_ok = all(base(a) == n for a, (n, t) in zip(args, params) if [x for _, x in params].count(t) > 1)
+    if needs_named(params) and not allow_positional and not shared_ok:
         shared = sorted({tstr(t) for _, t in params if [x for _, x in params].count(t) > 1})
-        call = "(" + who + " " + " ".join(f":{n} {show(a)}" for n, a in zip(names, args)) + ")"
+        if SURFACE["on"]:
+            call = f"{who}(" + ", ".join(f"{n}: {strip(rx(a))}" for n, a in zip(names, args)) + ")"
+        else:
+            call = "(" + who + " " + " ".join(f":{n} {show(a)}" for n, a in zip(names, args)) + ")"
         raise AxError("E_NAMED_REQUIRED", f"'{who}' has several parameters of type {', '.join(shared)}; "
                       "positional arguments could be swapped without a type error", path,
                       fix=f"write {call}  (check that each value goes to the intended parameter)")
     return [(a, f"{path}/{i + 1}") for i, a in enumerate(args)]
+
+
+def ctors_of(t):
+    """Constructors {name: [(field, type)]} of a matchable type, or None."""
+    if isinstance(t, tuple) and t[0] == "Adt": return TYPES[t[1]]
+    if isinstance(t, tuple) and t[0] == "Option": return {"Some": [("value", t[1])], "None": []}
+    return None
 
 
 def callee_params(mod, h):
@@ -209,7 +232,7 @@ PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # preconditio
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
-           "forall", "exists"}
+           "forall", "exists", "lambda", "field", "Some", "None"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else"}
 
@@ -254,6 +277,14 @@ def _trunc_div(a, b):
     return -q if (a < 0) != (b < 0) else q
 
 
+HOF = {"map": 1, "filter": 1, "any": 1, "all": 1, "count": 1, "position": 1, "fold": 2}  # lambda arity
+LIB = set(HOF) | {"contains", "find", "sort", "reverse", "sum", "chars", "split", "join", "trim", "starts_with",
+                  "ends_with", "parse_int", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "upper",
+                  "lower", "to_str", "unwrap_or", "is_some", "is_none", "abs"}
+_ASCII_P = {"is_digit": lambda c: "0" <= c <= "9", "is_alpha": lambda c: "a" <= c.lower() <= "z" and c.isascii(),
+            "is_space": lambda c: c in " \t\n\r", "is_upper": lambda c: "A" <= c <= "Z", "is_lower": lambda c: "a" <= c <= "z"}
+SOME = lambda v: Con("Some", [v])
+NONE = lambda: Con("None", [])
 PARTIAL_T = {"quot": _trunc_div, "rem": lambda a, b: a - b * _trunc_div(a, b)}  # truncating; divisor != 0
 OTHER |= set(STR_BUILTINS)
 
@@ -381,7 +412,8 @@ def desugar(e, path="?"):
                 raise AxError("E_FORM", "cond clauses are (TEST EXPR), with else only last", path)
             out = [Sym("if"), desugar(c[0], path), desugar(c[1], path), out]
         return out
-    return [desugar(x, path) for x in e]
+    new = [desugar(x, path) for x in e]
+    return e if all(a is b for a, b in zip(new, e)) else new
 
 
 def load_types(forms):
@@ -400,7 +432,7 @@ def load_types(forms):
             cp = f"type:{tn}/{j}"
             if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0][:1].isupper()):
                 raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
-            if c[0] in CTORS or c[0] in TYPES:
+            if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == 3)):  # records: Point(...) of Point
                 raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp)
             fields, seen = [], set()
             for k, fd in enumerate(c[1:], 1):
@@ -410,9 +442,17 @@ def load_types(forms):
             TYPES[tn][str(c[0])] = fields; CTORS[str(c[0])] = tn
 
 
-def load(src):
+SURFACE = {"on": False}
+
+
+def load(src, surface=False):
     fns, tests, modname = {}, [], "main"
-    forms = parse(src)
+    SURFACE["on"] = surface
+    if surface:
+        import axon_surface
+        forms = axon_surface.translate(src)
+    else:
+        forms = parse(src)
     load_types(forms)
     for i, f in enumerate(forms):
         p = f"form[{i}]"
@@ -431,7 +471,51 @@ def load(src):
             tests.append((str(f[1]), desugar(f[2], f"test:{f[1]}")))
         else:
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
-    return Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()})
+    m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()})
+    m.surface = surface
+    return m
+
+
+def node_line(mod, path):
+    """Surface line of the deepest marked AST node on a diagnostic path (surface modules only)."""
+    import axon_surface as AS
+    if not isinstance(path, str): return None
+    if path.startswith("line:"): return int(path[5:])
+    parts = path.split("/")
+    head = parts[0]
+    best = AS.ITEM_LINES.get(head)
+    node = None
+    if head.startswith("fn:") and head[3:] in mod.fns:
+        fn = mod.fns[head[3:]]
+        if len(parts) > 1:
+            m = re.match(r"(\w+)(?:\[(\d+)\])?$", parts[1])
+            if m and m.group(1) == "body": node = fn.body
+            elif m and m.group(1) in ("requires", "ensures") and m.group(2):
+                xs = getattr(fn, m.group(1)); i = int(m.group(2))
+                node = xs[i] if i < len(xs) else None
+        rest = parts[2:]
+    elif head.startswith("test:"):
+        node = next((e for n, e in mod.tests if n == head[5:]), None); rest = parts[1:]
+    else:
+        return best
+    while node is not None:
+        if isinstance(node, list) and id(node) in AS.LINES: best = AS.LINES[id(node)]
+        if not rest or not isinstance(node, list): break
+        try: node = node[int(rest[0])]
+        except (ValueError, IndexError): break
+        rest = rest[1:]
+    return best
+
+
+def add_lines(obj, mod):
+    if isinstance(obj, dict):
+        if "path" in obj and "line" not in obj:
+            ln = node_line(mod, obj["path"])
+            if ln: obj["line"] = ln
+        for v in obj.values(): add_lines(v, mod)
+    elif isinstance(obj, list):
+        for v in obj: add_lines(v, mod)
+    return obj
 
 
 # ---------------------------------------------------------------- checker
@@ -444,9 +528,14 @@ def U(*ds):
 
 
 def join(a, b):
-    if a == "Never": return b
-    if b == "Never": return a
-    return a if a == b else None
+    """Least common type, or None. "Never" (from fail) and "?" (unknown, from [] / None) fit anything."""
+    if a == "Never" or a == "?": return b
+    if b == "Never" or b == "?": return a
+    if a == b: return a
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
+        j = join(a[1], b[1])
+        return None if j is None else (a[0], j)
+    return None
 
 
 class Checker:
@@ -457,13 +546,18 @@ class Checker:
     def __init__(self, mod): self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
 
     def want(self, got, want, path, what):
-        if got != "Never" and got != want:
+        if join(got, want) is None:
             raise AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
 
     def elem(self, t, path, what):
-        if t == "Never": return "Never"
-        if isinstance(t, tuple): return t[1]
+        if t in ("Never", "?"): return t
+        if isinstance(t, tuple) and t[0] == "List": return t[1]
         raise AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
+
+    def seq(self, t, path, what):
+        """Element type for operations that accept a list or a string (a string's elements are 1-char strings)."""
+        if t == "Str": return "Str"
+        return self.elem(t, path, what + " (a list or a string)")
 
     def tc(self, e, env, path):
         if isinstance(e, bool): return "Bool", {}
@@ -485,15 +579,31 @@ class Checker:
 
         if h == "loop":
             lvars, cl = loop_parts(e, path)
-            env2, effs = dict(env), {}
+            env2, effs, holes = dict(env), {}, []
             for n, t, init, vp in lvars:
                 if n in RESERVED or n in env2:
                     raise AxError("E_SHADOW", f"loop variable '{n}' is reserved or already bound", vp,
                                   fix="choose a fresh name")
-                ty = parse_type(t, vp)
                 it_, ie = self.tc(init, env, vp + "/2")
-                self.want(it_, ty, vp + "/2", f"initial value of '{n}'")
+                if t == "_":  # inferred from the initial value (refined below from the next value if needed)
+                    ty = it_
+                    if has_hole(ty) or ty == "Never": holes.append((n, vp))
+                else:
+                    ty = parse_type(t, vp)
+                    self.want(it_, ty, vp + "/2", f"initial value of '{n}'")
                 env2[n] = ty; effs = U(effs, ie)
+            for n, vp in holes:  # e.g. `var out = []`: learn the element type from how the loop updates it
+                k_ = [x[0] for x in lvars].index(n)
+                try:
+                    env3 = dict(env2)
+                    for wn, wx in cl.get("with", (0, []))[1]: env3[wn] = self.tc(wx, env3, path)[0]
+                    j = join(env2[n], self.tc(cl["next"][1][k_], env3, path)[0])
+                    if j is not None: env2[n] = j
+                except AxError:
+                    pass
+                if has_hole(env2[n]) or env2[n] == "Never":
+                    raise AxError("E_TYPE", f"cannot infer the type of '{re.sub(r'__[0-9]+$', '', n)}' "
+                                  f"({tstr(env2[n])})", vp, fix="annotate it, e.g. var xs: List<Int> = []")
             ii, invs = cl.get("invariant", (0, []))
             for k, inv in enumerate(invs, 1): self.contract(inv, env2, f"{path}/{ii}/{k}")
             di, (dec,) = cl["decreases"]
@@ -549,7 +659,9 @@ class Checker:
             t0, effs = sub(1)
             for i in range(2, len(e)):
                 t, ef = sub(i); effs = U(effs, ef)
-                if t != t0: raise AxError("E_TYPE", f"list elements differ: {tstr(t0)} vs {tstr(t)}", P(i))
+                j = join(t0, t)
+                if j is None: raise AxError("E_TYPE", f"list elements differ: {tstr(t0)} vs {tstr(t)}", P(i))
+                t0 = j
             return ("List", t0), effs
 
         if h in ("forall", "exists"):
@@ -567,14 +679,14 @@ class Checker:
         if h == "match":
             if len(args) < 2: raise AxError("E_FORM", "(match EXPR (case (Ctor binder...) BODY)...)", path)
             st, effs = sub(1)
-            if not (isinstance(st, tuple) and st[0] == "Adt"):
-                raise AxError("E_TYPE", f"match needs a value of a declared type, got {tstr(st)}", P(1))
-            ctors, seen, rt = TYPES[st[1]], set(), "Never"
+            if ctors_of(st) is None:
+                raise AxError("E_TYPE", f"match needs a value of a declared type or Option, got {tstr(st)}", P(1))
+            ctors, seen, rt = ctors_of(st), set(), "Never"
             for i in range(2, len(e)):
                 cp = P(i)
                 ctor, binders, body = case_parts(e[i], cp)
                 if ctor not in ctors:
-                    raise AxError("E_TYPE", f"'{ctor}' is not a constructor of {st[1]}", f"{cp}/1",
+                    raise AxError("E_TYPE", f"'{ctor}' is not a constructor of {tstr(st)}", f"{cp}/1",
                                   fix=suggest(ctor, ctors), constructors=list(ctors))
                 if ctor in seen: raise AxError("E_REDUNDANT_CASE", f"case '{ctor}' appears twice", cp)
                 fields = ctors[ctor]
@@ -594,10 +706,65 @@ class Checker:
                 rt, effs = j, U(effs, be); seen.add(ctor)
             missing = [c for c in ctors if c not in seen]
             if missing:
-                raise AxError("E_NONEXHAUSTIVE", f"match on {st[1]} does not handle: {', '.join(missing)}", path,
+                raise AxError("E_NONEXHAUSTIVE", f"match on {tstr(st)} does not handle: {', '.join(missing)}", path,
                               fix="add " + " ".join(f"(case ({c}{''.join(' ' + f for f, _ in ctors[c])}) ...)"
                                                     for c in missing))
             return rt, effs
+
+        if h == "Some":
+            arity(1); t, ef = sub(1); return ("Option", t), ef
+        if h == "None":
+            arity(0); return ("Option", "?"), {}
+        if h == "lambda":
+            raise AxError("E_FORM", "a lambda can only be an argument of map, filter, fold, any, all, count or position",
+                          path)
+        if h == "field":
+            if not (len(args) == 2 and isinstance(e[2], Sym)): raise AxError("E_FORM", "(field EXPR NAME)", path)
+            st, ef = sub(1)
+            cs = ctors_of(st) if isinstance(st, tuple) and st[0] == "Adt" else None
+            if not cs or len(cs) != 1:
+                raise AxError("E_TYPE", f"field access '.{e[2]}' needs a record (a type with one constructor), "
+                              f"got {tstr(st)}", P(1), fix="use match for types with several constructors")
+            (cname, fields), = cs.items()
+            for fname, ft in fields:
+                if fname == e[2]: return ft, ef
+            raise AxError("E_UNBOUND", f"{tstr(st)} has no field '{e[2]}'", path, fix=suggest(e[2], [f for f, _ in fields]),
+                          fields=[f for f, _ in fields])
+        if h in HOF and h not in self.mod.fns:
+            n_lam = HOF[h]
+            arity(3 if h == "fold" else 2)
+            lam = e[-1]
+            if not (isinstance(lam, list) and len(lam) == 3 and lam[0] == "lambda" and isinstance(lam[1], list)
+                    and len(lam[1]) == n_lam and all(isinstance(x, Sym) for x in lam[1])):
+                raise AxError("E_FORM", f"the last argument of '{h}' must be a lambda with {n_lam} parameter(s)",
+                              P(len(e) - 1), fix="e.g. |x| x + 1" if n_lam == 1 else "e.g. |acc, x| acc + x")
+            xt, effs = sub(1)
+            el = self.elem(xt, P(1), h)
+            if h == "fold":
+                acc_t, ie = sub(2); effs = U(effs, ie)
+                ptypes = [acc_t, el]
+            else:
+                ptypes = [el]
+            env2 = dict(env)
+            for pn, pt in zip(lam[1], ptypes):
+                if pn in RESERVED or pn in env2:
+                    raise AxError("E_SHADOW", f"lambda parameter '{pn}' is reserved or already bound", P(len(e) - 1))
+                env2[pn] = pt
+            bt, be = self.tc(lam[2], env2, f"{P(len(e) - 1)}/2")
+            if "fail" in be:
+                raise AxError("E_EFFECT", "fail inside a lambda is not supported; use a loop", be["fail"])
+            effs = U(effs, be)
+            if h in ("filter", "any", "all", "count", "position"):
+                self.want(bt, "Bool", f"{P(len(e) - 1)}/2", f"{h} predicate")
+            if h == "map": return ("List", bt), effs
+            if h == "filter": return xt, effs
+            if h in ("any", "all"): return "Bool", effs
+            if h == "count": return "Int", effs
+            if h == "position": return ("Option", "Int"), effs
+            j = join(acc_t, bt)
+            if j is None: raise AxError("E_TYPE", f"fold: the lambda returns {tstr(bt)}, the accumulator is "
+                                        f"{tstr(acc_t)}", f"{P(len(e) - 1)}/2")
+            return j, effs
 
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
@@ -626,15 +793,21 @@ class Checker:
         if h in ("+", "*", "and", "or"):  # variadic, at least 2 arguments
             if len(args) < 2: raise AxError("E_ARITY", f"'{h}' takes 2 or more arguments, got {len(args)}", path)
             want = "Int" if h in ("+", "*") else "Bool"
+            if h == "+" and ts[0] == "Str": want = "Str"  # string concatenation
             for i, t in enumerate(ts): self.want(t, want, P(i + 1), f"argument {i + 1} of '{h}'")
             return want, effs
         if h in ARITH or h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
-        if h in CMP: return sig(["Int", "Int"], "Bool")
+        if h in CMP:
+            arity(2)
+            if ts[0] == "Str": return sig(["Str", "Str"], "Bool")  # code-point order
+            return sig(["Int", "Int"], "Bool")
+        if h in LIB and h not in self.mod.fns:
+            return self.lib_type(h, ts, effs, path, arity, sig)
         if h in ("pop", "last"):
             arity(1); el = self.elem(ts[0], P(1), h)
             return (ts[0] if h == "pop" else el), effs
         if h == "slice":
-            arity(3); self.elem(ts[0], P(1), "slice")
+            arity(3); self.seq(ts[0], P(1), "slice")
             self.want(ts[1], "Int", P(2), "from"); self.want(ts[2], "Int", P(3), "to")
             return ts[0], effs
         if h == "not": return sig(["Bool"], "Bool")
@@ -646,22 +819,54 @@ class Checker:
             if join(ts[0], ts[1]) is None:
                 raise AxError("E_TYPE", f"'=' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
             return "Bool", effs
-        if h == "range": return sig(["Int"], ("List", "Int"))
+        if h == "range": return sig(["Int"] * max(1, min(2, len(args))), ("List", "Int"))
         if h in ("min", "max"): return sig(["Int", "Int"], "Int")
         if h in STR_BUILTINS: return sig(STR_BUILTINS[h][0], STR_BUILTINS[h][1])
-        if h == "len": arity(1); self.elem(ts[0], P(1), "len"); return "Int", effs
+        if h == "len": arity(1); self.seq(ts[0], P(1), "len"); return "Int", effs
         if h == "get":
-            arity(2); el = self.elem(ts[0], P(1), "get"); self.want(ts[1], "Int", P(2), "index")
+            arity(2); el = self.seq(ts[0], P(1), "get"); self.want(ts[1], "Int", P(2), "index")
             return el, effs
         if h == "set":
             arity(3); el = self.elem(ts[0], P(1), "set"); self.want(ts[1], "Int", P(2), "index")
             self.want(ts[2], el, P(3), "new element")
-            return ts[0], effs
+            return join(ts[0], ("List", ts[2])), effs
         if h == "push":
             arity(2); el = self.elem(ts[0], P(1), "push"); self.want(ts[1], el, P(2), "pushed element")
-            return ts[0], effs
+            return join(ts[0], ("List", ts[1])), effs
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
                       fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
+
+    def lib_type(self, h, ts, effs, path, arity, sig):
+        P = lambda i: f"{path}/{i}"
+        if h in ("contains", "find"):
+            arity(2)
+            el = self.seq(ts[0], P(1), h)
+            self.want(ts[1], el, P(2), f"argument 2 of '{h}'")
+            return ("Bool" if h == "contains" else ("Option", "Int")), effs
+        if h == "sort":
+            arity(1); el = self.elem(ts[0], P(1), h)
+            if el not in ("Int", "Str", "?"): raise AxError("E_TYPE", f"sort needs a list of Int or Str, got {tstr(ts[0])}", P(1))
+            return ts[0], effs
+        if h == "reverse": arity(1); self.seq(ts[0], P(1), h); return ts[0], effs
+        if h == "sum": return sig([("List", "Int")], "Int")
+        if h == "chars": return sig(["Str"], ("List", "Str"))
+        if h == "split": return sig(["Str", "Str"], ("List", "Str"))
+        if h == "join": return sig([("List", "Str"), "Str"], "Str")
+        if h in ("trim", "upper", "lower"): return sig(["Str"], "Str")
+        if h in ("starts_with", "ends_with"): return sig(["Str", "Str"], "Bool")
+        if h == "parse_int": return sig(["Str"], ("Option", "Int"))
+        if h in _ASCII_P: return sig(["Str"], "Bool")
+        if h == "to_str": arity(1); return "Str", effs
+        if h == "abs": return sig(["Int"], "Int")
+        if h in ("unwrap_or", "is_some", "is_none"):
+            arity(2 if h == "unwrap_or" else 1)
+            if not (ts[0] == "Never" or (isinstance(ts[0], tuple) and ts[0][0] == "Option")):
+                raise AxError("E_TYPE", f"'{h}' needs an Option, got {tstr(ts[0])}", P(1))
+            if h != "unwrap_or": return "Bool", effs
+            inner = ts[0][1] if isinstance(ts[0], tuple) else "?"
+            self.want(ts[1], inner, P(2), "default value")
+            return join(inner, ts[1]), effs
+        raise AxError("E_INTERNAL", f"no type rule for '{h}'", path)
 
     def contract(self, e, env, path):
         t, effs = self.tc(e, env, path); self.want(t, "Bool", path, "contract")
@@ -743,6 +948,25 @@ class Interp:
                     for b, fv in zip(pat[1:], v.fields):
                         if b != "_": env2[b] = fv
                     return self.ev(body, env2, f"{path}/{i}/2")
+        if h == "Some": return SOME(self.ev(e[1], env, path + "/1"))
+        if h == "None": return NONE()
+        if h == "field":
+            v = self.ev(e[1], env, path + "/1")
+            names = [f for f, _ in TYPES[CTORS[v.ctor]][v.ctor]]
+            return v.fields[names.index(e[2])]
+        if h in HOF and h not in self.mod.fns:
+            lam = e[-1]
+            f = lambda *vals: self.ev(lam[2], {**env, **dict(zip(lam[1], vals))}, f"{path}/{len(e) - 1}/2")
+            xs = self.ev(e[1], env, path + "/1")
+            if h == "map": return [f(x) for x in xs]
+            if h == "filter": return [x for x in xs if f(x)]
+            if h == "any": return any(f(x) for x in xs)
+            if h == "all": return all(f(x) for x in xs)
+            if h == "count": return sum(1 for x in xs if f(x))
+            if h == "position": return next((SOME(i) for i, x in enumerate(xs) if f(x)), NONE())
+            acc = self.ev(e[2], env, path + "/2")
+            for x in xs: acc = f(acc, x)
+            return acc
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
             key = id(e)
@@ -752,6 +976,33 @@ class Interp:
             return Con(h, vals) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
+        if h in LIB:
+            if h in ("contains", "find"):
+                if isinstance(a[0], str): i = a[0].find(a[1])
+                else: i = next((k for k, x in enumerate(a[0]) if x == a[1]), -1)
+                return i >= 0 if h == "contains" else (SOME(i) if i >= 0 else NONE())
+            if h == "sort": return sorted(a[0])
+            if h == "reverse": return a[0][::-1]
+            if h == "sum": return sum(a[0])
+            if h == "chars": return list(a[0])
+            if h == "split":
+                if a[1] == "":
+                    raise AxError("E_REQUIRES", "precondition of builtin 'split' violated: separator is not empty", path)
+                return a[0].split(a[1])
+            if h == "join": return a[1].join(a[0])
+            if h == "trim": return a[0].strip(" ")
+            if h == "upper": return "".join(c.upper() if "a" <= c <= "z" else c for c in a[0])
+            if h == "lower": return "".join(c.lower() if "A" <= c <= "Z" else c for c in a[0])
+            if h == "starts_with": return a[0].startswith(a[1])
+            if h == "ends_with": return a[0].endswith(a[1])
+            if h == "parse_int":
+                r = _str_to_int(a[0]); return SOME(r[0]) if r else NONE()
+            if h in _ASCII_P: return a[0] != "" and all(_ASCII_P[h](c) for c in a[0])
+            if h == "to_str": return a[0] if isinstance(a[0], str) else vshow(a[0])
+            if h == "abs": return abs(a[0])
+            if h == "unwrap_or": return a[0].fields[0] if a[0].ctor == "Some" else a[1]
+            if h == "is_some": return a[0].ctor == "Some"
+            if h == "is_none": return a[0].ctor == "None"
         if h in ARITH: return functools.reduce(ARITH[h], a)
         if h in PARTIAL_T:
             if a[1] == 0:
@@ -778,9 +1029,9 @@ class Interp:
                                   args=[dshow(x) for x in a])
             return impl(*a)
         if h == "range":
-            if a[0] < 0:
+            if len(a) == 1 and a[0] < 0:
                 raise AxError("E_REQUIRES", "precondition of builtin 'range' violated: n >= 0", path, args=[dshow(a[0])])
-            return list(range(a[0]))
+            return list(range(*a))
         if h in PARTIAL:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
@@ -824,14 +1075,14 @@ class Interp:
         while True:
             for k, inv in enumerate(invs, 1):
                 if not self.ev(inv, env2, f"{path}/{ii}/{k}"):
-                    raise AxError("E_INVARIANT", f"loop invariant violated: {show(inv)}", f"{path}/{ii}/{k}",
+                    raise AxError("E_INVARIANT", f"loop invariant violated: {src_of(inv)}", f"{path}/{ii}/{k}",
                                   iteration=step, state=state(), previous_state=prev_state,
                                   fix="fix the initial values" if step == 0 else "fix (next ...) or the invariant")
             if self.ev(until, env2, f"{path}/{ui}/1"): return self.ev(res, env2, f"{path}/{ri}/1")
             m = self.ev(dec, env2, f"{path}/{di}/1")
             if m < 0 or (prev is not None and m >= prev):
                 why = f"is negative ({m})" if m < 0 else f"did not decrease ({prev} -> {m})"
-                raise AxError("E_DECREASES", f"loop measure {show(dec)} {why}: the loop may not terminate",
+                raise AxError("E_DECREASES", f"loop measure {src_of(dec)} {why}: the loop may not terminate",
                               f"{path}/{di}/1", iteration=step, state=state(), previous_state=prev_state,
                               fix="make (next ...) make progress, or fix the measure / until condition")
             prev, prev_state = m, state()
@@ -847,7 +1098,7 @@ class Interp:
         shown = {p: dshow(v) for p, v in env.items()}
         for i, r in enumerate(fn.requires):
             if not self.ev(r, env, f"fn:{name}/requires[{i}]"):
-                raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {show(r)}", site,
+                raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {src_of(r)}", site,
                               callee=f"fn:{name}/requires[{i}]", args=shown,
                               fix="the caller must establish this condition")
         self.depth += 1
@@ -866,7 +1117,7 @@ class Interp:
         env["result"] = res
         for i, r in enumerate(fn.ensures):
             if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
-                raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {show(r)}",
+                raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {src_of(r)}",
                               f"fn:{name}/ensures[{i}]", args=shown, result=dshow(res),
                               fix="the function body is wrong, or the contract is")
         return res
@@ -905,13 +1156,18 @@ class Hasher:
         if h == "let":
             return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
         if h == "nil": return ["nil", tstr(parse_type(e[1], ""))]
+        if h == "lambda":
+            sc2 = dict(sc)
+            for n in e[1]: sc2[n] = f"$l{len(sc2)}"
+            return ["lambda", len(e[1]), self.c(e[2], sc2, me)]
+        if h == "field": return ["field", self.c(e[1], sc, me), str(e[2])]
         if h in ("forall", "exists"):
             sc2 = {**sc, e[1][0]: f"$l{len(sc)}"}
             return [str(h), self.c(e[1][1], sc, me), self.c(e[1][2], sc, me), self.c(e[2], sc2, me)]
         if h == "loop":
             lvars, cl = loop_parts(e, "")
             sc2 = dict(sc)
-            inits = [[tstr(parse_type(t, "")), self.c(init, sc, me)] for _, t, init, _ in lvars]
+            inits = [["_" if t == "_" else tstr(parse_type(t, "")), self.c(init, sc, me)] for _, t, init, _ in lvars]
             for n, _, _, _ in lvars: sc2[n] = f"$l{len(sc2)}"
             g = lambda k, scope: [self.c(x, scope, me) for x in cl.get(k, (0, []))[1]]
             sc3, withs = dict(sc2), []
@@ -950,6 +1206,7 @@ def gen(t, rnd, depth=0):
         return rnd.choice(["", "a", "ab", "Hello", "héllo", 'a"b\\c', "x\ty", "-12", "007",
                            "".join(rnd.choice("xyz -1") for _ in range(rnd.randint(1, 6)))])
     if t == "Unit": return None
+    if t[0] == "Option": return SOME(gen(t[1], rnd, depth + 1)) if rnd.random() < 0.7 else NONE()
     if t[0] == "Adt":
         ctors = TYPES[t[1]]
         names = list(ctors)
@@ -1124,8 +1381,14 @@ MUT_HEAD = {"+": ["-"], "-": ["+"], "*": ["+"], "<": ["<=", ">"], "<=": ["<", ">
             ">": [">=", "<"], ">=": [">", "<="], "and": ["or"], "or": ["and"]}
 
 
+def src_of(e):
+    """An expression as the author wrote it: surface notation (with generated name suffixes removed) for
+    .axs modules, S-expressions otherwise."""
+    return re.sub(r"__\d+\b", "", strip(rx(e))) if SURFACE["on"] else show(e)
+
+
 def snip(x, n=60):
-    t = show(x)
+    t = src_of(x)
     return t if len(t) <= n else t[:n - 3] + "..."
 
 
@@ -1283,7 +1546,12 @@ def render(mod):
 
 # ---------------------------------------------------------------- CLI
 
-def emit(obj): print(json.dumps(obj, indent=2))
+CURRENT = {"mod": None}
+
+
+def emit(obj):
+    if CURRENT["mod"] is not None and getattr(CURRENT["mod"], "surface", False): add_lines(obj, CURRENT["mod"])
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
 
 
 def main(argv):
@@ -1292,9 +1560,10 @@ def main(argv):
     cmd, path = argv[0], argv[1]
     try:
         src = open(path).read()
-        mod = load(src)
+        mod = load(src, surface=path.endswith(".axs"))
     except AxError as err:
         emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
+    CURRENT["mod"] = mod
     if cmd == "render": sys.stdout.write(render(mod)); return 0
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)
