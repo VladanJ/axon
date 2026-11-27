@@ -4,6 +4,16 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.16: equivalence oracle
+
+Motivation: a rewrite's #1 risk is behavioral drift from the original. This tool makes "new ≡ old"
+checkable.
+
+- **`tools/equivtest.py FILE.ax REFERENCE.py [CASES]`** differential-tests every pure Axon function
+  against a Python reference `ref_NAME(*args)` on the same generated inputs and reports exact
+  mismatches (`axon` vs `reference`). The reference is the legacy code, so this is the rewrite
+  workflow's equivalence oracle. Sum types pass to/from the reference as `(Ctor, [fields])` tuples.
+
 ## v0.15: proof (bounded exhaustive verification)
 
 Motivation: property testing samples 300 random inputs; a legacy rewrite needs to *know* a contract
