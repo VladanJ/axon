@@ -4,6 +4,20 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.21: lessons from the JSON rewrite
+
+Motivation: rewriting cJSON's parser in Axon exposed two authoring frictions; fix the language so they
+are harder to repeat.
+
+- **Precise paren diagnostics.** Unbalanced S-expressions now report the line of the unmatched `(`:
+  "missing ')' to close '(' opened at line 2" or "extra ')' at line 4: every '(' before it is already
+  closed", each with a fix. (Previously it said only "unexpected ')'" at the point where depth went
+  negative, which pointed at the wrong place — the imbalance, not its cause.)
+- **Clear reserved-name errors.** Using a builtin name (`code`, `len`, `get`, ...) as a `let` local or
+  a parameter now gives `E_RESERVED` ("'code' is a reserved builtin and cannot be a local name") with a
+  rename suggestion, instead of the opaque "(let NAME VALUE BODY) needs a non-reserved name". A
+  duplicate parameter is also now reported distinctly from a reserved one.
+
 ## v0.20: a real rewrite (cJSON's parser core)
 
 - **`examples/rewrite_json.ax` + `tools/json_diff.py` + `REWRITE.md`**: the parser core of the real

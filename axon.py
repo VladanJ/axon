@@ -64,18 +64,24 @@ def _is(t, ch): return type(t) is str and t == ch
 
 def parse(src):
     toks, pos = tokenize(src), 0
+    stack = []  # line number of each currently-open '('
 
     def read():
         nonlocal pos
         if pos >= len(toks): raise AxError("E_PARSE", "unexpected end of input")
         t, line = toks[pos]; pos += 1
         if _is(t, "("):
+            stack.append(line)
             out = []
             while True:
-                if pos >= len(toks): raise AxError("E_PARSE", "missing ')'", line=line)
-                if _is(toks[pos][0], ")"): pos += 1; return out
+                if pos >= len(toks):
+                    raise AxError("E_PARSE", f"missing ')' to close '(' opened at line {line}", line=line,
+                                  fix="count the parentheses of this form: an opening '(' has no matching ')'")
+                if _is(toks[pos][0], ")"): pos += 1; stack.pop(); return out
                 out.append(read())
-        if _is(t, ")"): raise AxError("E_PARSE", "unexpected ')'", line=line)
+        if _is(t, ")"):
+            raise AxError("E_PARSE", f"extra ')' at line {line}: every '(' before it is already closed", line=line,
+                          fix="remove this ')' or add the missing '(' earlier in this form")
         return t
 
     forms = []
@@ -392,8 +398,13 @@ def parse_fn(f):
         pp = f"{p}/params[{i}]"
         if not (isinstance(prm, list) and len(prm) == 2 and isinstance(prm[0], Sym)):
             raise AxError("E_FORM", "parameter must be (NAME TYPE)", pp)
-        if prm[0] in seen or prm[0] in RESERVED or prm[0].startswith(":"):
-            raise AxError("E_FORM", f"bad or duplicate parameter name '{prm[0]}'", pp)
+        if prm[0] in seen:
+            raise AxError("E_FORM", f"duplicate parameter name '{prm[0]}'", pp)
+        if prm[0] in RESERVED:
+            raise AxError("E_RESERVED", f"parameter '{prm[0]}' is a reserved builtin", pp,
+                          fix=f"rename it, e.g. '{prm[0]}1'")
+        if prm[0].startswith(":"):
+            raise AxError("E_FORM", f"parameter name '{prm[0]}' may not start with ':'", pp)
         seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp)))
     if len(cl["returns"]) != 1: raise AxError("E_FORM", "(returns T) takes one type", p)
     effs, fail_type = set(), None
@@ -717,8 +728,11 @@ class Checker:
             return t, U(ce, te, fe)
         if h == "let":
             arity(3)
-            if not isinstance(e[1], Sym) or e[1] in RESERVED:
-                raise AxError("E_FORM", "(let NAME VALUE BODY) needs a non-reserved name", P(1))
+            if not isinstance(e[1], Sym):
+                raise AxError("E_FORM", "(let NAME VALUE BODY) needs a name", P(1))
+            if e[1] in RESERVED:
+                raise AxError("E_RESERVED", f"'{e[1]}' is a reserved builtin and cannot be a local name", P(1),
+                              fix=f"rename it, e.g. '{e[1]}1' or another word (the surface syntax renames automatically)")
             if e[1] in env:
                 raise AxError("E_SHADOW", f"'{e[1]}' is already bound; shadowing is not allowed", P(1),
                               fix="choose a fresh name")
