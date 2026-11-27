@@ -196,6 +196,7 @@ pub fn ax_is_alpha(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_alphabetic
 pub fn ax_is_space(s: &str) -> bool {{ ax_all_chars(s, |c| matches!(c, ' ' | '\t' | '\n' | '\r')) }}
 pub fn ax_is_upper(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_uppercase) }}
 pub fn ax_is_lower(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_lowercase) }}
+pub fn ax_is_alnum(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_alphanumeric) }}
 pub fn ax_range(n: i64) -> Rc<Vec<i64>> {{
     if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0 (n = {{}})", n); }}
     Rc::new((0..n).collect())

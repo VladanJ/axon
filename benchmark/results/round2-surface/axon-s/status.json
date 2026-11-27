@@ -1,0 +1,9 @@
+{
+  "csv_fields": {"done": true, "confidence": 0.92, "notes": "4-state machine over chars"},
+  "date_add": {"done": true, "confidence": 0.93, "notes": "days_from_civil/civil_from_days; brute-force walk tests"},
+  "fifo_profit": {"done": true, "confidence": 0.9, "notes": "strict split parsing, leading zeros stripped, FIFO lots with head index"},
+  "glob_match": {"done": true, "confidence": 0.85, "notes": "tokenize then DP; ']' first literal, ranges a-b, '-' literal at edges"},
+  "roman_strict": {"done": true, "confidence": 0.96, "notes": "parse value then compare with canonical re-encoding"},
+  "semver_cmp": {"done": true, "confidence": 0.9, "notes": "full validation; numeric ids compared by length then lexically"},
+  "wrap_text": {"done": true, "confidence": 0.93, "notes": "greedy with long-word splitting"}
+}

@@ -25,11 +25,19 @@ def axon_sig(t):
         f")\n  (returns {T.AXON_T[t['ret']]})\n  ...)"
 
 
+SURF_T = {"int": "Int", "bool": "Bool", "str": "Str", "ints": "List<Int>", "strs": "List<Str>", "intss": "List<List<Int>>"}
+
+
+def surface_sig(t):
+    return f"fn {t['name']}(" + ", ".join(f"{p}: {SURF_T[ty]}" for p, ty in t["params"]) + f") -> {SURF_T[t['ret']]}"
+
+
 def render(t, lang):
-    sig = axon_sig(t) if lang == "axon" else rust_sig(t)
+    sig = {"axon": axon_sig, "axon-s": surface_sig}.get(lang, rust_sig)(t)
     fence = "lisp" if lang == "axon" else "rust"
-    where = (f"`solutions/{t['name']}.ax` (one module; the function name must be exactly as below)" if lang == "axon"
-             else f"`solutions/{t['name']}/src/lib.rs` (keep the exact signature)")
+    where = {"axon": f"`solutions/{t['name']}.ax` (one module; the function name must be exactly as below)",
+             "axon-s": f"`solutions/{t['name']}.axs` (the function name and types must be exactly as below)"}.get(
+        lang, f"`solutions/{t['name']}/src/lib.rs` (keep the exact signature)")
     fname = t["name"].replace("_", "-") if lang == "axon" else t["name"]
     ex = "\n".join(f"- `{fname}({', '.join(json.dumps(a, ensure_ascii=False) for a in args)})` → "
                    f"`{json.dumps(t['ref'](*args), ensure_ascii=False)}`" for args in t["examples"])
@@ -42,13 +50,14 @@ CHECK = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 WS = os.path.dirname(os.path.abspath(__file__))
 LANG = "{lang}"
+EXT = "{ext}"
 KINDS = {kinds}
 if len(sys.argv) < 2 or (len(sys.argv) > 2 and sys.argv[2] not in KINDS):
     print("usage: ./check TASK [" + "|".join(KINDS) + "]"); sys.exit(2)
 task, kind = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else KINDS[0])
 env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(WS, "target"))
 if LANG == "axon":
-    cmd = [sys.executable, os.path.join(WS, "axon", "axon.py"), kind, os.path.join(WS, "solutions", task + ".ax")]
+    cmd = [sys.executable, os.path.join(WS, "axon", "axon.py"), kind, os.path.join(WS, "solutions", task + EXT)]
     cwd = WS
 else:
     cwd = os.path.join(WS, "solutions", task)
@@ -74,24 +83,32 @@ edition = "2021"
 
 
 def make(root):
-    for lang in ("rust", "rust-tools", "axon"):
+    for lang in os.environ.get("BENCH_LANGS", "rust,rust-tools,axon").split(","):
         ws = os.path.join(root, lang)
         os.makedirs(os.path.join(ws, "tasks"), exist_ok=True)
         os.makedirs(os.path.join(ws, "solutions"), exist_ok=True)
         for t in T.TASKS:
-            open(os.path.join(ws, "tasks", t["name"] + ".md"), "w").write(render(t, "axon" if lang == "axon" else "rust"))
-            if lang == "axon": continue
+            open(os.path.join(ws, "tasks", t["name"] + ".md"), "w").write(render(t, lang if lang.startswith("axon") else "rust"))
+            if lang.startswith("axon"): continue
             d = os.path.join(ws, "solutions", t["name"])
             os.makedirs(os.path.join(d, "src"), exist_ok=True)
             dev = '\n[dev-dependencies]\nproptest = "1"\n' if lang == "rust-tools" else ""
             open(os.path.join(d, "Cargo.toml"), "w").write(CARGO.format(name=t["name"], dev=dev))
             open(os.path.join(d, "src", "lib.rs"), "w").write(rust_sig(t) + " {\n    todo!()\n}\n")
         kinds = {"rust": ["test"], "rust-tools": ["test", "clippy", "mutants"],
-                 "axon": ["test", "check", "mutate", "context", "render"]}[lang]
+                 "axon": ["test", "check", "mutate", "context", "render"],
+                 "axon-s": ["test", "check", "mutate", "render"]}[lang]
         p = os.path.join(ws, "check")
-        open(p, "w").write(CHECK.format(lang="axon" if lang == "axon" else "rust", kinds=json.dumps(kinds)))
+        open(p, "w").write(CHECK.format(lang="axon" if lang.startswith("axon") else "rust", kinds=json.dumps(kinds),
+                                        ext=".axs" if lang == "axon-s" else ".ax"))
         os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
         open(os.path.join(ws, "attempts.jsonl"), "w").close()
+        if lang == "axon-s":  # surface syntax: implementation, guide and surface examples only
+            a = os.path.join(ws, "axon")
+            os.makedirs(os.path.join(a, "examples"), exist_ok=True)
+            for f in ("axon.py", "axon_surface.py", "SURFACE.md"): shutil.copy(os.path.join(REPO, f), a)
+            for f in ("surface.axs", "surface_more.axs"):
+                shutil.copy(os.path.join(REPO, "examples", f), os.path.join(a, "examples"))
         if lang == "axon":  # the language: implementation, reference, examples (no benchmark files)
             a = os.path.join(ws, "axon")
             os.makedirs(os.path.join(a, "examples"), exist_ok=True)

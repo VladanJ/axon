@@ -141,15 +141,17 @@ def score_task(lang, ws, t, cases, work):
     name = t["name"]
     if lang == "axon":
         src = os.path.join(ws, "solutions", f"{name}.ax")
+        surface = os.path.exists(src + "s")
+        if surface: src += "s"
         if not os.path.exists(src): return {"status": "missing"}
         import axon as A, axon_rust as R
         try:
-            mod = A.load(open(src).read())
+            mod = A.load(open(src).read(), surface=surface)
         except A.AxError as e:
             return {"status": "compile_error", "detail": e.d}
         ck = A.Checker(mod); ck.check()
         if ck.errors: return {"status": "compile_error", "detail": ck.errors[:3]}
-        axname = name.replace("_", "-")
+        axname = name if surface else name.replace("_", "-")
         fn = mod.fns.get(axname)
         want = [A.parse_type(A.parse(T.AXON_T[pt])[0], "") for _, pt in t["params"]]
         if fn is None or [pt for _, pt in fn.params] != want:
@@ -186,7 +188,7 @@ def main():
     for lang_ws in sorted(os.listdir(root)):
         ws = os.path.join(root, lang_ws)
         if not os.path.isdir(os.path.join(ws, "solutions")): continue
-        lang = "axon" if lang_ws == "axon" else "rust"
+        lang = "axon" if lang_ws.startswith("axon") else "rust"
         results[lang_ws] = {}
         for t in T.TASKS:
             with tempfile.TemporaryDirectory() as work:

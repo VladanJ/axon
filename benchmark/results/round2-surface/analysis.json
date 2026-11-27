@@ -1,0 +1,106 @@
+{
+ "summary": {
+  "axon-s": {
+   "full": 7,
+   "passed": 1078,
+   "total": 1078,
+   "attempts": 24,
+   "failed_attempts": 14,
+   "tool_secs": 31,
+   "span_min": 1.6,
+   "overconfident": [],
+   "impl_tokens": 3628,
+   "test_tokens": 1412,
+   "kinds": {
+    "mutate": 9,
+    "test": 15
+   }
+  }
+ },
+ "per_task": {
+  "date_add": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 162,
+    "total": 162,
+    "attempts": 4,
+    "failed_attempts": 0,
+    "conf": 0.93,
+    "impl_tokens": 830,
+    "test_tokens": 351
+   }
+  },
+  "csv_fields": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 160,
+    "total": 160,
+    "attempts": 3,
+    "failed_attempts": 2,
+    "conf": 0.92,
+    "impl_tokens": 213,
+    "test_tokens": 162
+   }
+  },
+  "semver_cmp": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 149,
+    "total": 149,
+    "attempts": 4,
+    "failed_attempts": 3,
+    "conf": 0.9,
+    "impl_tokens": 869,
+    "test_tokens": 258
+   }
+  },
+  "glob_match": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 167,
+    "total": 167,
+    "attempts": 3,
+    "failed_attempts": 2,
+    "conf": 0.85,
+    "impl_tokens": 713,
+    "test_tokens": 217
+   }
+  },
+  "fifo_profit": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 143,
+    "total": 143,
+    "attempts": 6,
+    "failed_attempts": 5,
+    "conf": 0.9,
+    "impl_tokens": 398,
+    "test_tokens": 142
+   }
+  },
+  "roman_strict": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 153,
+    "total": 153,
+    "attempts": 2,
+    "failed_attempts": 1,
+    "conf": 0.96,
+    "impl_tokens": 381,
+    "test_tokens": 151
+   }
+  },
+  "wrap_text": {
+   "axon-s": {
+    "status": "ok",
+    "passed": 144,
+    "total": 144,
+    "attempts": 2,
+    "failed_attempts": 1,
+    "conf": 0.93,
+    "impl_tokens": 224,
+    "test_tokens": 131
+   }
+  }
+ }
+}

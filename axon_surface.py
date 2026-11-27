@@ -6,9 +6,10 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError
+from axon import Sym, Str, AxError, RESERVED as CORE_RESERVED
 
-KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "match", "type", "test", "requires",
+KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
+            "test", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
 OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
@@ -18,6 +19,16 @@ CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&
 ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
 
 LINES = {}  # id(core node) -> surface line, for diagnostics
+PARENT = {0: None}  # source block id -> enclosing block id (0 = the root, enclosing everything)
+DECL = {}  # (kind, name, line) -> source block id of the declaration
+
+
+def encloses(a, b):
+    """True if source block a is b or encloses it."""
+    while b is not None:
+        if b == a: return True
+        b = PARENT.get(b)
+    return False
 ITEM_LINES = {}  # "fn:NAME" / "test:NAME" / "type:NAME" -> line
 
 
@@ -86,7 +97,17 @@ def lex(src):
 # ------------------------------------------------------------------ parser (produces a small surface AST)
 
 class Parser:
-    def __init__(self, src): self.t, self.p = lex(src), 0
+    def __init__(self, src): self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
+
+    def open_scope(self):
+        self.nblk += 1
+        PARENT[self.nblk] = self.stack[-1]
+        self.stack.append(self.nblk)
+        return self.nblk
+
+    def close_scope(self): self.stack.pop()
+
+    def decl(self, kind, name, ln, blk=None): DECL.setdefault((kind, name, ln), self.stack[-1] if blk is None else blk)
 
     def peek(self, k=0): return self.t[self.p + k]
     def line(self): return self.peek()[2]
@@ -106,6 +127,7 @@ class Parser:
 
     def end_stmt(self):
         if self.at("}") or self.peek()[0] == "EOF": return
+        if self.t[self.p - 1][1] == "}" and self.t[self.p - 1][0] == "OP": self.nl(); return  # `if c { ... } next`
         if self.peek()[0] != "NL" and not self.at(";"):
             raise err(f"unexpected {self.peek()[1]!r} (one statement per line, or separate with ';')", self.line())
         self.nl()
@@ -204,12 +226,16 @@ class Parser:
         return -v if neg else v
 
     # ---- statements
-    def block(self):
+    def block(self, decls=()):
+        """Parse { ... } as a new scope; `decls` are (kind, name, line) declared at the top of that scope."""
         self.eat("{"); self.nl()
+        b = self.open_scope()
+        for d in decls: self.decl(*d)
         stmts = []
         while not self.at("}"):
             stmts.append(self.stmt()); self.end_stmt()
         self.eat("}")
+        self.close_scope()
         return stmts
 
     def stmt(self):
@@ -219,7 +245,10 @@ class Parser:
             ty = None
             if self.at(":"): self.eat(":"); ty = self.typ()
             self.eat("=")
+            self.decl(kind, name, ln)
             return (kind, name, ty, self.expr(), ln)
+        if self.at("break") or self.at("continue"):
+            return (self.eat()[1], ln)
         if self.at("return"):
             self.eat()
             if self.at("}") or self.peek()[0] == "NL": return ("return", ("unit", ln), ln)
@@ -241,7 +270,7 @@ class Parser:
             inv = []
             self.nl()
             while self.at("invariant"): self.eat(); inv.append(self.expr()); self.nl()
-            return ("for", var, a, b, inv, self.block(), ln)
+            return ("for", var, a, b, inv, self.block(decls=[("for", var, ln)]), ln)
         e = self.expr()
         if self.at("=") or self.at("+=") or self.at("-=") or self.at("*="):
             op = self.eat()[1]
@@ -260,7 +289,10 @@ class Parser:
         if self.at("forall") or self.at("exists"):
             ln = self.line(); q = self.eat()[1]; v = self.eat(kind="ID")[1]; self.eat("in")
             a = self.binary(0); self.eat(".."); b = self.binary(0); self.eat(":")
-            return ("quant", q, v, a, b, self.expr(), ln)
+            self.open_scope(); self.decl("quant", v, ln)
+            body = self.expr()
+            self.close_scope()
+            return ("quant", q, v, a, b, body, ln)
         return self.binary(0)
 
     PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("*", "/", "%")]
@@ -334,7 +366,10 @@ class Parser:
                 ps.append(self.eat(kind="ID")[1])
                 if self.at(","): self.eat(",")
             self.eat("|")
+            self.open_scope()
+            for p_ in ps: self.decl("lambda", p_, ln)
             body = self.block() if self.at("{") else [("expr", self.expr(), ln)]
+            self.close_scope()
             return ("lambda", ps, body, ln)
         if self.at("if"):
             self.eat(); c = self.expr(); a = self.block()
@@ -361,7 +396,10 @@ class Parser:
                         if self.at(","): self.eat(",")
                     self.eat(")")
                 self.eat("=>")
+                self.open_scope()
+                for b_ in binders: self.decl("arm", b_, aln)
                 body = self.block() if self.at("{") else [self.stmt()]
+                self.close_scope()
                 arms.append((ctor, binders, body, aln))
                 self.nl()
                 if self.at(","): self.eat(","); self.nl()
@@ -378,8 +416,14 @@ BINOP = {"+": "+", "-": "-", "*": "*", "/": "quot", "%": "rem", "==": "=", "<": 
 
 
 class V:
-    """A surface name in scope: its current core name, kind (let/var/param/...), optional core type."""
-    def __init__(self, core, kind, ty=None): self.core, self.kind, self.ty = core, kind, ty
+    """A surface name in scope: its current core name, kind (let/var/param/...), optional core type, and the
+    source block that declared it (for the no-shadowing rule)."""
+    def __init__(self, core, kind, ty=None, blk=None): self.core, self.kind, self.ty, self.blk = core, kind, ty, blk
+
+
+class Exit:
+    """What return / break / continue produce in the current translation context."""
+    def __init__(self, ret=None, brk=None, cont=None): self.ret, self.brk, self.cont = ret, brk, cont
 
 
 def mark(node, line):
@@ -405,20 +449,29 @@ def assigned(stmts, out=None):
     return out
 
 
-def contains_return(stmts, in_loop=False):
+def contains_exit(stmts, kinds=("return",)):
+    """Does a return (anywhere, also in nested loops) or a break/continue (of this loop) occur in stmts?"""
     for st in stmts:
         k = st[0]
-        if k == "return": return True
-        if k in ("while", "for") and contains_return(st[4] if k == "while" else st[5]): return True
-        if k == "expr" and st[1][0] == "if" and (contains_return(st[1][2]) or contains_return(st[1][3] or [])): return True
-        if k == "expr" and st[1][0] == "match" and any(contains_return(a[2]) for a in st[1][2]): return True
+        if k in kinds: return True
+        if k in ("while", "for") and "return" in kinds and contains_exit(st[4] if k == "while" else st[5], ("return",)):
+            return True
+        if k == "expr" and st[1][0] == "if" and (contains_exit(st[1][2], kinds) or contains_exit(st[1][3] or [], kinds)):
+            return True
+        if k == "expr" and st[1][0] == "match" and any(contains_exit(a[2], kinds) for a in st[1][2]): return True
     return False
+
+
+def contains_return(stmts): return contains_exit(stmts, ("return",))
+
+
+EXITS = ("return", "break", "continue")
 
 
 def terminates(stmts):
     if not stmts: return False
     st = stmts[-1]
-    if st[0] == "return": return True
+    if st[0] in EXITS: return True
     if st[0] == "expr" and st[1][0] == "if" and st[1][3] is not None:
         return terminates(st[1][2]) and terminates(st[1][3])
     if st[0] == "expr" and st[1][0] == "match": return all(terminates(a[2]) for a in st[1][2])
@@ -475,8 +528,8 @@ def slice_for(stmts, want):
         elif k == "expr" and st[1][0] not in ("if", "match"):
             keep = st[1][0] == "call" and st[1][1] == "fail"
             if keep: need |= reads(st[1])
-        else:  # if / match / while / for / return
-            keep = k == "return" or contains_return([st]) or _has_fail([st]) or bool(set(assigned([st])) & need)
+        else:  # if / match / while / for / return / break / continue
+            keep = k in EXITS or contains_exit([st], EXITS) or _has_fail([st]) or bool(set(assigned([st])) & need)
             if keep: need |= reads(st)
         if keep: out.append(st)
     return out[::-1]
@@ -487,7 +540,7 @@ def push_returns(stmts):
     so every `return` ends up in tail position."""
     out = []
     for i, st in enumerate(stmts):
-        if st[0] == "expr" and st[1][0] in ("if", "match") and contains_return([st]) and i < len(stmts) - 1:
+        if st[0] == "expr" and st[1][0] in ("if", "match") and contains_exit([st], EXITS) and i < len(stmts) - 1:
             rest = stmts[i + 1:]
             e = st[1]
             if e[0] == "if":
@@ -524,7 +577,7 @@ def let(name, val, body):
 
 
 class Translator:
-    user_fns, ctors = set(), set()
+    user_fns, ctors, fn_names, fn_params = set(), set(), {}, {}
 
     def __init__(self, fn_ret=None):
         self.n, self.fn_ret = 0, fn_ret
@@ -537,11 +590,23 @@ class Translator:
         self.n += 1
         return f"{base}_t{self.n}x"
 
+    def declare(self, name, kind, ln, env, decl_kind=None):
+        """Core name for a new surface binding. Redeclaring a name of the same or an enclosing scope is an
+        error; reusing a name from a sibling scope (another branch, arm or loop) is fine."""
+        blk = DECL.get((decl_kind or kind, name, ln))
+        if name in env:
+            old = env[name]
+            if old.blk is None or blk is None or encloses(old.blk, blk):
+                raise err(f"'{name}' is already bound in this scope; shadowing is not allowed", ln, code="E_SHADOW",
+                          fix=f"assign to it instead ({name} = ...)" if old.kind == "var" else "choose a fresh name")
+        cores = {v.core for v in env.values()}
+        base = name + "__0" if name in CORE_RESERVED else name
+        core = base if base not in cores else self.fresh(name)
+        return core, blk
+
     # ---- expressions
     def E(self, e, env):
-        k, ln = e[0], e[-1]
-        out = self._E(e, env)
-        return mark(out, ln)
+        return mark(self._E(e, env), e[-1])
 
     def _E(self, e, env):
         k = e[0]
@@ -553,8 +618,7 @@ class Translator:
             if e[1] == "None" or (e[1] in Translator.ctors and e[1] not in env): return [S(e[1])]
             if e[1] in env: return S(env[e[1]].core)
             if e[1] == "result": return S("result")
-            raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND",
-                      fix=_suggest(e[1], [n for n in env]))
+            raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND", fix=_suggest(e[1], list(env)))
         if k == "list":
             return [S("list")] + [self.E(x, env) for x in e[1]] if e[1] else [S("nil"), S("?")]
         if k == "bin":
@@ -572,15 +636,15 @@ class Translator:
             return self.call(name, [(None, e[1])] + args, env, e[4])
         if k == "quant":
             _, q, v, a, b, body, ln = e
-            if v in env: raise err(f"'{v}' is already bound", ln, code="E_SHADOW")
-            return [S(q), [S(v), self.E(a, env), self.E(b, env)], self.E(body, {**env, v: V(v, "let")})]
+            core, blk = self.declare(v, "let", ln, env, "quant")
+            return [S(q), [S(core), self.E(a, env), self.E(b, env)], self.E(body, {**env, v: V(core, "let", None, blk)})]
         if k == "lambda":
             _, ps, body, ln = e
-            env2 = dict(env)
+            env2, cores = dict(env), []
             for p in ps:
-                if p in env: raise err(f"lambda parameter '{p}' is already bound", ln, code="E_SHADOW")
-                env2[p] = V(p, "let")
-            return [S("lambda"), [S(p) for p in ps], self.block(body, env2, "value", None, None)]
+                core, blk = self.declare(p, "let", ln, env2, "lambda")
+                env2[p] = V(core, "let", None, blk); cores.append(core)
+            return [S("lambda"), [S(c) for c in cores], self.block(body, env2, "value", None, None)]
         if k == "if":
             _, c, a, b, ln = e
             if b is None: raise err("an if used as a value needs an else branch", ln)
@@ -595,27 +659,29 @@ class Translator:
 
     def call(self, name, args, env, ln):
         if name == "fail" and len(args) == 1: return [S("fail"), self.E(args[0][1], env)]
-        name = self.ALIASES.get(name, name)
+        pmap = Translator.fn_params.get(name, {})
+        name = Translator.fn_names.get(name, self.ALIASES.get(name, name))
         out = [S(name)]
         for n, a in args:
-            if n is not None: out.append(S(":" + n))
+            if n is not None: out.append(S(":" + pmap.get(n, n)))
             out.append(self.E(a, env))
         return out
 
     def arm(self, arm, env, mode, k, ret, want=None):
         ctor, binders, body, ln = arm
-        env2 = dict(env)
+        env2, cores = dict(env), []
         for b in binders:
-            if b != "_":
-                if b in env: raise err(f"'{b}' is already bound", ln, code="E_SHADOW", fix="choose a fresh name")
-                env2[b] = V(b, "let")
-        return [S("case"), [S(ctor)] + [S(b) for b in binders], self.block(body, env2, mode, k, ret, want)]
+            if b == "_": cores.append("_"); continue
+            core, blk = self.declare(b, "let", ln, env2, "arm")
+            env2[b] = V(core, "let", None, blk); cores.append(core)
+        return [S("case"), [S(ctor)] + [S(c) for c in cores], self.block(body, env2, mode, k, ret, want)]
 
     # ---- blocks
     def block(self, stmts, env, mode, k, ret, want=None):
         """mode: 'value' (block's value is its last expression), 'io' (keep effects, value unit / k),
         'var' (only compute k(env); expression statements other than fail are dropped). In var mode,
-        `want` names the surface variable whose final value k returns; unrelated statements are sliced away."""
+        `want` names the surface variable whose final value k returns; unrelated statements are sliced away.
+        `ret` is the Exit context (what return/break/continue mean here)."""
         stmts = push_returns(expand_iassign(stmts, self))
         if mode == "var" and want is not None: stmts = slice_for(stmts, want)
         return self.seq(stmts, 0, dict(env), mode, k, ret)
@@ -628,14 +694,11 @@ class Translator:
         nxt = lambda env2: self.seq(stmts, i + 1, env2, mode, k, ret)
         if kind in ("let", "var"):
             _, name, ty, val, _ = st
-            if name in env: raise err(f"'{name}' is already bound; shadowing is not allowed", ln, code="E_SHADOW",
-                                      fix=f"assign to it instead ({name} = ...)" if env[name].kind == "var"
-                                      else "choose a fresh name")
             v = self.E(val, env)
             if ty is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(ty, list):
                 v = mark([S("nil"), ty[1]], ln)
-            core = self.fresh(name) if any(x.core == name for x in env.values()) else name
-            return mark(let(core, v, nxt({**env, name: V(core, kind, ty)})), ln)
+            core, blk = self.declare(name, kind, ln, env)
+            return mark(let(core, v, nxt({**env, name: V(core, kind, ty, blk)})), ln)
         if kind == "assign":
             _, name, val, _ = st
             if name not in env: raise err(f"unknown variable '{name}'", ln, code="E_UNBOUND",
@@ -643,10 +706,14 @@ class Translator:
             if env[name].kind != "var":
                 raise err(f"cannot assign to '{name}': it is not a var", ln, fix=f"declare it with: var {name} = ...")
             core = self.fresh(name)
-            return mark(let(core, self.E(val, env), nxt({**env, name: V(core, "var", env[name].ty)})), ln)
+            return mark(let(core, self.E(val, env), nxt({**env, name: V(core, "var", env[name].ty, env[name].blk)})), ln)
         if kind == "return":
-            if ret is None: raise err("return is only allowed in a function body", ln)
-            return ret(self.E(st[1], env), env)
+            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln)
+            return ret.ret(self.E(st[1], env), env)
+        if kind in ("break", "continue"):
+            h = ret.brk if (ret and kind == "break") else ret.cont if ret else None
+            if h is None: raise err(f"{kind} outside a loop", ln)
+            return h(env)
         if kind == "expr" and st[1][0] in ("if", "match"):
             return self.branch(st[1], stmts, i, env, mode, k, ret, last)
         if kind == "expr":
@@ -667,11 +734,12 @@ class Translator:
         else:
             parts = [(arm, arm[2]) for arm in e[2]]
             build = lambda vals: [S("match"), self.E(e[1], env)] + vals
+
         def sub(arm, body, md, kk, want=None):
             if arm is None: return self.block(body, env, md, kk, ret, want)
             return self.arm((arm[0], arm[1], body, arm[3]), env, md, kk, ret, want)
-        if last or contains_return([("expr", e, ln)]):  # tail position: each branch continues to the end
-            if mode == "value" and e[0] == "if" and e[3] is None and not contains_return(e[2]):
+        if last or contains_exit([("expr", e, ln)], EXITS):  # tail position: each branch continues to the end
+            if mode == "value" and e[0] == "if" and e[3] is None and not contains_exit(e[2], EXITS):
                 return mark([S("do"), build([sub(a, b, "io", lambda en: S("unit")) for a, b in parts]), S("unit")], ln)
             return mark(build([sub(a, b, mode, k) for a, b in parts]), ln)
         # not in tail position: merge the variables the branches assign, keep their effects once
@@ -685,7 +753,7 @@ class Translator:
         for n in names:
             core = self.fresh(n)
             lets.append((core, build([sub(a, b, "var", lambda en, n=n: S(en[n].core), n) for a, b in parts])))
-            out_env[n] = V(core, "var", env[n].ty)
+            out_env[n] = V(core, "var", env[n].ty, env[n].blk)
         body = self.seq(stmts, i + 1, out_env, mode, k, ret)
         for name, val in reversed(lets):
             body = [S("do"), val, body] if name is None else let(name, val, body)
@@ -705,33 +773,38 @@ class Translator:
         m = [S("-"), a, b]
         return [S("+"), m, 1] if c[1] in ("<=", ">=") else m
 
-    def while_(self, st, stmts, i, env, mode, k, ret, hide=()):
+    def while_(self, st, stmts, i, env, mode, k, ret, hide=(), prefix=()):
+        """`prefix`: statements run at the start of every iteration before the body (used by for loops)."""
         _, cond, invs, dec, body, ln = st
+        body = list(prefix) + body
         names = [n for n in assigned(body) if n in env]
         for n in names:
             if env[n].kind != "var":
                 raise err(f"cannot assign to '{n}' inside the loop: it is not a var", ln,
                           fix=f"declare it with: var {n} = ...")
         has_ret = contains_return(body)
-        if has_ret and ret is not None and getattr(ret, "in_loop", False):
-            raise err("return inside a nested loop is not supported", ln, fix="use a flag variable and exit both loops")
+        has_brk = contains_exit(body, ("break",))
         body = push_returns(expand_iassign(body, self))
         has_fx = _has_effects(body)
         lenv, lvars = dict(env), []
         for n in names:
             core = self.fresh(n)
             lvars.append((core, env[n].ty if env[n].ty is not None else S("_"), S(env[n].core), n))
-            lenv[n] = V(core, "var", env[n].ty)
-        done = ret_v = io = None
+            lenv[n] = V(core, "var", env[n].ty, env[n].blk)
+        done = ret_v = io = brk = None
         if has_ret:
             done, ret_v = self.fresh("done"), self.fresh("ret")
             lvars += [(done, S("Bool"), False, None), (ret_v, [S("Option"), self.fn_ret], [S("None")], None)]
+        if has_brk:
+            brk = self.fresh("brk")
+            lvars.append((brk, S("Bool"), False, None))
         if has_fx:
             io = self.fresh("io")
             lvars.insert(0, (io, S("Unit"), S("unit"), None))
         c = self.E(cond, lenv)
         until = [S("not"), c]
-        if has_ret: until = [S("or"), S(done), until]
+        flags = [S(x) for x in (done, brk) if x]
+        if flags: until = [S("or")] + flags + [until]
         measure = self.E(dec, lenv) if dec is not None else self.infer_measure(cond, lenv, ln)
         # straight-line prefix of the body -> `with` bindings shared by all next values
         withs, wenv, j, direct = [], dict(lenv), 0, {}
@@ -745,43 +818,45 @@ class Translator:
                 direct[s2[1]] = self.E(s2[2], wenv)  # last update, read by nothing after: the next value itself
             elif s2[0] == "assign":
                 core = self.fresh(s2[1]); withs.append([S(core), self.E(s2[2], wenv)])
-                wenv[s2[1]] = V(core, "var", wenv[s2[1]].ty)
+                wenv[s2[1]] = V(core, "var", wenv[s2[1]].ty, wenv[s2[1]].blk)
             else:
-                if s2[1] in wenv: raise err(f"'{s2[1]}' is already bound", s2[-1], code="E_SHADOW")
-                core = s2[1]; v = self.E(s2[3], wenv)
+                v = self.E(s2[3], wenv)
                 if s2[2] is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(s2[2], list):
                     v = [S("nil"), s2[2][1]]
-                withs.append([S(core), v]); wenv[s2[1]] = V(core, s2[0], s2[2])
+                core, blk = self.declare(s2[1], s2[0], s2[-1], wenv)
+                withs.append([S(core), v]); wenv[s2[1]] = V(core, s2[0], s2[2], blk)
             j += 1
         rest = body[j:]
-        rest_assigned = set(assigned(rest)) | (set() if not contains_return(rest) else {"<ret>"})
-
-        def loop_ret(var):
-            def r(e, en):
-                if var == done: return True
-                if var == ret_v: return [S("Some"), e]
-                if var == io: return S("unit")
-                return S(en[lookup[var]].core)
-            r.in_loop = True
-            return r
+        exits_rest = contains_exit(rest, EXITS)
+        rest_assigned = set(assigned(rest))
         lookup = {core: n for core, _, _, n in lvars if n is not None}
+
+        def handlers(var):
+            """Exit context while computing the next value of loop variable `var`."""
+            cur = lambda en: S(en[lookup[var]].core) if var in lookup else S(var)
+            if var == io:
+                unit = lambda *a: S("unit")
+                return Exit(ret=unit, brk=unit, cont=unit)
+            return Exit(ret=lambda e, en: True if var == done else [S("Some"), e] if var == ret_v else cur(en),
+                        brk=lambda en: True if var == brk else cur(en),
+                        cont=lambda en: cur(en))
         nexts = []
         for core, _, _, n in lvars:
             if n in direct and n not in rest_assigned:
                 nexts.append(direct[n]); continue
             if core == io:
-                nexts.append(self.block(rest, wenv, "io", lambda en: S("unit"), loop_ret(core)))
-            elif (n is None and "<ret>" not in rest_assigned) or (n is not None and n not in rest_assigned
-                                                                and "<ret>" not in rest_assigned):
+                nexts.append(self.block(rest, wenv, "io", lambda en: S("unit"), handlers(core)))
+            elif not exits_rest and (n is None or n not in rest_assigned):
                 nexts.append(S(wenv[n].core) if n is not None else S(core))
             else:
                 kk = (lambda en, n=n: S(en[n].core)) if n is not None else (lambda en, c2=core: S(c2))
-                nexts.append(self.block(rest, wenv, "var", kk, loop_ret(core), n))
+                nexts.append(self.block(rest, wenv, "var", kk, handlers(core), n))
         after = {nm: v for nm, v in lenv.items() if nm not in hide}
         result = self.seq(stmts, i + 1, after, mode, k, ret)
         if has_ret:
+            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln)
             r = self.fresh("r")
-            result = [S("match"), S(ret_v), [S("case"), [S("Some"), S(r)], ret(S(r), after)],
+            result = [S("match"), S(ret_v), [S("case"), [S("Some"), S(r)], ret.ret(S(r), after)],
                       [S("case"), [S("None")], result]]
         if not lvars:  # a loop that changes nothing: still runs (for its termination/invariant checks)
             dummy = self.fresh("tick")
@@ -794,32 +869,29 @@ class Translator:
         return mark(form, ln)
 
     def for_(self, st, stmts, i, env, mode, k, ret):
+        """for x in a..b / for x in xs  ->  a counter loop whose iteration starts with `let x = ...; counter += 1`,
+        so `continue` can skip the rest of the body without skipping the increment."""
         _, var, a, b, invs, body, ln = st
-        if var in env: raise err(f"'{var}' is already bound", ln, code="E_SHADOW")
         if var in assigned(body): raise err(f"cannot assign to the loop variable '{var}'", ln)
-        n = self.n + 1
-        idx, end, coll = f"for_i{n}", f"for_end{n}", f"for_xs{n}"
         self.n += 1
+        n = self.n
+        ctr, end, coll = f"for_k{n}", f"for_end{n}", f"for_xs{n}"
+        L = lambda nm: ("name", nm, ln)
         if b is None:  # for x in xs
-            loop_body = [("let", var, None, ("index", ("name", coll, ln), ("name", idx, ln), ln), ln)] + body
-            pre = [("let", coll, None, a, ln), ("let", end, None, ("call", "len", [(None, ("name", coll, ln))], ln), ln),
-                   ("var", idx, None, ("num", 0, ln), ln)]
-            ivar, hide = idx, (idx, end, coll)
+            pre = [("let", coll, a), ("let", end, ("call", "len", [(None, L(coll))], ln)), ("var", ctr, ("num", 0, ln))]
+            item = ("index", L(coll), L(ctr), ln)
         else:
-            loop_body = body
-            pre = [("let", end, None, b, ln), ("var", var, None, a, ln)]
-            ivar, hide = var, (var, end)
-        wh = ("while", ("bin", "<", ("name", ivar, ln), ("name", end, ln), ln), invs, None,
-              loop_body + [("assign", ivar, ("bin", "+", ("name", ivar, ln), ("num", 1, ln), ln), ln)], ln)
-        # translate: pre-statements, then the while (hiding the helper names afterwards)
-        env2 = dict(env)
-        out_lets = []
-        for s2 in pre:
-            v = self.E(s2[3], env2)
-            out_lets.append((s2[1], v))
-            env2[s2[1]] = V(s2[1], s2[0])
-        core = self.while_(wh, stmts, i, env2, mode, k, ret, hide=hide)
-        for name, v in reversed(out_lets): core = [S("let"), S(name), v, core]
+            pre = [("let", end, b), ("var", ctr, a)]
+            item = L(ctr)
+        DECL.setdefault(("let", var, ln), DECL.get(("for", var, ln)))
+        prefix = [("let", var, None, item, ln), ("assign", ctr, ("bin", "+", L(ctr), ("num", 1, ln), ln), ln)]
+        wh = ("while", ("bin", "<", L(ctr), L(end), ln), invs, None, body, ln)
+        env2, out_lets = dict(env), []
+        for kind, nm, val in pre:
+            out_lets.append((nm, self.E(val, env2)))
+            env2[nm] = V(nm, kind)
+        core = self.while_(wh, stmts, i, env2, mode, k, ret, hide=(ctr, end, coll), prefix=prefix)
+        for nm, v in reversed(out_lets): core = [S("let"), S(nm), v, core]
         return mark(core, ln)
 
 
@@ -846,13 +918,18 @@ def _suggest(name, cands):
     return f"did you mean '{m[0]}'?" if m else None
 
 
+def core_name(name): return name + "__0" if name in CORE_RESERVED else name
+
+
 def translate(src):
     """Surface source -> list of core top-level forms."""
-    LINES.clear(); ITEM_LINES.clear()
+    LINES.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
     items = Parser(src).program()
     for it in items:
         if it[0] in ("fn", "test", "type"): ITEM_LINES[f"{it[0]}:{it[1]}"] = it[-1]
-    Translator.user_fns = {it[1] for it in items if it[0] == "fn"}
+    Translator.user_fns = {core_name(it[1]) for it in items if it[0] == "fn"}
+    Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
+    Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}
     Translator.ctors = {c for it in items if it[0] == "type" for c, _ in it[2]}
     forms = []
     for it in items:
@@ -865,14 +942,14 @@ def translate(src):
         else:
             _, name, params, rett, cl, body, ln = it
             tr = Translator(fn_ret=rett)
-            env = {p: V(p, "param", t) for p, t in params}
-            fn_ret = lambda e, en: e
-            f = [S("fn"), S(name), [S("params")] + [[S(p), t] for p, t in params], [S("returns"), rett],
-                 [S("effects")] + [S(x) for x in cl["effects"]]]
+            env = {p: V(core_name(p), "param", t, 0) for p, t in params}
+            if "result" not in env: env_c = env
+            f = [S("fn"), S(core_name(name)), [S("params")] + [[S(core_name(p)), t] for p, t in params],
+                 [S("returns"), rett], [S("effects")] + [S(x) for x in cl["effects"]]]
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
             if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
-            if cl["domain"]: f.append([S("domain")] + [[S(p), lo, hi] for p, lo, hi in cl["domain"]])
+            if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
-            f.append([S("body"), tr.block(body, env, "value", None, fn_ret)])
+            f.append([S("body"), tr.block(body, env, "value", None, Exit(ret=lambda e, en: e))])
             forms.append(mark(f, ln))
     return forms

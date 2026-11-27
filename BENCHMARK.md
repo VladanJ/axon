@@ -122,6 +122,31 @@ tests: **34 of 37 were rejected (92%)**. The 3 survivors are in `glob_match` and
 changes are equivalent; for example the canonical re-encoding check in `roman_strict` makes some parser branches
 redundant. So the hidden tests do catch realistic bugs; the contestants simply didn't make any.
 
+## Round 2b: the same tasks in the surface syntax (Axon v0.8)
+
+After the conclusion that Axon was the most expensive to write, v0.8 added a familiar surface syntax
+(SURFACE.md). A new contestant, which again had never seen Axon and was given only SURFACE.md and two example
+files, solved the round-2 tasks in `.axs` files, graded on the same 1,078 hidden cases.
+
+| Contender | Hidden cases | Impl. tokens | Test tokens | Tool runs (failed) | Wall time |
+|---|---|---|---|---|---|
+| rust (round 2) | 1078/1078 | **3,332** | 1,322 | **8 (1)** | **78 s** |
+| axon core (round 2) | 1078/1078 | 6,301 | 1,775 | 21 (5) | n/a |
+| **axon surface (v0.8)** | **1078/1078** | 3,628 | 1,412 | 24 (14) | 186 s |
+
+- **Writing cost:** 42% fewer implementation tokens than core Axon, within 9% of Rust.
+- **Failed runs:**
+  - 7 of the 14 were `mutate` crashing: a renderer bug on inferred loop-variable types, fixed in v0.9.
+  - Of the 7 failed `test` runs, 3 were wrong expectations in the contestant's own tests.
+  - The other 4 were language rules: core-reserved names like `rem`; no-shadowing applied to sibling scopes
+    because the translator copied code into branches; a property-test counterexample on an internal helper.
+- Its feedback: "about as hard as Rust, a bit harder than Python; the algorithmic code was almost line-for-line
+  what I'd write in Rust". It asked for: no reserved names, sibling-scope reuse, `break`/`continue`/nested
+  `return`, precise string docs, quieter property tests, and failing tests that show the actual value.
+  All of these are implemented in v0.9.
+
+Raw data: [results/round2-surface/](./benchmark/results/round2-surface).
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**

@@ -19,6 +19,14 @@ def tokens(text):
 
 def split_tests(lang, text):
     """(implementation, tests) parts of a solution file."""
+    if lang == "axon-s":  # top-level items start in column 0
+        items, cur = [], []
+        for line in re.sub(r"//[^\n]*", "", text).split("\n"):
+            if re.match(r"(fn|type|test|module)\b", line) and cur: items.append("\n".join(cur)); cur = []
+            cur.append(line)
+        if cur: items.append("\n".join(cur))
+        return ("\n".join(i for i in items if not i.startswith("test")),
+                "\n".join(i for i in items if i.startswith("test")))
     if lang == "axon":
         forms, depth, start, impl, tests = [], 0, None, [], []
         for i, ch in enumerate(re.sub(r";[^\n]*", "", text)):
@@ -40,7 +48,7 @@ def main():
     rows, per_task = {}, {}
     for ws in sorted(scores):
         wsdir = os.path.join(root, ws)
-        lang = "axon" if ws == "axon" else "rust"
+        lang = "axon" if ws.startswith("axon") else "rust"
         attempts = [json.loads(l) for l in open(os.path.join(wsdir, "attempts.jsonl")) if l.strip()]
         try: status = json.load(open(os.path.join(wsdir, "status.json")))
         except (OSError, json.JSONDecodeError): status = {}
@@ -56,11 +64,11 @@ def main():
             st = status.get(n, {})
             conf = st.get("confidence")
             if conf is not None and conf >= 0.9 and not ok: overconf.append(n)
-            path = os.path.join(wsdir, "solutions", n + ".ax") if lang == "axon" else \
+            path = os.path.join(wsdir, "solutions", n + (".axs" if ws == "axon-s" else ".ax")) if lang == "axon" else \
                 os.path.join(wsdir, "solutions", n, "src", "lib.rs")
             it = tt = 0
             if os.path.exists(path):
-                impl, tests = split_tests(lang, open(path).read())
+                impl, tests = split_tests("axon-s" if ws == "axon-s" else lang, open(path).read())
                 it, tt = tokens(impl), tokens(tests)
             impl_tok += it; test_tok += tt
             na = [a for a in attempts if a["task"] == n]

@@ -4,6 +4,33 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.9: friction from the surface-syntax contestant
+
+Motivation: round 2b (BENCHMARK.md). The surface syntax brought Axon within 9% of Rust's token count at 100%
+correctness, but 11 of 24 tool runs failed because of tool bugs or language rules, not the contestant's logic.
+
+- **Fix:** `mutate` and `render` crashed on inferred loop-variable types (`_`) produced by the surface
+  translator. Every command is also wrapped so that unexpected failures become a JSON `E_INTERNAL` diagnostic,
+  never a Python traceback.
+- **No reserved identifiers in `.axs`:** names that collide with core builtins (`rem`, `len`, `max`, `set`, ...)
+  are renamed internally, for variables, parameters, named arguments and functions.
+- **Scoping as users expect:** redeclaring a name of the same or an enclosing *source* scope is still an
+  error, but sibling scopes (match arms, separate loops, if/else branches) may reuse names. Scopes are tracked in
+  the parser, so code the translator copies into branches no longer causes false conflicts.
+- **`break`, `continue`, and `return` from nested loops**, translated with exit flags. `for` loops now increment
+  at the start of each iteration, so `continue` can't skip the increment.
+- A block-ending statement (`if c { ... }`) may be followed by another statement on the same line.
+- **Quieter, more useful testing:**
+  - property tests skip internal helpers without contracts (they are tested through their callers);
+  - a failing `a == b` test reports `got`/`expected`, and the first failing part of an `&&` chain;
+  - `test` and `mutate` print only what needs attention (`--full` for everything).
+- `is_alnum`; SURFACE.md now states the string model (code points), the strict `parse_int` rules (leading zeros
+  allowed) and ASCII-only predicates.
+- New example `examples/control_flow.axs`. All examples pass in the interpreter, in differential tests against
+  Rust, and as Rust test suites.
+- Benchmark round 2b results archived in `benchmark/results/round2-surface/`; the benchmark scripts support an
+  `axon-s` workspace.
+
 ## v0.8: easier to write (surface syntax)
 
 Motivation: asked whether Axon was easier to write, the honest answer was no. Prefix syntax, no standard

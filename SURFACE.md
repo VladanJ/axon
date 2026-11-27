@@ -57,12 +57,19 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Bool`, `Str` (Uni
 | `while cond { ... }` | Optionally followed by `invariant e` and `decreases e` lines before `{` |
 | `for i in a..b { ... }` | i = a, a+1, ..., b-1 (bounds evaluated once) |
 | `for x in xs { ... }` | Each element of a list |
-| `return e` | Also inside loops (but not inside a loop nested in another loop) |
+| `return e` | Anywhere, including inside nested loops |
+| `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
 | `fail("message")` | The `fail` effect (declare `effects fail`) |
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
-The **last expression** of a block is its value (no `return` needed). Names cannot be redeclared: a second
-`let x` in scope is an error. Use `var` + assignment instead.
+The **last expression** of a block is its value (no `return` needed).
+
+**Names.** A name may not be redeclared in the same scope or shadow one from an enclosing scope (a second
+`let x` inside the scope of `x` is an error; use `var` + assignment). Reusing a name in **sibling** scopes is fine:
+`Some(i)` in two different match arms, `for j` in two separate loops, `let t` in both branches of an `if`.
+There are **no reserved identifiers** beyond the keywords (`fn let var if else while for in return break continue
+match type test requires ensures invariant decreases domain effects doc true false forall exists module`): names
+like `rem`, `len`, `max`, `take` or `set` are fine as variables.
 
 ### Loops and termination
 
@@ -115,12 +122,17 @@ Lists (`xs.f(...)`): `len`, `push(x)`, `pop()`, `last()`, `set(i, x)`, `slice(a,
 `find(x) -> Option<Int>`, `sort()` (Int or Str), `reverse()`, `sum()`, `map(f)`, `filter(p)`, `fold(init, f)`,
 `any(p)`, `all(p)`, `count(p)`, `position(p) -> Option<Int>`; `range(n)`, `range(a, b)`.
 
+Strings are sequences of Unicode **code points**: `len`, indices, `slice` and `find` all count code points,
+never bytes (`"héllo".len()` is 5, `"héllo"[1]` is `"é"`). Characters are 1-character strings and compare by code
+point: `'a' <= c && c <= 'z'` works.
+
 Strings (`s.f(...)`): `len`, `s[i]`, `slice(a, b)`, `contains(sub)`, `find(sub) -> Option<Int>`, `split(sep)`
 (keeps empty parts: `"a  b".split(" ")` → `["a", "", "b"]`), `trim()` (spaces only), `starts_with(p)`,
-`ends_with(p)`, `upper()`, `lower()` (ASCII), `chars()`, `reverse()`, `parse_int() -> Option<Int>` (strict:
-optional `-`, ASCII digits, fits in 64 bits), `code()` (code point of a 1-char string), `s.code(i)` (code point
-at index i), `is_digit()`, `is_alpha()`, `is_space()`, `is_upper()`, `is_lower()` (ASCII; true if non-empty and
-all characters match); `xs.join(sep)` for `List<Str>`; `to_str(x)` for any value; `str_from_code(n)`.
+`ends_with(p)`, `upper()`, `lower()` (ASCII letters only), `chars()`, `reverse()`, `parse_int() -> Option<Int>`
+(strict: an optional `-` then one or more ASCII digits, any number of leading zeros, value must fit in 64 bits;
+`+`, spaces, `_` are rejected), `code()` (code point of a 1-char string), `s.code(i)` (code point at index i),
+`is_digit()`, `is_alpha()`, `is_alnum()`, `is_space()` (space, tab, newline, CR), `is_upper()`, `is_lower()`
+(all **ASCII only**: `"é".is_alpha()` is false; true if the string is non-empty and every character matches); `xs.join(sep)` for `List<Str>`; `to_str(x)` for any value; `str_from_code(n)`.
 
 Numbers: `abs`, `min(a, b)`, `max(a, b)`, `div`, `mod`. Options: `unwrap_or(o, default)`, `is_some`, `is_none`.
 
@@ -134,6 +146,16 @@ verified `loop` form (all loop variables updated simultaneously, with a mandator
 inferred). `return` inside a loop becomes an exit flag. The Rust backend turns this back into in-place updates,
 so the generated code is as fast as hand-written loops. Use `axon.py render FILE` or read the core form to see
 the translation.
+
+## Testing
+
+- `test name: expr` items run with `./check`-style `axon.py test`. A failing `a == b` shows both values
+  (`"got"`/`"expected"`), and for `x && y && ...` the first failing part.
+- Every function **with a contract** (`requires`/`ensures`), and every function not called by another one, is
+  also **property-tested** on random inputs that satisfy its `requires` (bound them with `domain`). Internal helpers
+  without contracts are tested through their callers, so give a helper a `requires` if you want it tested on its own.
+- Output is compact: one summary line when everything passes; otherwise only the errors, failed tests and
+  counterexamples (`--full` shows everything).
 
 ## Tools
 

@@ -20,6 +20,7 @@ def lit(v, t):
     if t[0] == "List":
         if not v: return f"Rc::new(Vec::<{R.rty(t[1])}>::new())"
         return "Rc::new(vec![" + ", ".join(lit(x, t[1]) for x in v) + "])"
+    if t[0] == "Option": return f"Some({lit(v.fields[0], t[1])})" if v.ctor == "Some" else "None"
     fields = A.TYPES[t[1]][v.ctor]
     if not fields: return f"{t[1]}::{v.ctor}"
     args = [f"Rc::new({lit(x, ft)})" if R.is_adt(ft) else lit(x, ft) for x, (_, ft) in zip(v.fields, fields)]

@@ -280,9 +280,10 @@ def _trunc_div(a, b):
 HOF = {"map": 1, "filter": 1, "any": 1, "all": 1, "count": 1, "position": 1, "fold": 2}  # lambda arity
 LIB = set(HOF) | {"contains", "find", "sort", "reverse", "sum", "chars", "split", "join", "trim", "starts_with",
                   "ends_with", "parse_int", "is_digit", "is_alpha", "is_space", "is_upper", "is_lower", "upper",
-                  "lower", "to_str", "unwrap_or", "is_some", "is_none", "abs"}
+                  "lower", "to_str", "unwrap_or", "is_some", "is_none", "abs", "is_alnum"}
 _ASCII_P = {"is_digit": lambda c: "0" <= c <= "9", "is_alpha": lambda c: "a" <= c.lower() <= "z" and c.isascii(),
-            "is_space": lambda c: c in " \t\n\r", "is_upper": lambda c: "A" <= c <= "Z", "is_lower": lambda c: "a" <= c <= "z"}
+            "is_space": lambda c: c in " \t\n\r", "is_upper": lambda c: "A" <= c <= "Z", "is_lower": lambda c: "a" <= c <= "z",
+            "is_alnum": lambda c: c.isascii() and c.isalnum()}
 SOME = lambda v: Con("Some", [v])
 NONE = lambda: Con("None", [])
 PARTIAL_T = {"quot": _trunc_div, "rem": lambda a, b: a - b * _trunc_div(a, b)}  # truncating; divisor != 0
@@ -1507,7 +1508,7 @@ def rs(e, ind, tail, out):
         rs(e[-1], ind, tail, out)
     elif isinstance(e, list) and e and e[0] == "loop":
         lvars, cl = loop_parts(e, "")
-        out.append(f"{pad}loop " + ", ".join(f"{n}: {tstr(parse_type(t, ''))} = {strip(rx(i))}"
+        out.append(f"{pad}loop " + ", ".join((f"{n} = " if t == "_" else f"{n}: {tstr(parse_type(t, ''))} = ") + strip(rx(i))
                                              for n, t, i, _ in lvars) + ":")
         for inv in cl.get("invariant", (0, []))[1]: out.append(f"{pad}    invariant {strip(rx(inv))}")
         out.append(f"{pad}    decreases {strip(rx(cl['decreases'][1][0]))}")
@@ -1582,7 +1583,7 @@ def main(argv):
         sys.stdout.write(context(mod, argv[2], src)); return 0
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
-        names = argv[2:] or list(mod.fns)
+        names = [a for a in argv[2:] if a != "--full"] or list(mod.fns)
         bad = [n for n in names if n not in mod.fns]
         if bad: emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                                "fix": suggest(bad[0], mod.fns)}]}); return 1
@@ -1590,6 +1591,7 @@ def main(argv):
         tested = [r for r in res if "mutants" in r]
         tot = sum(r["mutants"] for r in tested); kil = sum(r["killed"] for r in tested)
         surv = [f"{r['fn']} ({r['survived']})" for r in tested if r["survived"]]
+        if "--full" not in argv: res = [r for r in res if r.get("survived")]
         emit({"summary": f"mutation score {round(kil / tot, 2) if tot else 1.0} ({kil}/{tot} killed)"
                          + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors"),
               "ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
@@ -1626,14 +1628,22 @@ def main(argv):
                                           "reason": f"calls '{b}', which has errors (see errors)"}); continue
             try:
                 ok = Interp(mod).ev(e, {}, f"test:{name}")
-                res["unit_tests"].append({"test": name, "status": "passed" if ok else "failed"})
+                entry = {"test": name, "status": "passed" if ok else "failed"}
+                if not ok: entry.update(explain_failure(mod, e, name))
+                res["unit_tests"].append(entry)
             except (AxError, AxFail) as err:
                 res["unit_tests"].append({"test": name, "status": "error",
                                           "error": err.d if isinstance(err, AxError) else str(err)})
             except Exception as ex:  # never leak a Python traceback
                 res["unit_tests"].append({"test": name, "status": "error", "error": {
                     "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
+        called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
         for n in mod.fns:
+            f = mod.fns[n]
+            if n in good and n in called and not f.requires and not f.ensures:
+                res["properties"].append({"fn": n, "status": "skipped",
+                                          "reason": "helper without contracts: tested through its callers"})
+                continue
             if n in good:
                 p = prop_test(mod, mod.fns[n])
                 if "warning" in p: res["warnings"].append(p.pop("warning"))
@@ -1647,6 +1657,12 @@ def main(argv):
                    f"{sum(p['status'] == 'passed' for p in pr)}/{len(pr)} functions property-tested"
                    + (f", counterexamples in {', '.join(cex)}" if cex else "")
                    + (f", {len(res['warnings'])} warnings" if res["warnings"] else ""))
+        if "--full" not in argv:  # compact: only what needs attention
+            res = {"ok": res["ok"], "errors": res["errors"], "warnings": res["warnings"],
+                   "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")] +
+                                   [t for t in ut if t["status"] == "skipped"],
+                   "counterexamples": [p for p in pr if p["status"] == "counterexample"]}
+            res = {k: v for k, v in res.items() if v or k == "ok"}
         emit({"summary": summary, **res}); return 0 if res["ok"] else 1
     if cmd == "run":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
@@ -1670,8 +1686,44 @@ def main(argv):
     print(usage, file=sys.stderr); return 2
 
 
+def explain_failure(mod, e, name):
+    """For a failed test, show which conjunct failed and, for `a == b`, both values."""
+    def walk(x):
+        if isinstance(x, list) and x and x[0] == "and":
+            for c in x[1:]:
+                r = walk(c)
+                if r: return r
+            return None
+        try: ok = Interp(mod).ev(x, {}, f"test:{name}")
+        except (AxError, AxFail): return None
+        if ok: return None
+        out = {"failing": src_of(x)}
+        if isinstance(x, list) and len(x) == 3 and x[0] == "=":
+            try:
+                out["got"] = vshow(Interp(mod).ev(x[1], {}, f"test:{name}"))
+                out["expected"] = vshow(Interp(mod).ev(x[2], {}, f"test:{name}"))
+            except (AxError, AxFail): pass
+        return out
+    return walk(e) or {}
+
+
+def safe_main(argv):
+    """Never end in a Python traceback: unexpected failures become a JSON E_INTERNAL diagnostic."""
+    try:
+        return main(argv)
+    except AxError as err:
+        emit({"summary": f"FAIL: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
+    except RecursionError:
+        emit({"summary": "FAIL: recursion too deep", "ok": False,
+              "errors": [{"code": "E_DEPTH", "message": "recursion too deep in the tool or the program"}]}); return 1
+    except Exception as ex:
+        emit({"summary": f"FAIL: internal error: {type(ex).__name__}: {ex}", "ok": False,
+              "errors": [{"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}",
+                          "fix": "this is a bug in the Axon tools, not in your program"}]}); return 1
+
+
 if __name__ == "__main__":
     # When run as a script this module is `__main__`; make `import axon` (used by the Rust
     # backend) return this same module instead of a second copy with separate state.
     sys.modules.setdefault("axon", sys.modules[__name__])
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(safe_main(sys.argv[1:]))
