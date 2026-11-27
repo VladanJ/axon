@@ -1770,6 +1770,97 @@ def verify(mod, src_path, names=None):
     return out
 
 
+# ---------------------------------------------------------------- proof (bounded exhaustive)
+
+
+PROVE_MAX_LIST = 4  # lists are enumerated up to this length (a domain bounds elements, not length)
+
+
+def _domain_bounds(fn):
+    """The values to enumerate per parameter for an exhaustive proof, or None if a parameter
+    is unbounded. Int -> the declared domain; Bool -> [False, True]; (List Int) -> every list of
+    length 0..PROVE_MAX_LIST with elements in the declared domain."""
+    from itertools import product
+    out = []
+    for name, t in fn.params:
+        if t == "Bool":
+            out.append([False, True])
+        elif t == "Int":
+            d = getattr(fn, "domain", {}).get(name)
+            if not d: return None
+            lo, hi = d
+            out.append(list(range(lo, hi + 1)))
+        elif t == ("List", "Int"):
+            d = getattr(fn, "domain", {}).get(name)
+            if not d: return None
+            lo, hi = d
+            elems = list(range(lo, hi + 1))
+            lsts = []
+            for L in range(PROVE_MAX_LIST + 1):
+                lsts += [list(p) for p in product(elems, repeat=L)]
+            out.append(lsts)
+        else:
+            return None
+    return out
+
+
+def prove(mod, names, budget=200_000):
+    """Exhaustively check every contract over its declared (domain ...): report each function as
+    proved (all inputs checked), refuted (a counterexample), or unbounded (add (domain ...)).
+    This is bounded model checking, the deterministic precursor to an SMT backend."""
+    from itertools import product
+    ck = Checker(mod); good = ck.check()
+    if ck.errors:
+        return {"ok": False, "errors": ck.errors}
+    results = []
+    for name in names:
+        fn = mod.fns[name]
+        if "io" in fn.effects or name not in good or not (fn.requires or fn.ensures):
+            results.append({"fn": name, "status": "skipped",
+                            "reason": "performs io" if "io" in fn.effects else
+                                      ("does not type-check" if name not in good else "no contracts")})
+            continue
+        bounds = _domain_bounds(fn)
+        if bounds is None:
+            results.append({"fn": name, "status": "unbounded",
+                            "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"})
+            continue
+        total = 1
+        for b in bounds: total *= len(b)
+        if total > budget:
+            results.append({"fn": name, "status": "unbounded", "cases": total,
+                            "fix": f"the domain has {total} cases; narrow it or raise the budget"})
+            continue
+        tried = rejected = 0
+        bad = None
+        for args in product(*bounds):
+            env = {p: v for (p, _), v in zip(fn.params, args)}
+            it = Interp(mod)
+            try:
+                if not all(it.ev(r, env, "") for r in fn.requires): rejected += 1; continue
+            except (AxError, AxFail): rejected += 1; continue
+            tried += 1
+            try:
+                it.call(fn.name, args)
+            except AxFail:
+                continue  # a declared fail is a valid outcome, not a refutation
+            except AxError as e:
+                bad = {"input": {p: dshow(v) for p, v in env.items()}, "error": e.d}
+                break
+        if bad:
+            results.append({"fn": name, "status": "refuted", **bad})
+        else:
+            results.append({"fn": name, "status": "proved", "cases": tried, "rejected": rejected})
+    ref = [r for r in results if r["status"] == "refuted"]
+    summary = (f"{'OK' if not ref else 'FAIL'}: "
+               f"{sum(r['status'] == 'proved' for r in results)} proved, "
+               f"{len(ref)} refuted, "
+               f"{sum(r['status'] == 'unbounded' for r in results)} unbounded, "
+               f"{sum(r['status'] == 'skipped' for r in results)} skipped"
+               + (f", refuted: {', '.join(r['fn'] for r in ref)}" if ref else ""))
+    return {"ok": not ref, "summary": summary, "functions": results}
+
+
 # ---------------------------------------------------------------- mutation testing
 
 MUT_HEAD = {"+": ["-"], "-": ["+"], "*": ["+"], "<": ["<=", ">"], "<=": ["<", ">="],
@@ -1969,7 +2060,7 @@ def emit(obj):
 
 
 def main(argv):
-    usage = "usage: axon.py (check|test|verify|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    usage = "usage: axon.py (check|test|verify|prove|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
     try:
@@ -2008,6 +2099,15 @@ def main(argv):
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                            "fix": suggest(bad[0], mod.fns)}]}); return 1
         r = verify(mod, path, names or None)
+        emit(r); return 0 if r["ok"] else 1
+    if cmd == "prove":
+        if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
+        names = [a for a in argv[2:] if not a.startswith("--")]
+        bad = [n for n in names if n not in mod.fns]
+        if bad:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                           "fix": suggest(bad[0], mod.fns)}]}); return 1
+        r = prove(mod, names or list(mod.fns))
         emit(r); return 0 if r["ok"] else 1
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1

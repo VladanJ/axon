@@ -26,6 +26,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 python3 axon.py check   examples/basics.ax          # types, effects, exhaustiveness, named args -> JSON
 python3 axon.py test    examples/basics.ax          # unit tests + property tests of every contract
 python3 axon.py verify  examples/binsearch.ax       # re-verify only what changed since last verify
+python3 axon.py prove   examples/v06.ax             # prove contracts exhaustively over their (domain ...)
 python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
 python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
 python3 axon.py impact  examples/binsearch.ax sort  # what an edit to `sort` would break (dependents, tests)
@@ -105,6 +106,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `context`: minimal headers for an edit | Reading whole files |
 | `impact`: what an edit breaks (transitive dependents, affected tests) | Not knowing the blast radius of a change |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
+| `prove`: bounded exhaustive verification over `(domain ...)` | Sampling instead of knowing a contract holds |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 

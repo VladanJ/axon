@@ -4,6 +4,19 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.15: proof (bounded exhaustive verification)
+
+Motivation: property testing samples 300 random inputs; a legacy rewrite needs to *know* a contract
+holds, not to suspect it. Z3 is not installed here, so this is the honest, deterministic precursor
+to an SMT backend.
+
+- **`prove` command** (`axon.py prove FILE [FN...]`): enumerates every input in a function's declared
+  `(domain ...)` — `Int` over `LO..HI`, `Bool` over both values, `(List Int)` over lists up to length
+  4 — and reports each contract **proved** (all inputs checked), **refuted** (a minimal
+  counterexample, e.g. the single boundary value `n=2` that random sampling would likely miss), or
+  **unbounded** (add `(domain ...)` or narrow it). Bounded model checking: a real step past testing
+  toward SMT.
+
 ## v0.14: the verify loop
 
 Motivation: the edit → check → test → mutate loop is where an LLM author spends its time, and
