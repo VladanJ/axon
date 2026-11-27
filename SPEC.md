@@ -16,6 +16,7 @@
 (module NAME)
 (type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
 (fn NAME CLAUSE...)
+(extern NAME (params ...) (returns T) (rust "path::to::fn"))   ; foreign Rust function, see §5
 (test NAME EXPR)                        ; EXPR : Bool, no io
 ```
 
@@ -170,7 +171,9 @@ Callees whose parameter types are all distinct may be called either way. Positio
 
 ## 5. Effects
 
-Effects: `io`, `fail`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+Effects: `io`, `fail`, `ffi`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+
+`ffi` is contributed by calling an `(extern ...)` (a foreign Rust function declared with a `(rust "path")`). FFI functions type-check and compile to Rust, but cannot run in the interpreter (`E_FFI`).
 
 `fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
 

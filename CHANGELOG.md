@@ -4,6 +4,19 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.17: FFI (foreign functions as an explicit effect)
+
+Motivation: a language with no libraries cannot be a rewrite target. FFI opens the Rust/crates.io
+ecosystem while keeping the signature honest.
+
+- **`(extern NAME (params ...) (returns T) (rust "path::to::fn") [(crate "name" "ver")])`** declares a
+  foreign Rust function. Calling it is the **`ffi` effect**, which callers must declare (a missing
+  `(effects ffi)` is `E_EFFECT`). The interpreter cannot run it (`E_FFI`); the Rust backend emits the
+  real call, and `(crate ...)` clauses become Cargo `[dependencies]`.
+- New example `examples/ffi.ax`: `fib-fast` calls a Rust `ax_fib` via FFI, with
+  `(ensures (= result (fib-pure n)))` checked against a pure Axon reference — verified to compile and
+  return correct results (`fib(20)=6765`).
+
 ## v0.16: equivalence oracle
 
 Motivation: a rewrite's #1 risk is behavioral drift from the original. This tool makes "new ≡ old"

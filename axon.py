@@ -118,7 +118,7 @@ def dshow(v):
 # ---------------------------------------------------------------- types & module
 
 BASE = {"Int", "Bool", "Str", "Unit"}
-EFFECTS = {"io", "fail"}
+EFFECTS = {"io", "fail", "ffi"}
 
 # User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
 TYPES = {}
@@ -241,8 +241,9 @@ def ctors_of(t):
 
 
 def callee_params(mod, h):
-    """(params, return type, effects) for a user function or a constructor, else None."""
+    """(params, return type, effects) for a user function, an extern, or a constructor."""
     if h in mod.fns: f = mod.fns[h]; return f.params, f.ret, f.effects
+    if h in getattr(mod, "externs", {}): e = mod.externs[h]; return e.params, e.ret, e.effects
     if h in CTORS: return TYPES[CTORS[h]][h], ("Adt", CTORS[h]), set()
     return None
 
@@ -362,8 +363,9 @@ class Fn:
 
 
 class Module:
-    def __init__(self, name, fns, tests, types=None):
+    def __init__(self, name, fns, tests, types=None, externs=None):
         self.name, self.fns, self.tests, self.types = name, fns, tests, types or {}
+        self.externs = externs or {}
 
 
 def suggest(name, cands):
@@ -435,6 +437,33 @@ def parse_fn(f):
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain)
 
 
+def parse_extern(f):
+    """(extern NAME (params ...) (returns T) (rust "path::to::fn") [(crate "name" "ver")...])"""
+    if len(f) < 2 or not isinstance(f[1], Sym):
+        raise AxError("E_FORM", "extern needs a name: (extern NAME clauses...)", "extern:?")
+    name = str(f[1]); p = f"extern:{name}"
+    cl = {}
+    for c in f[2:]:
+        if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0] in ("params", "returns", "rust", "crate")):
+            raise AxError("E_FORM", f"unknown extern clause {show(c)}", p,
+                          fix="clauses: (params ...), (returns T), (rust \"path::to::fn\"), (crate \"name\" \"version\")")
+        if c[0] in cl: raise AxError("E_FORM", f"duplicate clause ({c[0]} ...)", p)
+        cl[str(c[0])] = c[1:]
+    params = []
+    for i, prm in enumerate(cl.get("params", [])):
+        pp = f"{p}/params[{i}]"
+        if not (isinstance(prm, list) and len(prm) == 2 and isinstance(prm[0], Sym)):
+            raise AxError("E_FORM", "extern parameter must be (NAME TYPE)", pp)
+        params.append((str(prm[0]), parse_type(prm[1], pp)))
+    ret = parse_type(cl["returns"][0], p) if len(cl.get("returns", [])) == 1 else "Unit"
+    rust = cl.get("rust")
+    if not rust or not isinstance(rust[0], Str):
+        raise AxError("E_FORM", "extern needs (rust \"path::to::fn\")", p)
+    return Fn(name=name, params=params, ret=ret, effects={"ffi"}, fail_type=None,
+              rust_path=str(rust[0]), crate=[str(x) for x in cl.get("crate", [])],
+              requires=[], ensures=[], domain={}, doc="", body=None)
+
+
 def desugar(e, path="?"):
     """(let ((a x) (b y)) body) -> nested single lets; (cond (c e)... (else e)) -> nested ifs."""
     if not isinstance(e, list) or not e: return e
@@ -491,7 +520,7 @@ SURFACE = {"on": False}
 
 
 def load(src, surface=False):
-    fns, tests, modname = {}, [], "main"
+    fns, tests, externs, modname = {}, [], {}, "main"
     SURFACE["on"] = surface
     if surface:
         import axon_surface
@@ -514,9 +543,14 @@ def load(src, surface=False):
         elif f[0] == "test":
             if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
             tests.append((str(f[1]), desugar(f[2], f"test:{f[1]}")))
+        elif f[0] == "extern":
+            e = parse_extern(f)
+            if e.name in fns or e.name in externs or e.name in CTORS or e.name in TYPES:
+                raise AxError("E_DUPLICATE", f"'{e.name}' is already defined", f"extern:{e.name}")
+            externs[e.name] = e
         else:
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
-    m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()})
+    m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()}, externs)
     m.surface = surface
     return m
 
@@ -993,7 +1027,7 @@ class Checker:
             try:
                 t, effs = self.tc(e, {}, f"test:{name}")
                 self.want(t, "Bool", f"test:{name}", "test")
-                if "io" in effs: raise AxError("E_EFFECT", "tests may not perform io", f"test:{name}")
+                if "io" in effs or "ffi" in effs: raise AxError("E_EFFECT", "tests may not perform io or ffi", f"test:{name}")
             except AxError as err: self.errors.append(err.d)
         self.in_test = False
         return ok
@@ -1069,6 +1103,9 @@ class Interp:
             return acc
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
+            if h in getattr(self.mod, "externs", {}):
+                raise AxError("E_FFI", f"extern '{h}' can only be run in compiled Rust", path,
+                              fix="compile with `axon.py rust FILE OUT` and call it from Rust")
             key = id(e)
             if key not in self.mod.__dict__.setdefault("argcache", {}):
                 self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h, allow_positional=True))
@@ -1302,6 +1339,7 @@ class Hasher:
             try: args = [x for x, _ in resolve_args(e, cp_[0], "", h, allow_positional=True)]  # named -> decl. order
             except AxError: args = e[1:]
             if h in CTORS: head = f"ctor:{CTORS[h]}.{h}"
+            elif h in getattr(self.mod, "externs", {}): head = f"ffi:{self.mod.externs[h].rust_path}"
             elif h == me: head = "@self"
             else:
                 hh = self.h(h)
@@ -1449,7 +1487,7 @@ def prop_test(mod, fn, n=300, seed=0, quiet=False):
 
 
 def _prop_test(mod, fn, n, seed):
-    if "io" in fn.effects: return {"fn": fn.name, "status": "skipped", "reason": "performs io"}
+    if fn.effects & {"io", "ffi"}: return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
     rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()
     old = signal.signal(signal.SIGALRM, _alarm)
     try:
@@ -1815,9 +1853,9 @@ def prove(mod, names, budget=200_000):
     results = []
     for name in names:
         fn = mod.fns[name]
-        if "io" in fn.effects or name not in good or not (fn.requires or fn.ensures):
+        if fn.effects & {"io", "ffi"} or name not in good or not (fn.requires or fn.ensures):
             results.append({"fn": name, "status": "skipped",
-                            "reason": "performs io" if "io" in fn.effects else
+                            "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
                                       ("does not type-check" if name not in good else "no contracts")})
             continue
         bounds = _domain_bounds(fn)
@@ -1911,9 +1949,9 @@ def mutation_test(mod, names, n=40):
     results = []
     for name in names:
         fn = mod.fns[name]
-        if "io" in fn.effects or name not in good:
+        if fn.effects & {"io", "ffi"} or name not in good:
             results.append({"fn": name, "status": "skipped",
-                            "reason": "performs io" if "io" in fn.effects else "does not type-check"})
+                            "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else "does not type-check"})
             continue
         # The mutated function itself, then everything that (transitively) depends on it.
         judges, todo = [name], [name]

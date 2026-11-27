@@ -227,6 +227,11 @@ pub fn ax_read(h: &Rc<AxFile>) -> Rc<str> {{
 pub fn ax_close(_h: &Rc<AxFile>) {{}}
 struct AxGuard<F: FnMut()> {{ f: F }}
 impl<F: FnMut()> Drop for AxGuard<F> {{ fn drop(&mut self) {{ (self.f)() }} }}
+
+// --- FFI demo helper: a real Rust function Axon code can call via (extern ...).
+pub fn ax_fib(n: i64) -> i64 {{
+    if n <= 1 {{ n }} else {{ ax_fib(n - 1) + ax_fib(n - 2) }}
+}}
 '''
 
 CARGO = '''[package]
@@ -240,7 +245,7 @@ path = "src/lib.rs"
 [features]
 # Keep Axon contracts, loop invariants and termination measures in release builds.
 contracts = []
-
+{deps}
 [profile.release]
 # Axon's Int is unbounded; in Rust it is i64, so overflow must panic, never wrap.
 overflow-checks = true
@@ -495,6 +500,8 @@ class RustGen:
             if not params: return f"{tn}::{h}", ret
             args = [f"Rc::new({a})" if is_adt(pt) else a for a, (_, pt) in zip(args, params)]
             return f"{tn}::{h}(" + ", ".join(args) + ")", ret
+        if h in self.mod.externs:
+            return f"{self.mod.externs[h].rust_path}(" + ", ".join(args) + ")", ret
         return f"{ident(h)}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
 
     def emit_hof(self, e, env, mv):
@@ -756,9 +763,16 @@ class RustGen:
 
 def transpile(mod, outdir):
     crate = ident(mod.name).lower().replace("__", "_").strip("_") or "axon_module"
+    deps = ""
+    crates = {}
+    for e in getattr(mod, "externs", {}).values():
+        if len(getattr(e, "crate", [])) == 2:
+            crates[e.crate[0]] = e.crate[1]
+    if crates:
+        deps = "\n[dependencies]\n" + "\n".join(f'{n} = "{v}"' for n, v in sorted(crates.items())) + "\n"
     code = RustGen(mod).crate()
     os.makedirs(os.path.join(outdir, "src"), exist_ok=True)
-    with open(os.path.join(outdir, "Cargo.toml"), "w") as f: f.write(CARGO.format(crate=crate))
+    with open(os.path.join(outdir, "Cargo.toml"), "w") as f: f.write(CARGO.format(crate=crate, deps=deps))
     with open(os.path.join(outdir, "src", "lib.rs"), "w") as f: f.write(code)
     formatted = False
     try:  # optional: rustfmt for readable output

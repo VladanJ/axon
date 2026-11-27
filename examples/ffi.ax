@@ -1,0 +1,15 @@
+; FFI: (extern NAME ... (rust "path")) declares a foreign Rust function, and calling it is the
+; `ffi` effect (declared in the caller's signature, checked like `io`). The interpreter cannot
+; run it; compile with `axon.py rust` to call the real Rust function.
+(module ffi)
+
+(extern fib (params (n Int)) (returns Int) (rust "crate::ax_fib"))
+
+(fn fib-fast (params (n Int)) (returns Int) (effects ffi)
+  (requires (>= n 0))
+  (ensures (= result (fib-pure n)))
+  (body (fib n)))
+
+(fn fib-pure (params (n Int)) (returns Int)
+  (requires (>= n 0))
+  (body (if (< n 2) n (+ (fib-pure (- n 1)) (fib-pure (- n 2))))))
