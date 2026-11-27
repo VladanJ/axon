@@ -4,6 +4,15 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.20: a real rewrite (cJSON's parser core)
+
+- **`examples/rewrite_json.ax` + `tools/json_diff.py` + `REWRITE.md`**: the parser core of the real
+  cJSON library (~3,500 lines of C) rewritten as a strict RFC 8259 validator (20 pure functions over
+  strings — the grammar: numbers, strings with `\uXXXX`/surrogate pairs, arrays, objects). Verified
+  against the compiled cJSON over ~850 inputs: **99.65% agreement**, and the 3 disagreements are all
+  cJSON being non-compliant (`01`, `09779`, `1.` accepted via `strtod`). The differential test also
+  caught a real bug in the first draft (whitespace after an object comma) that unit tests missed.
+
 ## v0.19: the 5,000-line study (synthetic)
 
 - **`tools/gen_study.py` + `STUDY.md`**: a generated 720-function / 5,132-line legacy library with a

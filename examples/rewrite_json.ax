@@ -1,0 +1,170 @@
+; A faithful JSON validator (RFC 8259) — the parser core of cJSON rewritten in Axon.
+; cJSON is ~3,500 lines and builds a DOM; Axon has no hash maps, so we rewrite the *recognition*
+; core (string / number / literal / array / object grammar) as a pure Str -> Bool function.
+; Verified against the real cJSON via tools/json_diff.py.
+;
+; Every helper is a recognizer: (s Str) (i Int) -> (List Int) returning [next_index] on success
+; and (nil Int) on failure. This is the canonical "sentinel-free" pattern: no -1 for "not found".
+(module rewrite-json)
+
+(fn is-ws (params (c Int)) (returns Bool)
+  (body (or (= c 32) (= c 9) (= c 10) (= c 13))))
+
+(fn ws (params (s Str) (i Int)) (returns (List Int))
+  (body (if (and (< i (str-len s)) (is-ws (str-code s i))) (ws s (+ i 1)) (list i))))
+
+(fn hex-digit (params (c Int)) (returns Int)
+  (ensures (and (>= result -1) (<= result 15)))
+  (body (if (and (>= c 48) (<= c 57)) (- c 48)
+          (if (and (>= c 97) (<= c 102)) (+ (- c 97) 10)
+            (if (and (>= c 65) (<= c 70)) (+ (- c 65) 10) -1)))))
+
+(fn hex4 (params (s Str) (i Int)) (returns (List Int))
+  (body (if (> (+ i 4) (str-len s)) (nil Int)
+          (let ((a (hex-digit (str-code s i))) (b (hex-digit (str-code s (+ i 1))))
+                (c (hex-digit (str-code s (+ i 2)))) (d (hex-digit (str-code s (+ i 3)))))
+            (if (or (= a -1) (= b -1) (= c -1) (= d -1)) (nil Int)
+              (list (+ (* (+ (* (+ (* a 16) b) 16) c) 16) d) (+ i 4)))))))
+
+(fn lit-match (params (s Str) (i Int) (lit Str) (k Int)) (returns (List Int))
+  (body (if (= k (str-len lit)) (list i)
+          (if (or (= i (str-len s)) (not (= (str-code s i) (str-code lit k)))) (nil Int)
+            (lit-match :s s :i (+ i 1) :lit lit :k (+ k 1))))))
+
+(fn literal (params (s Str) (i Int) (lit Str)) (returns (List Int))
+  (body (lit-match :s s :i i :lit lit :k 0)))
+
+(fn digits (params (s Str) (i Int)) (returns (List Int))      ; [0-9]*
+  (body (if (and (< i (str-len s)) (and (>= (str-code s i) 48) (<= (str-code s i) 57)))
+          (digits s (+ i 1)) (list i))))
+
+(fn digits-plus (params (s Str) (i Int)) (returns (List Int)) ; [0-9]+
+  (body (if (or (= i (str-len s)) (not (and (>= (str-code s i) 48) (<= (str-code s i) 57)))) (nil Int)
+          (digits s (+ i 1)))))
+
+(fn digits-19 (params (s Str) (i Int)) (returns (List Int))   ; [1-9][0-9]*
+  (body (if (or (= i (str-len s)) (not (and (>= (str-code s i) 49) (<= (str-code s i) 57)))) (nil Int)
+          (digits s (+ i 1)))))
+
+(fn number (params (s Str) (i Int)) (returns (List Int))
+  (body (let ((j (if (and (< i (str-len s)) (= (str-code s i) 45)) (+ i 1) i)))
+          (let ((j2 (if (and (< j (str-len s)) (= (str-code s j) 48)) (list (+ j 1)) (digits-19 s j))))
+            (if (= (len j2) 0) (nil Int)
+              (let ((k (get j2 0)))
+                (let ((k2 (if (and (< k (str-len s)) (= (str-code s k) 46)) (digits-plus s (+ k 1)) (list k))))
+                  (if (= (len k2) 0) (nil Int)
+                    (let ((m (get k2 0)))
+                      (if (and (< m (str-len s)) (or (= (str-code s m) 101) (= (str-code s m) 69)))
+                        (let ((p (+ m 1)))
+                          (digits-plus s (if (and (< p (str-len s)) (or (= (str-code s p) 43) (= (str-code s p) 45))) (+ p 1) p)))
+                        (list m)))))))))))
+
+(fn string-body (params (s Str) (i Int)) (returns (List Int))
+  (body (if (= i (str-len s)) (nil Int)
+          (let ((c (str-code s i)))
+            (if (= c 34) (list (+ i 1))
+              (if (= c 92) (string-escape s i)
+                (if (< c 32) (nil Int) (string-body s (+ i 1)))))))))
+
+(fn string-escape (params (s Str) (i Int)) (returns (List Int))
+  (body (if (>= (+ i 1) (str-len s)) (nil Int)
+          (let ((c (str-code s (+ i 1))))
+            (if (or (= c 34) (= c 92) (= c 47) (= c 98) (= c 102) (= c 110) (= c 114) (= c 116))
+              (string-body s (+ i 2))
+              (if (= c 117) (unicode-escape s (+ i 2)) (nil Int)))))))
+
+(fn unicode-escape (params (s Str) (i Int)) (returns (List Int))  ; i at the 4 hex digits
+  (body (let ((h (hex4 s i)))
+          (if (= (len h) 0) (nil Int)
+            (let ((cp (get h 0)) (j (get h 1)))
+              (if (and (>= cp 55296) (<= cp 56319))            ; high surrogate: need low
+                (if (and (<= (+ j 2) (str-len s)) (= (str-code s j) 92) (= (str-code s (+ j 1)) 117))
+                  (let ((h2 (hex4 s (+ j 2))))
+                    (if (= (len h2) 0) (nil Int)
+                      (let ((cp2 (get h2 0)) (j2 (get h2 1)))
+                        (if (and (>= cp2 56320) (<= cp2 57343)) (string-body s j2) (nil Int)))))
+                  (nil Int))
+                (if (and (>= cp 56320) (<= cp 57343)) (nil Int) ; lone low surrogate
+                  (string-body s j))))))))
+
+(fn string (params (s Str) (i Int)) (returns (List Int))  ; i at the opening quote
+  (body (if (or (= i (str-len s)) (not (= (str-code s i) 34))) (nil Int)
+          (string-body s (+ i 1)))))
+
+(fn array-items (params (s Str) (i Int)) (returns (List Int))
+  (body (let ((j (ws s i)))
+          (let ((v (value s (get j 0))))
+            (if (= (len v) 0) (nil Int)
+              (let ((k (ws s (get v 0))))
+                (let ((p (get k 0)))
+                  (if (= p (str-len s)) (nil Int)
+                    (if (= (str-code s p) 44) (array-items s (+ p 1))
+                      (if (= (str-code s p) 93) (list (+ p 1)) (nil Int)))))))))))
+
+(fn array (params (s Str) (i Int)) (returns (List Int))  ; i at '['
+  (body (let ((j (ws s (+ i 1))))
+          (let ((p (get j 0)))
+            (if (and (< p (str-len s)) (= (str-code s p) 93)) (list (+ p 1)) (array-items s p))))))
+
+(fn members (params (s Str) (i Int)) (returns (List Int))
+  (body (let ((w (ws s i)))
+          (let ((k (string s (get w 0))))
+            (if (= (len k) 0) (nil Int)
+              (let ((j (ws s (get k 0))))
+              (let ((p (get j 0)))
+                (if (or (= p (str-len s)) (not (= (str-code s p) 58))) (nil Int)
+                  (let ((j2 (ws s (+ p 1))))
+                    (let ((v (value s (get j2 0))))
+                      (if (= (len v) 0) (nil Int)
+                        (let ((j3 (ws s (get v 0))))
+                          (let ((q (get j3 0)))
+                            (if (= q (str-len s)) (nil Int)
+                              (if (= (str-code s q) 44) (members s (+ q 1))
+                                (if (= (str-code s q) 125) (list (+ q 1)) (nil Int)))))))))))))))))
+
+(fn object (params (s Str) (i Int)) (returns (List Int))  ; i at '{'
+  (body (let ((j (ws s (+ i 1))))
+          (let ((p (get j 0)))
+            (if (and (< p (str-len s)) (= (str-code s p) 125)) (list (+ p 1)) (members s p))))))
+
+(fn value (params (s Str) (i Int)) (returns (List Int))
+  (body (if (= i (str-len s)) (nil Int)
+          (let ((c (str-code s i)))
+            (if (= c 34) (string s i)
+              (if (= c 123) (object s i)
+                (if (= c 91) (array s i)
+                  (if (or (and (>= c 48) (<= c 57)) (= c 45)) (number s i)
+                    (if (= c 116) (literal :s s :i i :lit "true")
+                      (if (= c 102) (literal :s s :i i :lit "false")
+                        (if (= c 110) (literal :s s :i i :lit "null") (nil Int))))))))))))
+
+(fn json-valid (params (s Str)) (returns Bool)
+  (doc "True iff s is a complete JSON document (RFC 8259, strict).")
+  (body (let ((j (ws s 0)))
+          (let ((v (value s (get j 0))))
+            (and (= (len v) 1) (= (get v 0) (str-len s)))))))
+
+(test empty (not (json-valid "")))
+(test just-ws (not (json-valid "   ")))
+(test null (json-valid "null"))
+(test true (json-valid "true"))
+(test false (json-valid "false"))
+(test int (json-valid "123"))
+(test neg (json-valid "-42"))
+(test float (json-valid "3.14"))
+(test exp (json-valid "1e10"))
+(test leading-zero (not (json-valid "01")))
+(test bare-plus (not (json-valid "+1")))
+(test str (json-valid "\"hello\""))
+(test empty-str (json-valid "\"\""))
+(test arr (json-valid "[1,2,3]"))
+(test empty-arr (json-valid "[]"))
+(test obj (json-valid "{\"a\":1}"))
+(test empty-obj (json-valid "{}"))
+(test nested (json-valid "{\"a\":[1,{\"b\":null}]}"))
+(test trailing (not (json-valid "true false")))
+(test bad-key (not (json-valid "{1:2}")))
+(test missing-colon (not (json-valid "{\"a\" 1}")))
+(test unclosed (not (json-valid "[1,2")))
+(test bad-literal (not (json-valid "tru")))
+(test lone-surrogate (not (json-valid "\"\\uD800\"")))
