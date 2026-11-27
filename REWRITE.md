@@ -4,6 +4,15 @@ This is the first *real* (non-synthetic) rewrite. The target is **cJSON** — th
 self-contained C library, ~3,500 lines (`cJSON.c` + `cJSON.h`), fetched from
 `github.com/DaveGamble/cJSON` and compiled with gcc as the reference oracle.
 
+## The lesson, applied to the language
+
+Writing the first draft in the **core** S-expression form cost real time: three paren-balance errors
+in the deeply nested recognizer. The surface syntax — which exists for exactly this reason — avoids
+it: [examples/rewrite_json.axs](./examples/rewrite_json.axs) is the same validator in `{ }` blocks,
+`else if` chains, `return`, and char literals, ~30% shorter and verified identically (99.76% vs
+cJSON). `check` now emits `W_DEEP_NESTING` when a hand-written *core* body is deeply nested, nudging
+toward the surface form. The core is the compiled, hashed form; the surface is the authored form.
+
 ## What was rewritten, and why this slice
 
 cJSON builds a JSON **DOM** (a tree of objects/arrays/values with hash maps). Axon has no hash maps,

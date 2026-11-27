@@ -125,6 +125,7 @@ def dshow(v):
 
 BASE = {"Int", "Bool", "Str", "Unit"}
 EFFECTS = {"io", "fail", "ffi"}
+DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use surface syntax
 
 # User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
 TYPES = {}
@@ -473,6 +474,15 @@ def parse_extern(f):
     return Fn(name=name, params=params, ret=ret, effects={"ffi"}, fail_type=None,
               rust_path=str(rust[0]), crate=[str(x) for x in cl.get("crate", [])],
               requires=[], ensures=[], domain={}, doc="", body=None)
+
+
+def nest_depth(e):
+    """Structural nesting depth of a core expression: how many nested forms it has. Deeply
+    nested hand-written S-expressions are exactly where parentheses get lost, so this drives
+    the W_DEEP_NESTING warning."""
+    if isinstance(e, list) and e:
+        return 1 + max([nest_depth(x) for x in e[1:]] or [0])
+    return 0
 
 
 def desugar(e, path="?"):
@@ -1035,6 +1045,16 @@ class Checker:
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
+        # Nudge hand-written core toward the surface syntax (or flatter helpers) when a body is
+        # deeply nested: that is exactly where parentheses get lost when authoring S-expressions.
+        if not getattr(self.mod, "surface", False):
+            for fn in self.mod.fns.values():
+                d = nest_depth(fn.body)
+                if d > DEEP_NEST:
+                    self.warnings.append({
+                        "code": "W_DEEP_NESTING", "path": f"fn:{fn.name}/body",
+                        "message": f"body is deeply nested (depth {d})",
+                        "fix": "write it in the surface syntax (.axs), which uses { } blocks, or split it into helper functions"})
         self.cur_fail_type = None
         self.in_test = True
         for name, e in self.mod.tests:

@@ -19,7 +19,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
 | [CASE_STUDY.md](./CASE_STUDY.md) | A legacy date/text module rewritten in Axon: check → test → prove → mutate → equivalence oracle, and what 5k lines would need |
 | [STUDY.md](./STUDY.md) | A synthetic 720-function / 5,000-line study: does the toolchain scale, and how many planted bugs each tier catches |
-| [REWRITE.md](./REWRITE.md) | A real rewrite: cJSON's parser core in Axon, verified 99.65% against the compiled original |
+| [REWRITE.md](./REWRITE.md) | A real rewrite: cJSON's parser core in Axon (core and surface forms), verified 99.7% against the compiled original |
 | [BENCHMARK.md](./BENCHMARK.md) | Controlled experiment: the same model in Rust, Rust + verification tools, and Axon, graded by hidden tests |
 | [CHANGELOG.md](./CHANGELOG.md) | How the design evolved, and which experiment motivated each change |
 

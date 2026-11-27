@@ -66,14 +66,16 @@ def gen_corpus(n):
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 500
-    mod = A.load(open(os.path.join(os.path.dirname(__file__), "..", "examples", "rewrite_json.ax")).read())
+    path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "examples", "rewrite_json.ax")
+    mod = A.load(open(path).read(), surface=path.endswith(".axs"))
     ck = A.Checker(mod); ck.check()
     it = A.Interp(mod)
+    fn_name = "json_valid" if path.endswith(".axs") else "json-valid"
     corpus = gen_corpus(n)
     agree = disagree = 0
     diffs = []
     for s in sorted(corpus):
-        ax = it.call("json-valid", [s])
+        ax = it.call(fn_name, [s])
         cj = cjson_valid(s)
         if cj is None:
             continue
