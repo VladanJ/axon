@@ -4,6 +4,26 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.12: typed failure
+
+Motivation: an untyped `fail` (a string) told the reader only "this can fail", and the Rust backend
+erased everything into `AxFail(String)`, so callers could not handle specific errors. This release
+types the failure.
+
+- **`(effects (fail T))`** declares that a function fails with a value of declared sum type T;
+  `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload
+  (backwards compatible; `examples/basics.ax`'s `safe-div` is unchanged).
+- **A function propagates one fail type.** Calling callees that fail with two different types is
+  `E_EFFECT` with a fix ("introduce a sum type covering both"). Typed failure is part of the content
+  hash, so changing the fail type changes the function's identity.
+- **Rust backend:** `(effects (fail T))` → `Result<R, T>` with T as a real enum, `(fail v)` →
+  `return Err(v)`, and calls get `?`. Unit tests that reach a typed-failing function become
+  `Result<(), T>`.
+- **Diagnostics:** `render`, `context` and `impact` print `(effects (fail T))`; `run` and failing
+  tests show the typed payload.
+- New examples `examples/fail.ax` (core) and `examples/fail.axs` (surface), both with mutation
+  score 1.0 and passing Rust tests.
+
 ## v0.11: writing is cheaper (purity by default, impact, minimal counterexamples)
 
 Motivation: the reviewer questions (README, "Questions for reviewers") asked an LLM author which features would

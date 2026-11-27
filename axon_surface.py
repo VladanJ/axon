@@ -206,7 +206,11 @@ class Parser:
             elif self.at("effects"):
                 self.eat()
                 while self.peek()[0] == "ID":
-                    clauses["effects"].append(self.eat()[1])
+                    eff_name = self.eat()[1]
+                    if eff_name == "fail" and self.peek()[0] == "ID":
+                        clauses["effects"].append([S("fail"), self.typ()])
+                    else:
+                        clauses["effects"].append(eff_name)
                     if self.at(","): self.eat(",")
             elif self.at("domain"):
                 self.eat(); pn = self.eat(kind="ID")[1]; self.eat("in")
@@ -944,8 +948,11 @@ def translate(src):
             tr = Translator(fn_ret=rett)
             env = {p: V(core_name(p), "param", t, 0) for p, t in params}
             if "result" not in env: env_c = env
+            effects = []
+            for x in cl["effects"]:
+                effects.append([S("fail"), x[1]] if isinstance(x, list) else S(x))
             f = [S("fn"), S(core_name(name)), [S("params")] + [[S(core_name(p)), t] for p, t in params],
-                 [S("returns"), rett], [S("effects")] + [S(x) for x in cl["effects"]]]
+                 [S("returns"), rett], [S("effects")] + effects]
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
             if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])

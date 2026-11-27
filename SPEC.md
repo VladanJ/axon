@@ -25,7 +25,7 @@
 |---|---|---|
 | `(params (NAME TYPE)...)` | yes | Parameters; may be empty `(params)`. Names may not start with `:` |
 | `(returns TYPE)` | yes | Return type |
-| `(effects EFFECT...)` | no | Declared effects; omitted means pure (purity is the default). `(effects)` = pure |
+| `(effects EFFECT...)` | no | Declared effects; omitted means pure (purity is the default). `(effects)` = pure; `(effects fail)` = untyped (string payload); `(effects (fail T))` = typed failure with values of declared type T |
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
@@ -64,7 +64,7 @@
 | `(loop CLAUSE...)` | type of `result` | Verified iteration in constant stack; see §4.1 |
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
 | `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
-| `(fail MSG)` | Never | MSG:Str; adds effect `fail` |
+| `(fail VALUE)` | Never | VALUE must match the declared fail type (`Str` for untyped `(effects fail)`, or a value of T for `(effects (fail T))`); adds effect `fail` |
 | `(field E NAME)` | the field's type | E must be a record (one constructor) |
 | `(lambda (X...) BODY)` | n/a | Only as the last argument of `map filter fold any all count position`; parameter types come from the list; `fail` not allowed inside |
 | `(list E1 ... En)` | (List T) | n ≥ 1, all elements of type T |
@@ -167,6 +167,8 @@ Callees whose parameter types are all distinct may be called either way. Positio
 ## 5. Effects
 
 Effects: `io`, `fail`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+
+`fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
 
 ## 6. Contracts and testing
 

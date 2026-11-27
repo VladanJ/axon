@@ -314,6 +314,7 @@ class RustGen:
         # List variables currently represented as a plain Vec<T> (inside loops) instead of
         # Rc<Vec<T>>: no refcount checks or double indirection on each get/set.
         self.vec = set()
+        self.cur_fail_type = None
 
     def fresh(self, p): self.n += 1; return f"__ax_{p}{self.n}"
 
@@ -381,6 +382,8 @@ class RustGen:
             return "{ " + " ".join(stmts) + f" {last} }}", t
         if h == "fail":
             m, _ = E(e[1])
+            if self.cur_fail_type and self.cur_fail_type != "Str":
+                return f"{{ return Err({m}) }}", "Never"
             return f"{{ return Err(AxFail({m}.to_string())) }}", "Never"
         if h == "nil":
             t = parse_type(e[1], "")
@@ -641,11 +644,15 @@ class RustGen:
     def emit_fn(self, fn):
         env = dict(fn.params)
         failing = "fail" in fn.effects
+        self.cur_fail_type = getattr(fn, "fail_type", None)
         mv = {p for p, _ in fn.params
               if uses(p, fn.body) == 1 and not any(uses(p, x) for x in fn.ensures)}
         ret = rty(fn.ret)
+        err = "AxFail"
+        if failing and self.cur_fail_type and self.cur_fail_type != "Str":
+            err = rty(self.cur_fail_type)
         sig = (f"pub fn {ident(fn.name)}(" + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)
-               + ") -> " + (f"Result<{ret}, AxFail>" if failing else ret))
+               + ") -> " + (f"Result<{ret}, {err}>" if failing else ret))
         out = [f"/// {fn.doc}"] if fn.doc else []
         effs = " ".join(sorted(fn.effects)) or "pure"
         out += [f"/// Axon: `{fn.name}` {self.hs.h(fn.name)} [{effs}]", sig + " {"]
@@ -665,11 +672,41 @@ class RustGen:
         out.append("}\n")
         return "\n".join(out)
 
+    def reach_fns(self, e):
+        """All user functions transitively reachable from expression e (including via bodies)."""
+        seen, todo = set(), [e]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, list) and x:
+                h = x[0]
+                if isinstance(h, Sym) and h in self.mod.fns and h not in seen:
+                    seen.add(h)
+                    f = self.mod.fns[h]
+                    todo += [f.body] + f.requires + f.ensures
+                for y in x[1:]: todo.append(y)
+            elif isinstance(x, Sym) and x in self.mod.fns and x not in seen:
+                seen.add(x)
+                f = self.mod.fns[x]
+                todo += [f.body] + f.requires + f.ensures
+        return seen
+
+    def test_err(self, e):
+        """The error type of a unit test: the single typed fail type it can reach, else AxFail."""
+        ft = None
+        for n in self.reach_fns(e):
+            t = getattr(self.mod.fns[n], "fail_type", None)
+            if t and t != "Str":
+                if ft is None: ft = t
+                elif ft != t: return "AxFail"  # mixed: Rust will reject this at compile time
+        return rty(ft) if ft else "AxFail"
+
     def emit_tests(self):
         if not self.mod.tests: return ""
+        self.cur_fail_type = None
         out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
         for name, e in self.mod.tests:
-            out += ["    #[test]", f"    fn t_{ident(name)}() -> Result<(), AxFail> {{",
+            err = self.test_err(e)
+            out += ["    #[test]", f"    fn t_{ident(name)}() -> Result<(), {err}> {{",
                     f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
                     "        Ok(())", "    }"]
         return "\n".join(out + ["}"]) + "\n"

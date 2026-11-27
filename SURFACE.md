@@ -33,7 +33,7 @@ type Point { x: Int, y: Int }                // record: one constructor named li
 fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     requires a >= 0                          // optional clauses, one per line, before `{`
     ensures result != None
-    effects io                               // default: pure. Others: io, fail
+    effects io                               // default: pure. Others: io, fail, or fail T (typed)
     domain a in 0..100                       // property-test inputs for Int / List<Int> params
     doc "text"
 { body }
@@ -59,7 +59,7 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Bool`, `Str` (Uni
 | `for x in xs { ... }` | Each element of a list |
 | `return e` | Anywhere, including inside nested loops |
 | `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
-| `fail("message")` | The `fail` effect (declare `effects fail`) |
+| `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).

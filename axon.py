@@ -20,7 +20,9 @@ class AxError(Exception):
 
 
 class AxFail(Exception):
-    """Raised by the explicit (fail msg) effect."""
+    """Raised by the explicit (fail msg) effect; `.value` is the payload: a Str for
+    untyped `(effects fail)`, or a value of the declared fail type for `(effects (fail T))`."""
+    def __init__(self, value): self.value = value; super().__init__(value)
 
 
 # ---------------------------------------------------------------- parsing
@@ -381,11 +383,27 @@ def parse_fn(f):
             raise AxError("E_FORM", f"bad or duplicate parameter name '{prm[0]}'", pp)
         seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp)))
     if len(cl["returns"]) != 1: raise AxError("E_FORM", "(returns T) takes one type", p)
-    effs = set()
+    effs, fail_type = set(), None
     for e in cl.get("effects", []):  # purity is the default: (effects ...) is optional
-        if e not in EFFECTS:
+        if isinstance(e, list):
+            if len(e) == 2 and e[0] == "fail":
+                if fail_type is not None:
+                    raise AxError("E_EFFECT_SYNTAX", "fail is declared twice", p)
+                ft = parse_type(e[1], p)
+                if not (isinstance(ft, tuple) and ft[0] == "Adt"):
+                    raise AxError("E_EFFECT_SYNTAX", f"a typed fail needs a declared type, got {tstr(ft)}", p,
+                                  fix="(effects (fail Name)) where Name is a declared sum type, or (effects fail) for a string payload")
+                effs.add("fail"); fail_type = ft
+            else:
+                raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p)
+        elif e == "fail":
+            if fail_type is not None:
+                raise AxError("E_EFFECT_SYNTAX", "fail is declared twice", p)
+            effs.add("fail"); fail_type = "Str"
+        elif e in EFFECTS:
+            effs.add(str(e))
+        else:
             raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p, fix=suggest(e, EFFECTS))
-        effs.add(str(e))
     if len(cl["body"]) != 1: raise AxError("E_FORM", "(body EXPR) takes exactly one expression", p)
     doc = cl.get("doc", [Str("")])
     domain = {}
@@ -400,6 +418,7 @@ def parse_fn(f):
                           fix=suggest(d[0], [n for n, t in params if t in ("Int", ("List", "Int"))]))
         domain[str(d[0])] = (d[1], d[2])
     return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p), effects=effs,
+              fail_type=fail_type,
               requires=[desugar(r, p) for r in cl.get("requires", [])],
               ensures=[desugar(r, p) for r in cl.get("ensures", [])],
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain)
@@ -558,7 +577,9 @@ class Checker:
     inferred per expression (with the path of their first origin) and compared
     to the declared set."""
 
-    def __init__(self, mod): self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
+    def __init__(self, mod):
+        self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
+        self.cur_fail_type = None
 
     def want(self, got, want, path, what):
         if join(got, want) is None:
@@ -665,7 +686,11 @@ class Checker:
                 t, ef = sub(i); effs = U(effs, ef)
             return t, effs
         if h == "fail":
-            arity(1); t, ef = sub(1); self.want(t, "Str", P(1), "fail message")
+            arity(1); t, ef = sub(1)
+            if self.cur_fail_type is None:
+                raise AxError("E_EFFECT", "this function does not declare fail", path,
+                              fix="declare it: (effects fail) or (effects (fail T))")
+            self.want(t, self.cur_fail_type, P(1), "fail payload")
             return "Never", U(ef, {"fail": path})
         if h == "nil":
             arity(1); return ("List", parse_type(e[1], P(1))), {}
@@ -784,6 +809,13 @@ class Checker:
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
             params, ret, ceffs = cp_
+            if "fail" in ceffs and self.cur_fail_type is not None and h in self.mod.fns:
+                cft = self.mod.fns[h].fail_type or "Str"
+                if cft != self.cur_fail_type:
+                    raise AxError("E_EFFECT",
+                                  f"'{h}' fails with {tstr(cft)} but this function declares {tstr(self.cur_fail_type)}",
+                                  path, fix="make both functions declare the same (effects (fail T)), "
+                                            "or introduce a sum type covering both")
             effs = {}
             lit_ok = self.in_test and all(is_literal(x) for x in args)  # literals in tests: no swap risk worth naming
             for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h, allow_positional=lit_ok), params):
@@ -890,6 +922,7 @@ class Checker:
     def check_fn(self, fn):
         p = f"fn:{fn.name}"
         env = dict(fn.params)
+        self.cur_fail_type = getattr(fn, "fail_type", None)
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
         t, effs = self.tc(fn.body, env, f"{p}/body")
@@ -910,6 +943,7 @@ class Checker:
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
+        self.cur_fail_type = None
         self.in_test = True
         for name, e in self.mod.tests:
             try:
@@ -1153,7 +1187,11 @@ class Hasher:
         self.stack.append(name)
         fn = self.mod.fns[name]
         sc = {p: f"$p{i}" for i, (p, _) in enumerate(fn.params)}
-        canon = ["fn", [tstr(t) for _, t in fn.params], tstr(fn.ret), sorted(fn.effects),
+        effs = sorted(fn.effects)
+        ft = getattr(fn, "fail_type", None)
+        if "fail" in fn.effects and ft and ft != "Str":
+            effs = [e for e in effs if e != "fail"] + [f"fail:{tstr(ft)}"]
+        canon = ["fn", [tstr(t) for _, t in fn.params], tstr(fn.ret), effs,
                  [self.c(r, sc, name) for r in fn.requires],
                  [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
                  self.c(fn.body, sc, name)]
@@ -1424,7 +1462,9 @@ def fn_refs(fn, part="all"):
     out = set()
     exprs = fn.requires + fn.ensures + ([fn.body] if part == "all" else [])
     for x in exprs: refs(x, out)
-    for _, t in fn.params + [("", fn.ret)]:
+    ts = [t for _, t in fn.params] + [fn.ret]
+    if getattr(fn, "fail_type", None) is not None: ts.append(fn.fail_type)
+    for t in ts:
         for tn in TYPES:
             if tn in tstr(t).replace("(", " ").replace(")", " ").split(): out.add(("type", tn))
     return out
@@ -1435,10 +1475,19 @@ def type_sexpr(tn):
         "(" + " ".join([c] + [f"({f} {tstr(t)})" for f, t in fs]) + ")" for c, fs in TYPES[tn].items()) + ")"
 
 
+def effects_sexpr(fn):
+    """The (effects ...) clause as written; a typed fail shows as (fail T)."""
+    if not fn.effects: return ""
+    names = sorted(e for e in fn.effects if e != "fail")
+    if "fail" in fn.effects:
+        ft = getattr(fn, "fail_type", None)
+        names.append(f"(fail {tstr(ft)})" if ft and ft != "Str" else "fail")
+    return " (effects" + "".join(" " + x for x in names) + ")"
+
+
 def header_sexpr(fn, hs):
-    eff = f" (effects{''.join(' ' + x for x in sorted(fn.effects))})" if fn.effects else ""
     parts = [f"(fn {fn.name}", "  (params " + " ".join(f"({p} {tstr(t)})" for p, t in fn.params) + ")",
-             f"  (returns {tstr(fn.ret)}){eff}"]
+             f"  (returns {tstr(fn.ret)}){effects_sexpr(fn)}"]
     if fn.requires: parts.append("  (requires " + " ".join(show(r) for r in fn.requires) + ")")
     if fn.ensures: parts.append("  (ensures " + " ".join(show(r) for r in fn.ensures) + ")")
     if fn.doc: parts.append(f"  (doc {json.dumps(fn.doc)})")
@@ -1720,7 +1769,10 @@ def render(mod):
     for fn in mod.fns.values():
         if fn.doc: out.append(f"# {fn.doc}")
         ps = ", ".join(f"{p}: {tstr(t)}" for p, t in fn.params)
-        effs = ", ".join(sorted(fn.effects))
+        effs = ", ".join(sorted(e for e in fn.effects if e != "fail"))
+        ft = getattr(fn, "fail_type", None)
+        if "fail" in fn.effects:
+            effs = (effs + ", " if effs else "") + ("fail " + tstr(ft) if ft and ft != "Str" else "fail")
         out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}" + (f"   [{effs}]" if effs else "") + f"   {hs.h(fn.name)}")
         for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
         for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
@@ -1826,7 +1878,7 @@ def main(argv):
                 res["unit_tests"].append(entry)
             except (AxError, AxFail) as err:
                 res["unit_tests"].append({"test": name, "status": "error",
-                                          "error": err.d if isinstance(err, AxError) else str(err)})
+                                          "error": err.d if isinstance(err, AxError) else vshow(err.value)})
             except Exception as ex:  # never leak a Python traceback
                 res["unit_tests"].append({"test": name, "status": "error", "error": {
                     "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
@@ -1873,7 +1925,7 @@ def main(argv):
             r = it.call(fn.name, [it.ev(x, {}, "<cli>") for x in exprs])
             emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret)}); return 0
         except AxFail as f:
-            emit({"ok": False, "failed": str(f)}); return 1
+            emit({"ok": False, "failed": vshow(f.value)}); return 1
         except AxError as err:
             emit({"ok": False, "errors": [err.d]}); return 1
     print(usage, file=sys.stderr); return 2

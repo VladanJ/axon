@@ -33,6 +33,7 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 | `match` | `match &x { T::C(b) => { let b = b.clone(); ... } }`: exhaustive in Rust too, no `_` arm generated |
 | `fn` with `(effects)` or `(effects io)` | `pub fn f(...) -> R`; `io` is erased (`print` → `println!`) |
 | `fn` with `(effects fail)` | `pub fn f(...) -> Result<R, AxFail>`; calls to it get `?`; `(fail msg)` → `return Err(AxFail(msg))` |
+| `fn` with `(effects (fail T))` | `pub fn f(...) -> Result<R, T>` (T is the declared enum); `(fail v)` → `return Err(v)`; calls get `?` |
 | `requires` | `ax_check!(cond, "precondition of f violated (caller is to blame): ...")` at entry |
 | `ensures` | `let result = { body }; ax_check!(...); result` |
 | `loop` | `loop { invariants; if until { break result; } measure check; with...; next temporaries; rebind }` |

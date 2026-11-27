@@ -98,10 +98,11 @@ Note what this changes about review: a human (or another model) reviews the **co
 
 ## 7. Failure: side effects leaking anywhere → *effect system*
 
-- Effects in the prototype: `io` and `fail`. The planned set is `io`, `fail`, `state`, `nondet`, `async`, and later user-defined ones.
+- Effects in the prototype: `io` and `fail`, where `fail` may be **typed** (`(effects (fail T))` carries a value of a declared sum type) or untyped (`(effects fail)` carries a string). The planned set adds `state`, `nondet`, `async`, and later user-defined ones.
 - The checker *infers* the actual effects of a body, including those of its callees, and compares them to the declared set:
   - undeclared effect → error, with the path of the first expression that performs it
   - declared but unused → warning, with a fix
+  - a typed failure must be the same type everywhere a function propagates it; mixing two fail types in one function is an error
 - Tests and contracts may not do I/O.
 
 This means "is it safe to call this / reorder this / cache this?" is answered by the header, mechanically.

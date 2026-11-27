@@ -1,0 +1,20 @@
+; Typed failure: (effects (fail T)) declares that a function may fail with a value of the
+; declared sum type T. (fail value) raises that value; a caller that propagates it declares
+; the same fail type. In compiled Rust this becomes Result<_, DivError> with a real enum,
+; not AxFail(String). Compare with the legacy untyped `(effects fail)` in examples/basics.ax.
+(module fail)
+
+(type DivError (ByZero))
+
+(fn checked-div (params (a Int) (b Int)) (returns Int) (effects (fail DivError))
+  (requires (>= b 0))
+  (ensures (= result (div a b)))
+  (body (if (= b 0) (fail (ByZero)) (div a b))))
+
+(fn half (params (n Int)) (returns Int) (effects (fail DivError))
+  (body (checked-div :a n :b 2)))
+
+(test div-ok (= (checked-div 6 2) 3))
+(test div-neg (= (checked-div -7 2) -4))
+(test half-ok (= (half 10) 5))
+(test half-neg (= (half -9) -5))
