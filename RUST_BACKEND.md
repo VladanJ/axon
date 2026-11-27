@@ -34,6 +34,8 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 | `fn` with `(effects)` or `(effects io)` | `pub fn f(...) -> R`; `io` is erased (`print` → `println!`) |
 | `fn` with `(effects fail)` | `pub fn f(...) -> Result<R, AxFail>`; calls to it get `?`; `(fail msg)` → `return Err(AxFail(msg))` |
 | `fn` with `(effects (fail T))` | `pub fn f(...) -> Result<R, T>` (T is the declared enum); `(fail v)` → `return Err(v)`; calls get `?` |
+| `File` (resource) | `Rc<AxFile>` where `AxFile` wraps `std::fs::File`; `open` → `ax_open`, `read` → `ax_read`, `close` → `ax_close` |
+| `(with-resource H ACQUIRE BODY RELEASE)` | a block binding `H`, plus an `AxGuard` whose `Drop` runs RELEASE — so the resource is released on any exit (return, `?`, panic) |
 | `requires` | `ax_check!(cond, "precondition of f violated (caller is to blame): ...")` at entry |
 | `ensures` | `let result = { body }; ax_check!(...); result` |
 | `loop` | `loop { invariants; if until { break result; } measure check; with...; next temporaries; rebind }` |

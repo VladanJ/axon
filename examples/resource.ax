@@ -1,0 +1,12 @@
+; Resource lifetimes: `with-resource` scopes a resource (a File here) and guarantees its
+; release runs after the body, even if the body fails. `open` is only accepted as the
+; ACQUIRE and `close` only as the RELEASE, so a file cannot be opened without being closed.
+(module resource)
+
+(fn file-size (params (path Str)) (returns Int) (effects io)
+  (doc "Number of code points in a file, read through a scoped resource.")
+  (body (with-resource f (open path) (str-len (read f)) (close f))))
+
+(fn cat (params (path Str)) (returns Str) (effects io)
+  (doc "The contents of a file.")
+  (body (with-resource f (open path) (read f) (close f))))

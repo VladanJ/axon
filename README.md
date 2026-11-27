@@ -95,6 +95,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `loop` with mandatory `decreases`, optional `invariant` | Infinite loops, stack overflow, off-by-one |
 | Sum types + exhaustive `match`, no catch-all | Forgotten cases, sentinel values |
 | Typed failure `(effects (fail T))` → `Result<_, T>` | Stringly-typed errors, forgotten error handling |
+| `with-resource` RAII: release runs even on `fail` | Leaked files, forgotten cleanup |
 | Named arguments, required when parameters share a type | Swapped arguments |
 | Content hashes (names excluded) | Rename churn, duplicate helpers |
 | JSON diagnostics with AST path + `fix` | Guessing what to change |

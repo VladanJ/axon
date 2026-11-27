@@ -103,6 +103,7 @@ Note what this changes about review: a human (or another model) reviews the **co
   - undeclared effect → error, with the path of the first expression that performs it
   - declared but unused → warning, with a fix
   - a typed failure must be the same type everywhere a function propagates it; mixing two fail types in one function is an error
+  - a resource (`File`) is opened with `(with-resource HANDLE (open PATH) BODY (close HANDLE))`, which scopes the handle and guarantees the release runs after the body, even on `fail` — `open` and `close` are only accepted in those positions, so a file cannot leak
 - Tests and contracts may not do I/O.
 
 This means "is it safe to call this / reorder this / cache this?" is answered by the header, mechanically.

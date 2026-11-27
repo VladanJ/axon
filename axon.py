@@ -101,6 +101,8 @@ def vshow(v, limit=None):
     if isinstance(v, str): return ax_quote(v)
     if isinstance(v, Con):
         return "(" + " ".join([v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
+    if isinstance(v, FileHandle):
+        return "(File)"
     if isinstance(v, list):
         if not v: return "(nil ?)"
         more = f" ...+{len(v) - limit} more" if limit and len(v) > limit else ""
@@ -132,8 +134,16 @@ class Con:
     def __hash__(self): return hash((self.ctor, self.fields))
 
 
+class FileHandle:
+    """Runtime value of the builtin resource type File (an open file)."""
+    __slots__ = ("f",)
+
+    def __init__(self, f): self.f = f
+
+
 def parse_type(t, path):
     if isinstance(t, Sym) and t in BASE: return str(t)
+    if isinstance(t, Sym) and t == "File": return "File"  # builtin resource type
     if isinstance(t, Sym) and t == "?": return "?"  # unknown element type of [] / None, fixed by context
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "Option":
         return ("Option", parse_type(t[1], path))
@@ -249,9 +259,10 @@ PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # preconditio
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
-           "forall", "exists", "lambda", "field", "Some", "None"}
+           "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
-         "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else"}
+         "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else",
+         "open", "read", "close"}
 
 # String builtins work on Unicode code points, never bytes:
 # name -> (argument types, return type, precondition check or None, implementation)
@@ -580,6 +591,7 @@ class Checker:
     def __init__(self, mod):
         self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
         self.cur_fail_type = None
+        self.in_acquire = self.in_release = False
 
     def want(self, got, want, path, what):
         if join(got, want) is None:
@@ -692,6 +704,25 @@ class Checker:
                               fix="declare it: (effects fail) or (effects (fail T))")
             self.want(t, self.cur_fail_type, P(1), "fail payload")
             return "Never", U(ef, {"fail": path})
+        if h == "with-resource":
+            arity(4)
+            if not (isinstance(e[1], Sym) and not is_kw(e[1])):
+                raise AxError("E_FORM", "(with-resource HANDLE ACQUIRE BODY RELEASE) needs a handle name", path)
+            if e[1] in RESERVED or e[1] in env:
+                raise AxError("E_SHADOW", f"handle '{e[1]}' is reserved or already bound", P(1))
+            env2 = {**env, e[1]: "File"}
+            oa, orr = self.in_acquire, self.in_release
+            self.in_acquire = True
+            at, ae = self.tc(e[2], env, P(2))
+            self.in_acquire = False
+            self.want(at, "File", P(2), "resource to acquire (must be (open ...))")
+            bt, be = self.tc(e[3], env2, P(3))
+            self.in_release = True
+            rt, re_ = self.tc(e[4], env2, P(4))
+            self.in_release = False
+            self.want(rt, "Unit", P(4), "release expression (must be (close ...))")
+            self.in_acquire, self.in_release = oa, orr
+            return bt, U(ae, be, re_)
         if h == "nil":
             arity(1); return ("List", parse_type(e[1], P(1))), {}
         if h == "list":
@@ -859,6 +890,19 @@ class Checker:
             return ts[0], effs
         if h == "not": return sig(["Bool"], "Bool")
         if h == "concat": return sig(["Str", "Str"], "Str")
+        if h == "open":
+            if not self.in_acquire:
+                raise AxError("E_EFFECT", "'open' must be the ACQUIRE of (with-resource HANDLE (open PATH) BODY (close HANDLE))", path)
+            arity(1); t, ef = sub(1); self.want(t, "Str", P(1), "path")
+            return "File", U(ef, {"io": path})
+        if h == "close":
+            if not self.in_release:
+                raise AxError("E_EFFECT", "'close' must be the RELEASE of (with-resource HANDLE (open PATH) BODY (close HANDLE))", path)
+            arity(1); t, ef = sub(1); self.want(t, "File", P(1), "handle")
+            return "Unit", U(ef, {"io": path})
+        if h == "read":
+            arity(1); t, ef = sub(1); self.want(t, "File", P(1), "handle")
+            return "Str", U(ef, {"io": path})
         if h == "print": return sig(["Str"], "Unit", {"io": path})
         if h == "show": arity(1); return "Str", effs
         if h == "=":
@@ -975,6 +1019,13 @@ class Interp:
             for i in range(1, len(e)): r = self.ev(e[i], env, f"{path}/{i}")
             return r
         if h == "fail": raise AxFail(self.ev(e[1], env, path + "/1"))
+        if h == "with-resource":
+            v = self.ev(e[2], env, path + "/2")
+            env2 = {**env, e[1]: v}
+            try:
+                return self.ev(e[3], env2, path + "/3")
+            finally:
+                self.ev(e[4], env2, path + "/4")  # release runs on return and on fail
         if h == "loop": return self.loop(e, env, path)
         if h == "nil": return []
         if h in ("and", "or"):
@@ -1091,6 +1142,12 @@ class Interp:
         if h == "=": return a[0] == a[1]
         if h == "concat": return a[0] + a[1]
         if h == "show": return a[0] if isinstance(a[0], str) else vshow(a[0])
+        if h == "open":
+            try: return FileHandle(open(a[0]))
+            except OSError as ex:
+                raise AxError("E_REQUIRES", f"precondition of builtin 'open' violated: cannot open file ({ex})", path)
+        if h == "read": return a[0].f.read()
+        if h == "close": a[0].f.close(); return None
         if h == "print": print(a[0], file=self.out); return None
         if h == "len": return len(a[0])
         if h == "get":
@@ -1208,6 +1265,9 @@ class Hasher:
         h = e[0]
         if h == "let":
             return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
+        if h == "with-resource":
+            sc2 = {**sc, e[1]: f"$l{len(sc)}"}
+            return ["with-resource", self.c(e[2], sc, me), self.c(e[3], sc2, me), self.c(e[4], sc2, me)]
         if h == "nil": return ["nil", tstr(parse_type(e[1], ""))]
         if h == "lambda":
             sc2 = dict(sc)
@@ -1253,6 +1313,7 @@ class Hasher:
 # ---------------------------------------------------------------- property testing
 
 def gen(t, rnd, depth=0):
+    if t == "File": return None  # io functions are skipped by property testing
     if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
     if t == "Bool": return rnd.random() < 0.5
     if t == "Str":
@@ -1718,6 +1779,8 @@ def rx(e):
     if h == "match":
         return "(match " + rx(e[1]) + " | " + " | ".join(
             f"{c[1][0]}({', '.join(c[1][1:])}) -> {strip(rx(c[2]))}" for c in e[2:]) + ")"
+    if h == "with-resource":
+        return f"(with-resource {e[1]} {rx(e[2])} {strip(rx(e[3]))} {strip(rx(e[4]))})"
     if any(is_kw(a) for a in e[1:]):
         return f"{h}(" + ", ".join(f"{e[i][1:]}={strip(rx(e[i + 1]))}" for i in range(1, len(e) - 1, 2)) + ")"
     return f"{h}(" + ", ".join(rx(x) for x in e[1:]) + ")"

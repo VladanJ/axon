@@ -210,6 +210,23 @@ pub fn ax_mod(a: i64, b: i64) -> i64 {{
     if b == 0 {{ panic!("precondition of builtin 'mod' violated: divisor != 0"); }}
     a - b * ax_div(a, b)
 }}
+
+// --- resources (File): RAII, so a file handle cannot leak
+pub struct AxFile(std::fs::File);
+pub fn ax_open(path: &str) -> Rc<AxFile> {{
+    Rc::new(AxFile(std::fs::File::open(path)
+        .unwrap_or_else(|e| panic!("precondition of builtin 'open' violated: cannot open file ({{}})", e))))
+}}
+pub fn ax_read(h: &Rc<AxFile>) -> Rc<str> {{
+    use std::io::Read;
+    let mut s = String::new();
+    let mut f: &std::fs::File = &(**h).0;
+    f.read_to_string(&mut s).unwrap_or_else(|e| panic!("read failed: {{}}", e));
+    Rc::from(s)
+}}
+pub fn ax_close(_h: &Rc<AxFile>) {{}}
+struct AxGuard<F: FnMut()> {{ f: F }}
+impl<F: FnMut()> Drop for AxGuard<F> {{ fn drop(&mut self) {{ (self.f)() }} }}
 '''
 
 CARGO = '''[package]
@@ -241,6 +258,7 @@ def rty(t):
     if t == "Bool": return "bool"
     if t == "Str": return "Rc<str>"
     if t == "Unit": return "()"
+    if t == "File": return "Rc<AxFile>"
     if t in ("?", "Never"): return "_"  # let Rust infer
     if t[0] == "List": return f"Rc<Vec<{rty(t[1])}>>"
     if t[0] == "Option": return f"Option<{rty(t[1])}>"
@@ -270,6 +288,7 @@ def uses(name, e):
     if h == "if": return uses(name, e[1]) + max(uses(name, e[2]), uses(name, e[3]))
     if h == "match": return uses(name, e[1]) + max([uses(name, c[2]) for c in e[2:]] or [0])
     if h == "lambda": return 2 if uses(name, e[2]) else 0  # a lambda body runs repeatedly
+    if h == "with-resource": return uses(name, e[2]) + uses(name, e[3]) + uses(name, e[4])
     if h == "let":  # a let value is fully evaluated (borrows end) before its body may move the name
         return (0 if borrow_only(name, e[2]) else uses(name, e[2])) + uses(name, e[3])
     if h in ("forall", "exists"):
@@ -291,6 +310,7 @@ def borrow_only(name, e):
     if not isinstance(e, list) or not e: return True
     h = e[0]
     if h in ("invariant", "decreases"): return True
+    if h == "with-resource": return borrow_only(name, e[3]) and borrow_only(name, e[4])
     if h in ("get", "len", "last", "slice") and len(e) > 1 and isinstance(e[1], Sym) and e[1] == name:
         return all(borrow_only(name, x) for x in e[2:])
     return all(borrow_only(name, x) for x in e[1:])
@@ -393,6 +413,7 @@ class RustGen:
             return "Rc::new(vec![" + ", ".join(c for c, _ in items) + "])", ("List", items[0][1])
         if h == "loop": return self.emit_loop(e, env, mv)
         if h == "match": return self.emit_match(e, env, mv)
+        if h == "with-resource": return self.emit_with_resource(e, env, mv)
         if h in ("and", "or"):
             return "(" + f" {'&&' if h == 'and' else '||'} ".join(E(x)[0] for x in e[1:]) + ")", "Bool"
         if h == "not": return f"(!{E(e[1])[0]})", "Bool"
@@ -437,6 +458,9 @@ class RustGen:
             return f"ax_concat({self.ref(e[1], env, mv)[0]}, {self.ref(e[2], env, mv)[0]})", "Str"
         if h == "show": return f"ax_show({self.ref(e[1], env, mv)[0]})", "Str"
         if h == "print": return f'{{ println!("{{}}", {self.ref(e[1], env, mv)[0]}); }}', "Unit"
+        if h == "open": return f"ax_open({self.ref(e[1], env, mv)[0]})", "File"
+        if h == "read": return f"ax_read({self.ref(e[1], env, mv)[0]})", "Str"
+        if h == "close": return f"ax_close({self.ref(e[1], env, mv)[0]})", "Unit"
         if h == "len":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
             return f"{'ax_str_len' if t == 'Str' else 'ax_len'}({xs})", "Int"
@@ -625,6 +649,17 @@ class RustGen:
         return f"(match {scrut} {{ " + ", ".join(arms) + " })", rt
 
     # -- items
+    def emit_with_resource(self, e, env, mv):
+        hv = e[1]
+        (a, _) = self.emit(e[2], env, mv)
+        env2 = {**env, hv: "File"}
+        (b, bt) = self.emit(e[3], env2, mv)
+        (r, _) = self.emit(e[4], env2, set())
+        # The guard runs the release on any scope exit (return, `?`, or panic), so the
+        # resource is released even if the body fails early.
+        return (f"{{ let {ident(hv)}: {rty('File')} = {a}; "
+                f"let __g = AxGuard {{ f: || {{ {r}; }} }}; {b} }}", bt)
+
     def emit_type(self, tn, ctors):
         def field_t(t): return f"Rc<{rty(t)}>" if is_adt(t) else rty(t)
         variants = [f"{c}" + (f"({', '.join(field_t(t) for _, t in fs)})" if fs else "") for c, fs in ctors.items()]

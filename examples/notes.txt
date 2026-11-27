@@ -1,0 +1,3 @@
+Axon is a language designed for an LLM author.
+It spends its design budget on locality, explicitness and verification.
+Resources are scoped with `with-resource`, so they cannot leak.

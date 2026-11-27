@@ -34,7 +34,7 @@
 
 ## 3. Types
 
-`Int | Bool | Str | Unit | (List T) | (Option T) | Name`, where `Name` is a declared type. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -65,6 +65,7 @@
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
 | `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
 | `(fail VALUE)` | Never | VALUE must match the declared fail type (`Str` for untyped `(effects fail)`, or a value of T for `(effects (fail T))`); adds effect `fail` |
+| `(with-resource HANDLE ACQUIRE BODY RELEASE)` | type of BODY | HANDLE is bound to the `File` from ACQUIRE (which must be `(open PATH)`) in BODY and RELEASE (which must be `(close HANDLE)`). RELEASE is guaranteed to run after BODY, even if BODY fails. Adds `io` |
 | `(field E NAME)` | the field's type | E must be a record (one constructor) |
 | `(lambda (X...) BODY)` | n/a | Only as the last argument of `map filter fold any all count position`; parameter types come from the list; `fail` not allowed inside |
 | `(list E1 ... En)` | (List T) | n ≥ 1, all elements of type T |
@@ -107,6 +108,9 @@
 | `str-to-int` | Str → (List Int) | | Strict: optional `-`, then ASCII digits only, must fit in 64 bits. One element on success, empty otherwise |
 | `str-lt` | Str Str → Bool | | Code-point (lexicographic) order |
 | `print` | Str → Unit | | `io` |
+| `open` | Str → File | file exists | `io`; only as the ACQUIRE of `with-resource` |
+| `read` | File → Str | | `io`; the whole file as one string |
+| `close` | File → Unit | | `io`; only as the RELEASE of `with-resource` |
 
 **Library (v0.8)**, not reserved (a user function with the same name takes precedence): `map`, `filter`,
 `fold` (init, then `(lambda (acc x) ...)`), `any`, `all`, `count`, `position` (→ `(Option Int)`), `contains`,

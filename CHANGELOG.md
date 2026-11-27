@@ -4,6 +4,23 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.13: resource lifetimes
+
+Motivation: nothing in Axon stopped an author from opening a file and never closing it. This release
+adds a scoped resource form so a leak is impossible by construction.
+
+- **`(with-resource HANDLE ACQUIRE BODY RELEASE)`** binds HANDLE to the resource returned by ACQUIRE,
+  runs BODY, and guarantees RELEASE runs after BODY — including when BODY `fail`s. The builtin
+  resource type `File` is opened with `(open PATH)`, read with `(read HANDLE)` and closed with
+  `(close HANDLE)`.
+- **`open` is only accepted as the ACQUIRE and `close` only as the RELEASE** (`E_EFFECT` otherwise),
+  so a file cannot be opened outside a guaranteed-close scope, and a handle cannot escape it.
+- **Rust backend:** `File` → `Rc<AxFile>` (wrapping `std::fs::File`); `with-resource` becomes a block
+  with an `AxGuard` whose `Drop` runs the release, so Rust's RAII guarantees the close even on `?`
+  or panic.
+- New example `examples/resource.ax` (`file-size`, `cat`) reading `examples/notes.txt`; the generated
+  Rust produces identical output to the interpreter.
+
 ## v0.12: typed failure
 
 Motivation: an untyped `fail` (a string) told the reader only "this can fail", and the Rust backend
