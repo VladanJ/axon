@@ -1,0 +1,32 @@
+; A "legacy date/text library" rewritten in Axon, with the legacy bugs fixed and the contracts
+; carrying the specification. The buggy legacy version is examples/case_legacy.py (compare with
+; `python3 tools/equivtest.py examples/case.ax examples/case_legacy.py`). See CASE_STUDY.md.
+(module case)
+
+(fn is-leap (params (year Int)) (returns Bool) (domain (year 1800 2200))
+  (doc "Leap year: divisible by 4, but a century year only if divisible by 400.")
+  (requires (>= year 0))
+  (ensures (= result (and (= (mod year 4) 0) (or (not (= (mod year 100) 0)) (= (mod year 400) 0)))))
+  (body (and (= (mod year 4) 0) (or (not (= (mod year 100) 0)) (= (mod year 400) 0)))))
+
+(fn parse-int (params (s Str)) (returns (Option Int))
+  (doc "Strict integer parse: Some(n) on success, None otherwise — never a sentinel 0.")
+  (body (let ((xs (str-to-int s)))
+          (if (= (len xs) 1) (Some (get xs 0)) (None)))))
+
+(fn valid-day (params (month Int) (day Int)) (returns Bool) (domain (month 0 13) (day 0 32))
+  (doc "Whether (month, day) is a calendar date (ignoring month lengths).")
+  (ensures (= result (and (>= month 1) (<= month 12) (>= day 1) (<= day 31))))
+  (body (and (>= month 1) (<= month 12) (>= day 1) (<= day 31))))
+
+(test leap-1900 (not (is-leap 1900)))
+(test leap-2000 (is-leap 2000))
+(test leap-2024 (is-leap 2024))
+(test leap-2023 (not (is-leap 2023)))
+(test parse-42 (= (parse-int "42") (Some 42)))
+(test parse-empty (= (parse-int "") (None)))
+(test parse-junk (= (parse-int "x") (None)))
+(test parse-neg (= (parse-int "-7") (Some -7)))
+(test day-ok (valid-day :month 6 :day 15))
+(test day-month0 (not (valid-day :month 0 :day 15)))
+(test day-31 (valid-day :month 1 :day 31))

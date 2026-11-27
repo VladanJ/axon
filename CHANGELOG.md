@@ -4,6 +4,21 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.18: the rewrite case study
+
+Motivation: the claim "an LLM should prefer Axon for a rewrite" needs a concrete demonstration of the
+full workflow, and an honest account of what is still missing.
+
+- **`examples/case.ax` + `examples/case_legacy.py` + `CASE_STUDY.md`**: a legacy date/text module
+  (`is-leap`, `parse-int`, `valid-day`) with three planted bugs, rewritten with contracts and
+  `(domain ...)`. `check` (3/3), `test` (11/11), `prove` (`is-leap` and `valid-day` proved exhaustively
+  over their domains), `mutate` (0.9), and `equivtest` (reports each of the 3 legacy bugs as an exact
+  divergence).
+- **Finding:** `mutate`'s random property testing left 4 boundary survivors (`month=12`, `day=1`) that
+  the exhaustive `prove` catches at exactly that boundary — the concrete gap between sampling and
+  proof, and the remaining argument for an SMT backend.
+- `tools/equivtest.py` now maps hyphenated Axon names to `ref_name` and deduplicates mismatches.
+
 ## v0.17: FFI (foreign functions as an explicit effect)
 
 Motivation: a language with no libraries cannot be a rewrite target. FFI opens the Rust/crates.io

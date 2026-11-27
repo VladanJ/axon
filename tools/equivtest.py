@@ -51,6 +51,8 @@ def main():
     for fn in mod.fns.values():
         if fn.effects or fn.name not in good: continue  # pure functions only
         rf = getattr(ref, "ref_" + fn.name, None)
+        if rf is None:
+            rf = getattr(ref, "ref_" + fn.name.replace("-", "_"), None)  # Axon hyphenated names
         if rf is None: continue
         tries = 0
         while per_fn.get(fn.name, 0) < n and tries < n * 50:
@@ -73,8 +75,13 @@ def main():
             if got != want:
                 mism.append({"fn": fn.name, "args": [A.vshow(a) for a in args],
                              "axon": got, "reference": want})
+    seen, dedup = set(), []
+    for m in mism:
+        k = (m["fn"], str(m.get("args", m.get("reference_error"))))
+        if k not in seen:
+            seen.add(k); dedup.append(m)
     print(json.dumps({"ok": not mism, "cases": sum(per_fn.values()), "per_function": per_fn,
-                      "mismatches": mism[:20]}, indent=2))
+                      "mismatches": dedup[:20]}, indent=2))
     return 0 if not mism else 1
 
 
