@@ -4,6 +4,20 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.14: the verify loop
+
+Motivation: the edit → check → test → mutate loop is where an LLM author spends its time, and
+re-running every function on every edit is waste. This release makes re-verification incremental.
+
+- **`verify` command** (`axon.py verify FILE [FN...]`): content hashing embeds callee hashes, so the
+  set of functions whose hash changed since the last `verify` is exactly the edited functions plus
+  their transitive callers. `verify` re-runs `check`, the unit tests that (transitively) reach a
+  changed function, and property tests of changed functions only, then reports one compact summary
+  and updates the baseline (`FILE.verify.json`, gitignored). "no changes since last verify" is
+  instant.
+- **`test FILE FN...`** now restricts property testing to the named functions, so a single function
+  can be re-tested in isolation (`sort` in ~0.4s vs ~4s for the whole module).
+
 ## v0.13: resource lifetimes
 
 Motivation: nothing in Axon stopped an author from opening a file and never closing it. This release

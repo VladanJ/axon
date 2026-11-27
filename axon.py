@@ -1656,6 +1656,120 @@ def impact_overview(mod):
     return "\n".join(lines) + "\n"
 
 
+# ---------------------------------------------------------------- incremental verify
+
+
+def verify_baseline_path(src_path):
+    return src_path + ".verify.json"
+
+
+def load_baseline(path):
+    try:
+        d = json.load(open(path))
+        return d.get("hashes", {}) if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_baseline(path, mod, hs):
+    json.dump({"version": 1, "module": mod.name,
+               "hashes": {n: hs.h(n) for n in mod.fns}}, open(path, "w"), indent=2)
+
+
+def verify(mod, src_path, names=None):
+    """Hash-keyed incremental verification. Content hashing embeds callee hashes, so the set
+    of functions whose hash changed since the last verify is exactly the edited functions plus
+    their transitive callers. Only that slice is re-tested; everything else is known-good.
+    `names` (optional) focuses the report on those functions and their dependents."""
+    ck = Checker(mod); good = ck.check()
+    hs = Hasher(mod)
+    cur = {n: hs.h(n) for n in mod.fns}
+    base = load_baseline(verify_baseline_path(src_path))
+    changed = [n for n in sorted(mod.fns) if base.get(n) != cur[n]]
+    removed = [n for n in base if n not in cur]
+    if names:
+        calls, callers = call_graph(mod)
+        keep = set()
+        for n in names:
+            keep |= reach(callers, n)  # the function and everything that calls it
+        changed = [n for n in changed if n in keep]
+        removed = [n for n in removed if n in keep]
+    changed_set = set(changed)
+    calls, callers = call_graph(mod)
+    called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
+    broken = set(mod.fns) - good
+    warnings = list(ck.warnings)
+    # Property tests: only the changed functions (same skip rule as `test`).
+    props = []
+    for n in changed:
+        f = mod.fns[n]
+        if n not in good:
+            continue
+        if n in called and not f.requires and not f.ensures:
+            props.append({"fn": n, "status": "skipped",
+                          "reason": "helper without contracts: tested through its callers"})
+            continue
+        p = prop_test(mod, f)
+        if "warning" in p:
+            warnings.append(p.pop("warning"))
+        props.append(p)
+    # Unit tests that (transitively) reach a changed function.
+    ut = []
+    for name, e in mod.tests:
+        callees = set()
+        for d in (m for k, m in refs(e, set()) if k == "fn" and m in mod.fns):
+            callees |= reach(calls, d)
+        if not (callees & changed_set):
+            continue
+        culprit = None
+        seen, todo = set(), list(callees)
+        while todo and culprit is None:
+            f = todo.pop()
+            if f in broken:
+                culprit = f
+            elif f not in seen:
+                seen.add(f)
+                todo += [m for k, m in fn_refs(mod.fns[f]) if k == "fn" and m in mod.fns]
+        if culprit:
+            ut.append({"test": name, "status": "skipped",
+                       "reason": f"calls '{culprit}', which has errors"})
+            continue
+        try:
+            ok = Interp(mod).ev(e, {}, f"test:{name}")
+            entry = {"test": name, "status": "passed" if ok else "failed"}
+            if not ok:
+                entry.update(explain_failure(mod, e, name))
+            ut.append(entry)
+        except (AxError, AxFail) as err:
+            ut.append({"test": name, "status": "error",
+                       "error": err.d if isinstance(err, AxError) else vshow(err.value)})
+        except Exception as ex:
+            ut.append({"test": name, "status": "error",
+                       "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
+    ok = (not ck.errors and all(t["status"] == "passed" for t in ut)
+          and all(p["status"] != "counterexample" for p in props))
+    changed_info = [{"fn": n, "old": base.get(n), "new": cur[n]} for n in changed]
+    changed_info += [{"fn": n, "old": base.get(n), "new": None, "removed": True} for n in removed]
+    cex = [p["fn"] for p in props if p["status"] == "counterexample"]
+    tested = [p for p in props if p["status"] != "skipped"]
+    skipped = sum(p["status"] == "skipped" for p in props)
+    if not changed and not removed:
+        summary = "OK: no changes since last verify" if ok else f"FAIL: {len(ck.errors)} errors"
+    else:
+        summary = (f"{'OK' if ok else 'FAIL'}: {len(changed)} changed; "
+                   f"{sum(p['status'] == 'passed' for p in tested)}/{len(tested)} functions passed"
+                   + (f", {skipped} skipped" if skipped else "")
+                   + f", {sum(t['status'] == 'passed' for t in ut)}/{len(ut)} tests"
+                   + (f", counterexamples in {', '.join(cex)}" if cex else ""))
+    out = {"summary": summary, "ok": ok, "changed": changed_info, "errors": ck.errors,
+           "warnings": warnings,
+           "counterexamples": [p for p in props if p["status"] == "counterexample"],
+           "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")]}
+    out = {k: v for k, v in out.items() if v or k in ("ok", "changed")}
+    save_baseline(verify_baseline_path(src_path), mod, hs)
+    return out
+
+
 # ---------------------------------------------------------------- mutation testing
 
 MUT_HEAD = {"+": ["-"], "-": ["+"], "*": ["+"], "<": ["<=", ">"], "<=": ["<", ">="],
@@ -1855,7 +1969,7 @@ def emit(obj):
 
 
 def main(argv):
-    usage = "usage: axon.py (check|test|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    usage = "usage: axon.py (check|test|verify|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
     try:
@@ -1887,6 +2001,14 @@ def main(argv):
                                                "fix": suggest(argv[2], mod.fns)}]}); return 1
             sys.stdout.write(impact(mod, argv[2], src)); return 0
         sys.stdout.write(impact_overview(mod)); return 0
+    if cmd == "verify":
+        names = [a for a in argv[2:] if not a.startswith("--")]
+        bad = [n for n in names if n not in mod.fns]
+        if bad:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                           "fix": suggest(bad[0], mod.fns)}]}); return 1
+        r = verify(mod, path, names or None)
+        emit(r); return 0 if r["ok"] else 1
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
         names = [a for a in argv[2:] if a != "--full"] or list(mod.fns)
@@ -1916,6 +2038,11 @@ def main(argv):
               "warnings": ck.warnings, "functions": {n: hs.h(n) for n in sorted(good)}})
         return 0 if not ck.errors else 1
     if cmd == "test":
+        names = [a for a in argv[2:] if a != "--full"]
+        bad = [n for n in names if n not in mod.fns]
+        if bad:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                           "fix": suggest(bad[0], mod.fns)}]}); return 1
         res = {"errors": ck.errors, "warnings": ck.warnings, "unit_tests": [], "properties": []}
         bad_test_paths = {e.get("path") for e in ck.errors}
         broken = set(mod.fns) - good
@@ -1947,6 +2074,8 @@ def main(argv):
                     "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
         called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
         for n in mod.fns:
+            if names and n not in names:
+                continue
             f = mod.fns[n]
             if n in good and n in called and not f.requires and not f.ensures:
                 res["properties"].append({"fn": n, "status": "skipped",

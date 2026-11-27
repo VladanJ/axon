@@ -7,3 +7,6 @@ target/
 out/
 bench/out/
 Cargo.lock
+
+# Incremental-verification baselines
+*.verify.json
