@@ -1,0 +1,9 @@
+{
+  "csv_fields": {"done": true, "confidence": 0.92, "notes": "state machine; validated examples and edge cases"},
+  "date_add": {"done": true, "confidence": 0.93, "notes": "Hinnant civil-days algorithm; strict format check; range check"},
+  "fifo_profit": {"done": true, "confidence": 0.9, "notes": "lot queue with head index; strict parse via split(' ') and digits"},
+  "glob_match": {"done": true, "confidence": 0.85, "notes": "tokenize + DP; ']' first-position may start a range (ambiguous)"},
+  "roman_strict": {"done": true, "confidence": 0.97, "notes": "parse then compare with canonical re-encoding"},
+  "semver_cmp": {"done": true, "confidence": 0.9, "notes": "full validation; numeric ids compared by length then lexically"},
+  "wrap_text": {"done": true, "confidence": 0.95, "notes": "direct implementation of spec"}
+}

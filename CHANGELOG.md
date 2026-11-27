@@ -4,6 +4,17 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.10: round 2c, and the last friction points
+
+- **Round 2c** (BENCHMARK.md): a fresh contestant with Axon v0.9 scored 100% with 14 tool runs (2 failed:
+  one wrong test expectation, one mixed-argument call), against 24 runs (14 failed) with v0.8. Implementation
+  tokens: 3,638 (Rust 3,332).
+- **Mixed named and positional arguments:** `f(a: 1, x, y)`. Named arguments bind first and positional ones fill
+  the rest in order, with the same swap protection.
+- **`mutate` time budget** (240 s): partial results with a `W_SLOW` warning naming the functions whose mutants
+  were not run, instead of no output at all (a brute-force test made `date_add` mutation testing exceed 10 min).
+- `render` shows lambdas as `|x| ...`.
+
 ## v0.9: friction from the surface-syntax contestant
 
 Motivation: round 2b (BENCHMARK.md). The surface syntax brought Axon within 9% of Rust's token count at 100%

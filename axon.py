@@ -176,16 +176,31 @@ def resolve_args(e, params, path, who, allow_positional=False):
     is rejected when two parameters share a type, because a swap would type-check."""
     args, names = e[1:], [p for p, _ in params]
     if any(is_kw(a) for a in args):
-        if len(args) % 2 or not all(is_kw(args[i]) for i in range(0, len(args), 2)):
-            raise AxError("E_FORM", f"named call to '{who}' must be :name value pairs", path)
-        got = {}
-        for i in range(0, len(args), 2):
-            n = str(args[i][1:])
-            if n not in names:
-                raise AxError("E_UNBOUND", f"'{who}' has no parameter '{n}'", f"{path}/{i + 1}",
-                              fix=suggest(n, names), parameters=names)
-            if n in got: raise AxError("E_FORM", f"argument '{n}' given twice", f"{path}/{i + 1}")
-            got[n] = (args[i + 1], f"{path}/{i + 2}")
+        # Named arguments bind first; positional ones fill the remaining parameters in order.
+        got, pos, i = {}, [], 0
+        while i < len(args):
+            if is_kw(args[i]):
+                if i + 1 >= len(args) or is_kw(args[i + 1]):
+                    raise AxError("E_FORM", f"named argument {args[i]} of '{who}' has no value", f"{path}/{i + 1}")
+                n = str(args[i][1:])
+                if n not in names:
+                    raise AxError("E_UNBOUND", f"'{who}' has no parameter '{n}'", f"{path}/{i + 1}",
+                                  fix=suggest(n, names), parameters=names)
+                if n in got: raise AxError("E_FORM", f"argument '{n}' given twice", f"{path}/{i + 1}")
+                got[n] = (args[i + 1], f"{path}/{i + 2}"); i += 2
+            else:
+                pos.append((args[i], f"{path}/{i + 1}")); i += 1
+        free = [(n, t) for n, t in params if n not in got]
+        if len(pos) > len(free):
+            raise AxError("E_ARITY", f"too many arguments for '{who}'", path, parameters=names)
+        if pos and not allow_positional:
+            ts_ = [t for _, t in free[:len(pos)]]
+            base_ = lambda a: re.sub(r"__\d+$", "", str(a)) if isinstance(a, Sym) else None
+            if any(ts_.count(t) > 1 and base_(a) != n for (a, _), (n, t) in zip(pos, free)):
+                raise AxError("E_NAMED_REQUIRED", f"'{who}': the positional arguments include several of the same "
+                              "type, which could be swapped without a type error", path,
+                              fix="name them too: " + ", ".join(f"{n}: ..." for n, _ in free[:len(pos)]))
+        for (n, _), a in zip(free, pos): got[n] = a
         missing = [n for n in names if n not in got]
         if missing: raise AxError("E_ARITY", f"call to '{who}' is missing argument(s): {', '.join(missing)}", path)
         return [got[n] for n in names]
@@ -1416,7 +1431,11 @@ def mutants(e, p):
             yield sp, d, new
 
 
+MUTATE_SECONDS = 240.0
+
+
 def mutation_test(mod, names, n=40):
+    t_start = time.time()
     good = Checker(mod).check()
     callers = {f: {g for g, gf in mod.fns.items() if g != f and ("fn", f) in fn_refs(gf)} for f in mod.fns}
     results = []
@@ -1433,7 +1452,10 @@ def mutation_test(mod, names, n=40):
                 if c not in judges: judges.append(c); todo.append(c)
         killed = static = 0
         survivors = []
+        skipped_budget = 0
         for sp, desc, body in mutants(fn.body, f"fn:{name}/body"):
+            if time.time() - t_start > MUTATE_SECONDS:
+                skipped_budget += 1; continue
             m = Module(mod.name, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})}, mod.tests, mod.types)
             ck = Checker(m); mgood = ck.check()
             if ck.errors: static += 1; continue
@@ -1448,6 +1470,11 @@ def mutation_test(mod, names, n=40):
             if dead: killed += 1
             else: survivors.append({"path": sp, "mutation": desc})
         total = killed + static + len(survivors)
+        if skipped_budget:
+            results.append({"fn": name, "warning": {
+                "code": "W_SLOW", "path": f"fn:{name}", "message": f"time budget of {MUTATE_SECONDS:.0f} s used up: "
+                f"{skipped_budget} mutants of '{name}' were not run (results are partial)",
+                "fix": "mutate one function at a time (mutate FILE FN), or make slow tests (brute-force checks) smaller"}})
         res = {"fn": name, "mutants": total, "killed": killed + static, "survived": len(survivors),
                "score": round((killed + static) / total, 2) if total else 1.0}
         if survivors:
@@ -1477,6 +1504,8 @@ def rx(e):
     if h == "nil": return f"[]: {tstr(parse_type(e[1], ''))}"
     if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
     if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
+    if h == "lambda":
+        return f"|{', '.join(str(x) for x in e[1])}| {strip(rx(e[2]))}"
     if h in ("forall", "exists"):
         return f"({h} {e[1][0]} in {strip(rx(e[1][1]))}..{strip(rx(e[1][2]))}: {strip(rx(e[2]))})"
     if h == "do": return "{ " + "; ".join(rx(x) for x in e[1:]) + " }"
@@ -1591,9 +1620,11 @@ def main(argv):
         tested = [r for r in res if "mutants" in r]
         tot = sum(r["mutants"] for r in tested); kil = sum(r["killed"] for r in tested)
         surv = [f"{r['fn']} ({r['survived']})" for r in tested if r["survived"]]
-        if "--full" not in argv: res = [r for r in res if r.get("survived")]
+        partial = any("warning" in r for r in res)
+        if "--full" not in argv: res = [r for r in res if r.get("survived") or "warning" in r]
         emit({"summary": f"mutation score {round(kil / tot, 2) if tot else 1.0} ({kil}/{tot} killed)"
-                         + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors"),
+                         + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors")
+                         + ("; PARTIAL (time budget reached)" if partial else ""),
               "ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
               "mutants": tot, "killed": kil, "functions": res})
         return 0

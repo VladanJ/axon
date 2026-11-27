@@ -1,0 +1,14 @@
+{"ts": 1795737908.6327646, "secs": 0.61, "task": "roman_strict", "kind": "test", "ok": true}
+{"ts": 1795737915.6948564, "secs": 0.21, "task": "wrap_text", "kind": "test", "ok": true}
+{"ts": 1795737923.5103948, "secs": 0.34, "task": "csv_fields", "kind": "test", "ok": true}
+{"ts": 1795737937.0273545, "secs": 0.11, "task": "date_add", "kind": "test", "ok": false}
+{"ts": 1795737939.7165616, "secs": 0.25, "task": "date_add", "kind": "test", "ok": true}
+{"ts": 1795737943.2380302, "secs": 0.37, "task": "date_add", "kind": "test", "ok": true}
+{"ts": 1795737951.752873, "secs": 0.43, "task": "fifo_profit", "kind": "test", "ok": false}
+{"ts": 1795737955.1120257, "secs": 0.36, "task": "fifo_profit", "kind": "test", "ok": true}
+{"ts": 1795737972.04438, "secs": 0.25, "task": "semver_cmp", "kind": "test", "ok": true}
+{"ts": 1795737985.9101987, "secs": 0.42, "task": "glob_match", "kind": "test", "ok": true}
+{"ts": 1795737990.9505045, "secs": 35.57, "task": "glob_match", "kind": "mutate", "ok": true}
+{"ts": 1795738026.5737119, "secs": 1.5, "task": "csv_fields", "kind": "mutate", "ok": true}
+{"ts": 1795738036.7426696, "secs": 0.58, "task": "glob_match", "kind": "test", "ok": true}
+{"ts": 1795738037.368682, "secs": 0.27, "task": "csv_fields", "kind": "test", "ok": true}

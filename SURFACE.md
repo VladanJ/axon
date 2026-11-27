@@ -114,7 +114,9 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 If a function has **two or more parameters of the same type**, calls must name them, because swapping them would
 still type-check: `clamp(x: v, lo: 0, hi: 10)`. Positional calls are still fine when every argument of the shared
 type is a variable with the parameter's name (`clamp(x, lo, hi)`), and in tests when all arguments are literals.
-The error message contains the rewritten call.
+The error message contains the rewritten call. Named and positional arguments may be mixed: named ones bind
+first and positional ones fill the remaining parameters in order (`h("x", n: 5, w: 2)`); the same swap rule applies
+to the positional part.
 
 ## Library
 

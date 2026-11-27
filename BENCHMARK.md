@@ -147,6 +147,26 @@ files, solved the round-2 tasks in `.axs` files, graded on the same 1,078 hidden
 
 Raw data: [results/round2-surface/](./benchmark/results/round2-surface).
 
+### Round 2c: after the v0.9 fixes
+
+A fresh contestant (no memory of previous runs) repeated round 2 with Axon v0.9:
+
+| Contender | Hidden cases | Impl. tokens | Tool runs (failed) | Wall time |
+|---|---|---|---|---|
+| rust | 1078/1078 | **3,332** | **8 (1)** | **78 s** |
+| rust-tools | 1078/1078 | 3,411 | 18 (2) | n/a |
+| axon surface v0.8 | 1078/1078 | 3,628 | 24 (14) | 186 s |
+| **axon surface v0.9** | **1078/1078** | 3,638 | 14 (2) | 164 s |
+
+- Failed runs dropped from 14 to 2. One was a wrong expected value in the contestant's own test (Rust's single
+  failure was the same kind). The other was a call mixing named and positional arguments, which is allowed since
+  v0.10.
+- Axon is now **within 9% of Rust on tokens and needs fewer tool runs than Rust + tools**, as a language the model
+  had never seen, learned from a 9 KB guide. Plain Rust is still ahead: about half the tool runs and wall time.
+  Part of that is that the Axon contestant used its verification tools (property tests, mutation testing)
+  and the plain-Rust contestant had none to use.
+- Raw data: [results/round2-surface-v09/](./benchmark/results/round2-surface-v09).
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**
