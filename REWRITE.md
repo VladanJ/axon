@@ -89,10 +89,16 @@ contains the full WHATWG HTML5 entity table — **2,125 named entities** — plu
 table md4c embeds): **2,125/2,125 entities** and numeric references decode identically.
 
 **What this one exposed that cJSON didn't:** the entity table is ~2,000 entries of *pure data* that
-wants a hash map, and Axon has none — so lookup is a linear scan over a list (`lookup` recurses over
-`table.slice(1, …)`). Correct, but O(n), and it's the clearest case yet for the missing "hash map"
-feature. The buffer/mutation model of md4c's renderer is the other boundary: Axon's immutable strings
-turn the renderer's in-place buffer writes into concatenation.
+wants a hash map, and Axon has none — so lookup was a linear scan over a list. This was the trigger
+for the next feature: a **persistent string map** (`map_get`, a sorted list + binary search — the
+functional form of a hash map, since Axon is immutable), which makes entity lookup O(log n). The
+buffer/mutation model of md4c's renderer is the other boundary: Axon's immutable strings turn the
+renderer's in-place buffer writes into concatenation.
+
+`md_to_html` now parses blocks too — paragraphs, ATX headings, thematic breaks, and single-line block
+quotes — verified 13/15 against the compiled md4c. The 2 remaining differences are raw-HTML tags
+(`<x>`), which CommonMark passes through unescaped; the next slice is the inline parser (raw HTML,
+emphasis, links, code spans).
 
 Two honest divergences are documented in the changelog: `&#0;` (null → U+FFFD per the spec) and `'`
 (md4c/CommonMark leaves it unescaped; Python's `html.escape` does not — the port follows md4c).

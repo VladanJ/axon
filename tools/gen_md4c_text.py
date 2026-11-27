@@ -17,10 +17,18 @@ fn entities() -> List<List<Str>> {
     ]
 }
 
-fn lookup(name: Str, table: List<List<Str>>) -> Option<Str> {
-    if table.len() == 0 { None }
-    else if table[0][0] == name { Some(table[0][1]) }
-    else { lookup(name, table.slice(1, table.len())) }
+// a persistent string map: a sorted list of [key, value] pairs, binary search (immutable).
+fn map_get(m: List<List<Str>>, key: Str) -> Option<Str> { map_get_range(m: m, key: key, lo: 0, hi: m.len()) }
+
+fn map_get_range(m: List<List<Str>>, key: Str, lo: Int, hi: Int) -> Option<Str> {
+    if lo >= hi { None }
+    else {
+        let mid = lo + (hi - lo) / 2
+        let k = m[mid][0]
+        if k == key { Some(m[mid][1]) }
+        else if k < key { map_get_range(m: m, key: key, lo: mid + 1, hi: hi) }
+        else { map_get_range(m: m, key: key, lo: lo, hi: mid) }
+    }
 }
 
 fn hex_digit(c: Int) -> Int {
@@ -65,7 +73,7 @@ fn resolve(body: Str) -> Option<Str> {
     if body.len() >= 2 && body[0] == '#' {
         if body[1] == 'x' || body[1] == 'X' { num_ref(body, 2, true) }
         else { num_ref(body, 1, false) }
-    } else { lookup(body, entities()) }
+    } else { map_get(entities(), body) }
 }
 
 fn dec(s: Str, i: Int) -> Str {
@@ -97,6 +105,83 @@ fn escape_html(s: Str) -> Str {
     }
 }
 
+fn inline(s: Str) -> Str { escape_html(decode_entities(s)) }
+
+// --- block parser (paragraphs, ATX headings, thematic breaks, single-line block quotes)
+
+fn hash_count(line: Str) -> Int {
+    if line.len() == 0 || line[0] != '#' { 0 } else { 1 + hash_count(line.slice(1, line.len())) }
+}
+
+fn heading_level(line: Str) -> Option<Int> {
+    let k = hash_count(line)
+    if k == 0 || k > 6 { None }
+    else if k == line.len() || line[k] == ' ' { Some(k) }
+    else { None }
+}
+
+fn heading_text(line: Str) -> Str {
+    let k = hash_count(line)
+    if k < line.len() { line.slice(k + 1, line.len()).trim() } else { "" }
+}
+
+fn is_hr(line: Str) -> Bool {
+    let t = line.trim()
+    if t.len() < 3 { false }
+    else if t[0] != '-' && t[0] != '*' && t[0] != '_' { false }
+    else { same_char(s: t, c: t[0]) }
+}
+
+fn same_char(s: Str, c: Str) -> Bool {
+    if s.len() == 0 { true }
+    else if s[0] != c { false }
+    else { same_char(s: s.slice(1, s.len()), c: c) }
+}
+
+fn is_block_start(line: Str) -> Bool {
+    heading_level(line).is_some() || is_hr(line) || line.starts_with(">")
+}
+
+fn para_end(lines: List<Str>, i: Int) -> Int {
+    if i >= lines.len() || lines[i] == "" || is_block_start(lines[i]) { i }
+    else { para_end(lines, i + 1) }
+}
+
+fn para_text(lines: List<Str>, i: Int, end: Int) -> Str {
+    if i >= end { "" }
+    else if i == end - 1 { lines[i] }
+    else { lines[i] + "\\n" + para_text(lines: lines, i: i + 1, end: end) }
+}
+
+fn blocks(lines: List<Str>, i: Int) -> Str {
+    if i >= lines.len() { "" }
+    else if lines[i] == "" { blocks(lines, i + 1) }
+    else if heading_level(lines[i]).is_some() {
+        let h = heading_level(lines[i]).unwrap_or(0)
+        "<h" + to_str(h) + ">" + inline(heading_text(lines[i])) + "</h" + to_str(h) + ">\\n" + blocks(lines, i + 1)
+    }
+    else if is_hr(lines[i]) { "<hr>\\n" + blocks(lines, i + 1) }
+    else if lines[i].starts_with(">") {
+        let content = if lines[i].len() > 1 && lines[i][1] == ' ' { lines[i].slice(2, lines[i].len()) } else { lines[i].slice(1, lines[i].len()) }
+        "<blockquote>\\n<p>" + inline(content) + "</p>\\n</blockquote>\\n" + blocks(lines, i + 1)
+    }
+    else {
+        let end = para_end(lines, i)
+        "<p>" + inline(para_text(lines, i, end)) + "</p>\\n" + blocks(lines, end)
+    }
+}
+
+fn md_to_html(s: Str) -> Str { blocks(s.split("\\n"), 0) }
+
+test map_get: map_get([["a", "1"], ["b", "2"]], "b") == Some("2")
+test map_miss: map_get([["a", "1"], ["b", "2"]], "z") == None
+test heading: md_to_html("# Hi") == "<h1>Hi</h1>\\n"
+test hr: md_to_html("---") == "<hr>\\n"
+test para: md_to_html("hello") == "<p>hello</p>\\n"
+test quote: md_to_html("> q") == "<blockquote>\\n<p>q</p>\\n</blockquote>\\n"
+test two_paras: md_to_html("a\\n\\nb") == "<p>a</p>\\n<p>b</p>\\n"
+test inline_esc: md_to_html("x &amp; <y>") == "<p>x &amp; &lt;y&gt;</p>\\n"
+
 test decode_amp: decode_entities("&amp;") == "&"
 test decode_lt: decode_entities("&lt;x&gt;") == "<x>"
 test decode_num_dec: decode_entities("&#65;") == "A"
@@ -126,6 +211,7 @@ def extract_entities(path):
         name, cp1, cp2 = m.group(1), int(m.group(2)), int(m.group(3))
         repl = chr(cp1) + (chr(cp2) if cp2 else "")
         out.append((name, esc(repl)))
+    out.sort()  # the map requires sorted keys for binary search
     return out
 
 

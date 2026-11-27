@@ -4,6 +4,20 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.24: a persistent map + the md4c block parser
+
+Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
+the parser itself.
+
+- **A persistent string map** (`map_get`): a sorted list of `[key, value]` pairs with binary search —
+  the functional form of a hash map, since Axon is immutable. Entity lookup goes from O(n) to O(log n);
+  still **2,125/2,125** entities correct.
+- **`md_to_html` (block parser)**: paragraphs, ATX headings, thematic breaks, and single-line block
+  quotes, with inline content going through entity-decode + HTML-escape. Verified against the compiled
+  md4c: **13/15 exact**; the 2 differences are raw-HTML tags (`<x>`) which CommonMark passes through
+  unescaped and the slice (deliberately) escapes — the next inline-parser slice covers raw HTML,
+  emphasis, links and code spans.
+
 ## v0.23: a second real rewrite (md4c's entity/escaping foundation)
 
 - **`tools/gen_md4c_text.py` + `examples/md4c_text.axs`**: the HTML escaper + character-reference
