@@ -81,6 +81,8 @@ def main():
         if k not in seen:
             seen.add(k); dedup.append(m)
     print(json.dumps({"ok": not mism, "cases": sum(per_fn.values()), "per_function": per_fn,
+                      "bugs_caught": len({m["fn"] for m in mism}),
+                      "mismatch_cases": len(mism),
                       "mismatches": dedup[:20]}, indent=2))
     return 0 if not mism else 1
 

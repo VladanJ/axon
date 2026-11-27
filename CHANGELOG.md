@@ -4,6 +4,16 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.19: the 5,000-line study (synthetic)
+
+- **`tools/gen_study.py` + `STUDY.md`**: a generated 720-function / 5,132-line legacy library with a
+  planted bug per function, measured across the toolchain: `check` (720/720), `test` (720/720),
+  `prove` (720 proved, 2 s), `equivtest` (614→644 of 720 bugs caught by sampling), `mutate` (1.0),
+  and `verify` (editing 1 of 720 re-verifies 1). Shows the toolchain scales linearly, that
+  incremental verification is O(changed), and that the sampling→proof gap is real and closes by
+  exhaustive proof.
+- `tools/equivtest.py` now reports `bugs_caught` (distinct functions with a mismatch).
+
 ## v0.18: the rewrite case study
 
 Motivation: the claim "an LLM should prefer Axon for a rewrite" needs a concrete demonstration of the
