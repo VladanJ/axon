@@ -27,6 +27,7 @@ python3 axon.py check   examples/basics.ax          # types, effects, exhaustive
 python3 axon.py test    examples/basics.ax          # unit tests + property tests of every contract
 python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
 python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
+python3 axon.py impact  examples/binsearch.ax sort  # what an edit to `sort` would break (dependents, tests)
 python3 axon.py run     examples/basics.ax gcd 12 18
 python3 axon.py hash    examples/dedup.ax           # content hashes, duplicate detection
 python3 axon.py render  examples/binsearch.ax       # optional human-readable view
@@ -83,13 +84,13 @@ The core form (S-expressions):
           (result found))))
 ```
 
-Each function states everything about itself in one place: its types, its **effects** (mandatory, even when empty), its **preconditions** and its **postconditions**. To use `gcd` you never need to read its body.
+Each function states everything about itself in one place: its types, its **effects** (pure by default; declared only when impure), its **preconditions** and its **postconditions**. To use `gcd` you never need to read its body.
 
 ## Features at a glance
 
 | Feature | Prevents |
 |---|---|
-| Mandatory `(effects ...)`, inferred and checked | Hidden I/O and failure |
+| Purity by default; `(effects ...)` only when impure, inferred and checked | Hidden I/O and failure |
 | `requires` / `ensures`, checked at runtime and by property tests | Silent semantic errors |
 | `loop` with mandatory `decreases`, optional `invariant` | Infinite loops, stack overflow, off-by-one |
 | Sum types + exhaustive `match`, no catch-all | Forgotten cases, sentinel values |
@@ -99,6 +100,8 @@ Each function states everything about itself in one place: its types, its **effe
 | `mutate`: mutation testing of contracts | Specs too weak to catch bugs |
 | `W_WEAK_COVERAGE` | "Passed" tests that tested almost nothing |
 | `context`: minimal headers for an edit | Reading whole files |
+| `impact`: what an edit breaks (transitive dependents, affected tests) | Not knowing the blast radius of a change |
+| Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 
 ## What the toolchain gives the LLM
@@ -112,8 +115,8 @@ From `buggy.ax`, every defect comes back as structured, actionable JSON:
 {"code": "E_UNBOUND", "message": "unknown function 'sum-frm'",
  "path": "fn:total/body", "fix": "did you mean 'sum-from'?"}
 
-{"fn": "clamp", "status": "counterexample", "input": {"x": "2", "lo": "1", "hi": "1"},
- "error": {"code": "E_ENSURES", "message": "postcondition of 'clamp' violated: (<= result hi)", "result": "2"}}
+{"fn": "clamp", "status": "counterexample", "input": {"x": "1", "lo": "0", "hi": "0"}, "minimal": true,
+ "error": {"code": "E_ENSURES", "message": "postcondition of 'clamp' violated: (<= result hi)", "result": "1"}}
 
 {"fn": "average", "status": "counterexample", "input": {"xs": "(nil ?)"},
  "error": {"code": "E_REQUIRES", "message": "precondition of builtin 'div' violated: divisor != 0"}}

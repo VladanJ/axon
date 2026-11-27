@@ -4,6 +4,24 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.11: writing is cheaper (purity by default, impact, minimal counterexamples)
+
+Motivation: the reviewer questions (README, "Questions for reviewers") asked an LLM author which features would
+actually reduce its errors. Three answers became this release:
+
+- **Purity by default.** `(effects ...)` is no longer mandatory: an omitted clause means pure. An impure body must
+  still declare its effect, so a hidden `print` remains `E_EFFECT`, but the large majority of pure functions no
+  longer pay the token cost. `render`, `context` and `impact` print the clause only when non-empty. New example
+  `examples/purity.ax` (mutation score 1.0).
+- **`impact` command** (`axon.py impact FILE [FN]`). The post-edit twin of `context`: given a function, it reports
+  the transitive dependents (whose content hashes change along with it and whose contracts are at risk), the tests
+  affected, and the transitive callees that form its interface. With no `FN`, it prints the whole call graph plus
+  the entry points and isolated functions.
+- **Minimal counterexamples.** Property-test failures are now *shrunk* (delta-debugged) before being reported:
+  lists are shortened, integers moved toward 0, strings shortened, `Some` → `None`. The reported `error` is re-run
+  on the minimal input, so `args`/`result` match the counterexample. `buggy.ax`'s `clamp` now fails on
+  `x=1, lo=0, hi=0` instead of `x=2, lo=1, hi=1`.
+
 ## v0.10: round 2c, and the last friction points
 
 - **Round 2c** (BENCHMARK.md): a fresh contestant with Axon v0.9 scored 100% with 14 tool runs (2 failed:

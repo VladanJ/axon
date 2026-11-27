@@ -58,7 +58,7 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 
 | Borrowed | In Axon |
 |---|---|
-| Effect types in function signatures | Mandatory `(effects ...)`, where `(effects)` = pure |
+| Effect types in function signatures | `(effects ...)` declared only when impure; purity is the default (`(effects)` = pure) |
 | Effect **inference** for bodies, checked against the declaration | The checker infers effects, including callees', and reports the first offending node |
 | Effect polymorphism for higher-order functions *(planned)* | Effects that flow through `map`/`fold` |
 | User-defined effects and handlers *(planned)* | `state`, `async`, and custom effects |

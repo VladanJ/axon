@@ -1,0 +1,22 @@
+; Purity is the default: no (effects ...) clause is needed for pure functions.
+; `check` still verifies declared effects against what the body actually does, so an
+; undeclared `print` remains an error (see examples/buggy.ax).
+(module purity)
+
+(fn double (params (x Int)) (returns Int)
+  (doc "Twice x.")
+  (ensures (= result (+ x x)))
+  (body (* x 2)))
+
+(fn is-even (params (n Int)) (returns Bool)
+  (doc "Whether n is even.")
+  (ensures (= result (= (mod n 2) 0)))
+  (body (= (mod n 2) 0)))
+
+(test double-6 (= (double 6) 12))
+(test double-0 (= (double 0) 0))
+(test double-neg (= (double -7) -14))
+(test even-4 (is-even 4))
+(test even-5 (not (is-even 5)))
+(test even-0 (is-even 0))
+(test even-neg (= (is-even -3) false))

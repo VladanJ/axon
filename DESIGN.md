@@ -20,7 +20,7 @@ When I edit a function in a real codebase, I often have to read 5–20 other fil
 ```
 
 - Types are mandatory at function boundaries (no inference across functions), so the signature never depends on the body.
-- **Effects are mandatory**, even when empty. `(effects)` is a *checked promise* of purity.
+- **Effects default to pure.** An omitted `(effects ...)` means the function is pure; `(effects)` is a *checked promise* of purity, and any actually-performed effect must be declared.
 - `requires`/`ensures` say what "correct use" means, in the same language as the code.
 
 The result is that the context I need to use a function is its header, not its implementation and not its call sites.
@@ -175,6 +175,8 @@ Section 1 made headers self-describing; `axon.py context FILE FN` delivers exact
 One rule came out of using it: **a callee without `ensures` gets its body included**, because then the body is its only specification. This creates a useful pressure: strong `ensures` make context smaller, and mutation testing measures whether they are strong.
 
 Measured on `binsearch.ax` (1,451 lexemes): the context for `bsearch` is 470 lexemes (3.1× smaller) and for `sort` 617 (2.4× smaller). Both pull in spec helpers without `ensures` (`is-sorted`, `is-sorted-prefix`, `contains`), whose bodies must be included.
+
+`context` answers "what do I need to read before editing?"; its post-edit twin is `axon.py impact FILE FN`, which answers "what will this edit break?" — the transitive dependents (whose content hashes change along with FN's), their contracts at risk, the tests affected, and FN's transitive callees (its interface). Because hashing embeds callee hashes, the impact set is exactly the set of hashes that change when FN changes.
 
 ## 13. Performance and ecosystem → *transpile to Rust*
 

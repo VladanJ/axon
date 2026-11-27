@@ -369,10 +369,9 @@ def parse_fn(f):
             raise AxError("E_FORM", f"unknown clause {show(c)}", p, fix="clauses: " + ", ".join(FN_CLAUSES))
         if c[0] in cl: raise AxError("E_FORM", f"duplicate clause ({c[0]} ...)", p)
         cl[str(c[0])] = c[1:]
-    for req in ("params", "returns", "effects", "body"):
+    for req in ("params", "returns", "body"):
         if req not in cl:
-            raise AxError("E_MISSING_CLAUSE", f"fn '{name}' lacks ({req} ...); it is mandatory", p,
-                          fix="write (effects) explicitly for pure functions" if req == "effects" else None)
+            raise AxError("E_MISSING_CLAUSE", f"fn '{name}' lacks ({req} ...); it is mandatory", p)
     params, seen = [], set()
     for i, prm in enumerate(cl["params"]):
         pp = f"{p}/params[{i}]"
@@ -383,7 +382,7 @@ def parse_fn(f):
         seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp)))
     if len(cl["returns"]) != 1: raise AxError("E_FORM", "(returns T) takes one type", p)
     effs = set()
-    for e in cl["effects"]:
+    for e in cl.get("effects", []):  # purity is the default: (effects ...) is optional
         if e not in EFFECTS:
             raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p, fix=suggest(e, EFFECTS))
         effs.add(str(e))
@@ -1254,6 +1253,94 @@ def gen_param(name, t, fn, rnd):
     return gen(t, rnd)
 
 
+def _shrink_int(v):
+    if v == 0: return
+    yield 0
+    if v > 0:
+        if v // 2: yield v // 2
+        if v - 1: yield v - 1
+    else:
+        if -(abs(v) // 2): yield -(abs(v) // 2)
+        if v + 1: yield v + 1
+
+
+def _shrink_str(v):
+    if not v: return
+    yield ""
+    if len(v) > 1:
+        yield v[1:]
+        yield v[:-1]
+    if len(v) > 2: yield v[:len(v) // 2]
+
+
+def _shrink_list(v):
+    if not v: return
+    yield []
+    for i in range(len(v)):
+        yield v[:i] + v[i + 1:]
+    if len(v) > 1: yield v[:len(v) // 2]
+
+
+def shrink_value(t, v):
+    """Structurally smaller candidates for a counterexample value of type t."""
+    if t == "Int": yield from _shrink_int(v)
+    elif t == "Bool": yield not v
+    elif t == "Str": yield from _shrink_str(v)
+    elif t == "Unit": return
+    elif t[0] == "List":
+        for s in _shrink_list(v): yield s
+        if v:
+            for e in shrink_value(t[1], v[0]): yield [e] + v[1:]
+    elif t[0] == "Option":
+        if getattr(v, "ctor", None) == "Some":
+            yield NONE()
+            for e in shrink_value(t[1], v.fields[0]): yield SOME(e)
+    elif t[0] == "Adt":
+        for i, (_, ft) in enumerate(TYPES[t[1]][v.ctor]):
+            for e in shrink_value(ft, v.fields[i]):
+                nf = list(v.fields); nf[i] = e
+                yield Con(v.ctor, nf)
+
+
+MAX_SHRINK = 500
+
+
+def _shrink(mod, fn, args, code):
+    """Minimize a counterexample: keep it valid (satisfies requires) and still raising the
+    same error code, while making each value structurally smaller. Returns (args, error_dict)
+    so the reported error matches the minimal input."""
+    names = [p for p, _ in fn.params]
+    types = [t for _, t in fn.params]
+
+    def run(cand):
+        it = Interp(mod)
+        env = dict(zip(names, cand))
+        try:
+            if not all(it.ev(r, env, "") for r in fn.requires): return None
+        except (AxError, AxFail): return None
+        try:
+            it.call(fn.name, cand); return None
+        except AxFail: return None
+        except AxError as e:
+            return e.d if e.d.get("code") == code else None
+        except Exception: return None
+
+    if run(args) is None: return args, None
+    cur, steps = list(args), 0
+    improved = True
+    while improved and steps < MAX_SHRINK:
+        improved = False
+        for i, t in enumerate(types):
+            for c in shrink_value(t, cur[i]):
+                steps += 1
+                cand = cur[:i] + [c] + cur[i + 1:]
+                if run(cand) is not None:
+                    cur, improved = cand, True
+                    break
+            if improved: break
+    return cur, run(cur)
+
+
 def prop_test(mod, fn, n=300, seed=0, quiet=False):
     t0 = time.time()
     res = _prop_test(mod, fn, n, seed)
@@ -1290,8 +1377,10 @@ def _prop_loop(mod, fn, n, rnd, start):
         try: it.call(fn.name, args)
         except AxFail: continue  # allowed: fn declares the fail effect (checker guarantees it)
         except AxError as err:
+            shrunk, sd = _shrink(mod, fn, args, err.d.get("code"))
             return {"fn": fn.name, "status": "counterexample",
-                    "input": {p: dshow(v) for p, v in env.items()}, "error": err.d}
+                    "input": {p: dshow(v) for p, v in zip([n for n, _ in fn.params], shrunk)},
+                    "minimal": shrunk != args, "error": sd or err.d}
         except _Slow:
             return {"fn": fn.name, "status": "passed", "cases": tried - 1, "warning": {
                 "code": "W_SLOW", "path": f"fn:{fn.name}", "input": {p: dshow(v) for p, v in env.items()},
@@ -1347,8 +1436,9 @@ def type_sexpr(tn):
 
 
 def header_sexpr(fn, hs):
+    eff = f" (effects{''.join(' ' + x for x in sorted(fn.effects))})" if fn.effects else ""
     parts = [f"(fn {fn.name}", "  (params " + " ".join(f"({p} {tstr(t)})" for p, t in fn.params) + ")",
-             f"  (returns {tstr(fn.ret)}) (effects{''.join(' ' + x for x in sorted(fn.effects))})"]
+             f"  (returns {tstr(fn.ret)}){eff}"]
     if fn.requires: parts.append("  (requires " + " ".join(show(r) for r in fn.requires) + ")")
     if fn.ensures: parts.append("  (ensures " + " ".join(show(r) for r in fn.ensures) + ")")
     if fn.doc: parts.append(f"  (doc {json.dumps(fn.doc)})")
@@ -1389,6 +1479,71 @@ def context(mod, name, src):
     out += [f"; --- called by: {', '.join(f'{c} {hs.h(c)}' for c in callers) or '(none)'}"]
     text = "\n".join(out)
     return text + f"\n; size: {lexemes(text)} lexemes vs {lexemes(src)} for the whole file\n"
+
+
+# ---------------------------------------------------------------- impact analysis
+
+
+def call_graph(mod):
+    """Direct call edges: calls[f] = callees of f, callers[f] = functions that call f."""
+    calls = {f: set() for f in mod.fns}
+    callers = {f: set() for f in mod.fns}
+    for f, g in mod.fns.items():
+        for k, m in fn_refs(g):
+            if k == "fn" and m in mod.fns and m != f:
+                calls[f].add(m); callers[m].add(f)
+    return calls, callers
+
+
+def reach(adj, start):
+    """Transitive closure of `start` over an adjacency dict {node: successors}."""
+    seen, todo = set(), [start]
+    while todo:
+        n = todo.pop()
+        if n in seen: continue
+        seen.add(n)
+        for m in adj.get(n, ()):
+            if m not in seen: todo.append(m)
+    return seen
+
+
+def impact(mod, name, src):
+    """What changes when `name` changes: the transitive dependents (whose hashes follow it and
+    whose contracts are at risk), the tests affected, and the callees that form its interface."""
+    hs = Hasher(mod)
+    calls, callers = call_graph(mod)
+    deps = sorted(reach(callers, name) - {name})
+    lines = [f"; impact of editing `{name}`  ({hs.h(name)})"]
+    lines.append("; dependents whose hash changes with it (and the contracts at risk):")
+    lines += [header_sexpr(mod.fns[d], hs) for d in deps] or [";   (none) -- nothing calls it"]
+    affected = []
+    for tn, te in mod.tests:
+        direct = {m for k, m in refs(te, set()) if k == "fn" and m in mod.fns}
+        if name in direct or any(name in reach(calls, d) for d in direct):
+            affected.append(tn)
+    lines.append("; affected tests: " + (", ".join(affected) if affected else "(none)"))
+    callees = sorted(reach(calls, name) - {name})
+    lines.append("; transitive callees (its interface): " +
+                 (", ".join(f"{c} {hs.h(c)}" for c in callees) if callees else "(none)"))
+    text = "\n".join(lines)
+    return text + f"\n; size: {lexemes(text)} lexemes vs {lexemes(src)} for the whole file\n"
+
+
+def impact_overview(mod):
+    """The whole call graph at a glance: per-function dependents, plus entry points and isolates."""
+    hs = Hasher(mod)
+    calls, callers = call_graph(mod)
+    lines = [f"; module `{mod.name}` call graph ({len(mod.fns)} functions)"]
+    for f in sorted(mod.fns):
+        dep = len(reach(callers, f)) - 1
+        cb = ", ".join(sorted(callers[f])) or "-"
+        cc = ", ".join(sorted(calls[f])) or "-"
+        lines.append(f"; {f} {hs.h(f)}  dependents={dep}  called_by={cb}  calls={cc}")
+    roots = sorted(f for f in mod.fns if not callers[f])
+    leaves = sorted(f for f in mod.fns if not calls[f] and not callers[f])
+    lines.append("; entry points (nothing calls them): " + (", ".join(roots) if roots else "(none)"))
+    lines.append("; isolated (call nothing and are called by nothing): " + (", ".join(leaves) if leaves else "(none)"))
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------- mutation testing
@@ -1565,8 +1720,8 @@ def render(mod):
     for fn in mod.fns.values():
         if fn.doc: out.append(f"# {fn.doc}")
         ps = ", ".join(f"{p}: {tstr(t)}" for p, t in fn.params)
-        effs = ", ".join(sorted(fn.effects)) or "pure"
-        out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}   [{effs}]   {hs.h(fn.name)}")
+        effs = ", ".join(sorted(fn.effects))
+        out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}" + (f"   [{effs}]" if effs else "") + f"   {hs.h(fn.name)}")
         for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
         for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
         rs(fn.body, 1, True, out); out.append("")
@@ -1585,7 +1740,7 @@ def emit(obj):
 
 
 def main(argv):
-    usage = "usage: axon.py (check|test|mutate|context|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    usage = "usage: axon.py (check|test|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
     try:
@@ -1610,6 +1765,13 @@ def main(argv):
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: context FILE FN",
                                            "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
         sys.stdout.write(context(mod, argv[2], src)); return 0
+    if cmd == "impact":
+        if len(argv) >= 3:
+            if argv[2] not in mod.fns:
+                emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: impact FILE [FN]",
+                                               "fix": suggest(argv[2], mod.fns)}]}); return 1
+            sys.stdout.write(impact(mod, argv[2], src)); return 0
+        sys.stdout.write(impact_overview(mod)); return 0
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
         names = [a for a in argv[2:] if a != "--full"] or list(mod.fns)

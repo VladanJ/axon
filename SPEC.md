@@ -25,7 +25,7 @@
 |---|---|---|
 | `(params (NAME TYPE)...)` | yes | Parameters; may be empty `(params)`. Names may not start with `:` |
 | `(returns TYPE)` | yes | Return type |
-| `(effects EFFECT...)` | yes | Declared effects; `(effects)` = pure |
+| `(effects EFFECT...)` | no | Declared effects; omitted means pure (purity is the default). `(effects)` = pure |
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
@@ -166,7 +166,7 @@ Callees whose parameter types are all distinct may be called either way. Positio
 
 ## 5. Effects
 
-Effects: `io`, `fail`. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+Effects: `io`, `fail`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
 
 ## 6. Contracts and testing
 
@@ -178,7 +178,7 @@ Effects: `io`, `fail`. For every function, *inferred effects(body)* must be a su
 
 ### 6.1 Property testing (`test`)
 
-Every non-`io` function gets 300 random inputs that satisfy its `requires`, with a deterministic seed. Inputs can be bounded with the `(domain ...)` clause. Each case has a 2-second limit and each function a 30-second budget; exceeding either gives `W_SLOW` with the offending input. Progress is printed to stderr, one line per function. Unit tests that call (directly or indirectly) a function with type errors are reported as `skipped`, not run. An unexpected interpreter failure is reported as `E_INTERNAL`, never as a Python traceback. Generators exist for all types, including declared sum types; recursive types are depth-bounded. A `fail` outcome is allowed (it is declared). Any contract violation is reported as a counterexample.
+Every non-`io` function gets 300 random inputs that satisfy its `requires`, with a deterministic seed. Inputs can be bounded with the `(domain ...)` clause. Each case has a 2-second limit and each function a 30-second budget; exceeding either gives `W_SLOW` with the offending input. Progress is printed to stderr, one line per function. Unit tests that call (directly or indirectly) a function with type errors are reported as `skipped`, not run. An unexpected interpreter failure is reported as `E_INTERNAL`, never as a Python traceback. Generators exist for all types, including declared sum types; recursive types are depth-bounded. A `fail` outcome is allowed (it is declared). Any contract violation is reported as a counterexample, **minimized** (shrunk to the smallest input that still fails) before being reported.
 
 **Coverage warning.** If more than 90% of generated inputs are rejected by `requires`, or fewer than 300 valid cases are found, the result carries `W_WEAK_COVERAGE`: a "passed" result would otherwise hide that almost nothing was tested. The usual fix is a harness function that builds valid inputs (as `search-any` sorts a random list before calling `bsearch`).
 
@@ -250,6 +250,7 @@ axon.py check   FILE              static checks -> {ok, errors, warnings, functi
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
+axon.py impact  FILE [FN]         what an edit to FN would break: transitive dependents, affected tests, contracts at risk (the whole call graph when FN is omitted)
 axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional
 axon.py hash    FILE              {hashes, duplicates}
 axon.py render  FILE              optional human-readable view (not parseable)
