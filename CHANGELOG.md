@@ -4,6 +4,18 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.23: a second real rewrite (md4c's entity/escaping foundation)
+
+- **`tools/gen_md4c_text.py` + `examples/md4c_text.axs`**: the HTML escaper + character-reference
+  decoder from **md4c** (https://github.com/mity/md4c, ~10,914 lines), rewritten in Axon surface
+  syntax. The full WHATWG HTML5 entity table (**2,125 named entities**) is generated from md4c's
+  `entity.c`. Verified against Python's `html` module: **2,125/2,125 entities** and numeric
+  references (`&#65;`, `&#x1F600;`) decode identically. The escaper follows CommonMark (`& < > "`,
+  not `'`).
+- Two honest, documented divergences: `&#0;` (the HTML spec maps null to U+FFFD; the port returns
+  the raw code point), and `'` (md4c/CommonMark leaves it unescaped; Python's `html.escape` does not
+  — the port correctly follows md4c).
+
 ## v0.22: surface-first (the S-expression lesson)
 
 Motivation: hand-writing cJSON's parser in the core S-expression form cost real time — three
