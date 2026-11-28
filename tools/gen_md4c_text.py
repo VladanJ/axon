@@ -105,7 +105,104 @@ fn escape_html(s: Str) -> Str {
     }
 }
 
-fn inline(s: Str) -> Str { escape_html(decode_entities(s)) }
+fn escape_char(c: Str) -> Str {
+    if c == '&' { "&amp;" }
+    else if c == '<' { "&lt;" }
+    else if c == '>' { "&gt;" }
+    else if c == '"' { "&quot;" }
+    else { c }
+}
+
+fn escape_all(s: Str) -> Str {
+    if s.len() == 0 { "" }
+    else { escape_char(s[0]) + escape_all(s.slice(1, s.len())) }
+}
+
+fn is_letter(c: Str) -> Bool { (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") }
+
+fn find_char(s: Str, c: Str, i: Int) -> Int {
+    if i >= s.len() { -1 }
+    else if s[i] == c { i }
+    else { find_char(s, c, i + 1) }
+}
+
+fn run_len(s: Str, i: Int, c: Str) -> Int {
+    if i < s.len() && s[i] == c { 1 + run_len(s, i + 1, c) } else { 0 }
+}
+
+fn find_run(s: Str, i: Int, c: Str, n: Int) -> Int {
+    if i >= s.len() { -1 }
+    else if s[i] == c && run_len(s: s, i: i, c: c) >= n { i }
+    else { find_run(s, i + 1, c, n) }
+}
+
+fn code_span(s: Str, i: Int) -> Str {
+    let j = find_char(s: s, c: "`", i: i + 1)
+    if j == -1 { "`" + inline_at(s, i + 1) }
+    else { "<code>" + escape_all(s.slice(i + 1, j)) + "</code>" + inline_at(s, j + 1) }
+}
+
+fn is_html_start(s: Str, i: Int) -> Bool {
+    i + 1 < s.len() && (is_letter(s[i + 1]) || s[i + 1] == "/" || s[i + 1] == "!" || s[i + 1] == "?")
+}
+
+fn raw_html(s: Str, i: Int) -> Str {
+    let j = find_char(s: s, c: ">", i: i + 1)
+    if j == -1 { escape_char('<') + inline_at(s, i + 1) }
+    else { s.slice(i, j + 1) + inline_at(s, j + 1) }
+}
+
+fn link(s: Str, i: Int) -> Str {
+    let close = find_char(s: s, c: "]", i: i + 1)
+    if close == -1 { escape_char('[') + inline_at(s, i + 1) }
+    else if close + 1 < s.len() && s[close + 1] == "(" {
+        let url_end = find_char(s: s, c: ")", i: close + 2)
+        if url_end == -1 { escape_char('[') + inline_at(s, i + 1) }
+        else {
+            let text = s.slice(i + 1, close)
+            let url = s.slice(close + 2, url_end)
+            "<a href=\\"" + escape_all(url) + "\\\">" + inline(text) + "</a>" + inline_at(s, url_end + 1)
+        }
+    }
+    else { escape_char('[') + inline_at(s, i + 1) }
+}
+
+fn emphasis(s: Str, i: Int) -> Str {
+    let c = s[i]
+    let n = if run_len(s: s, i: i, c: c) >= 2 { 2 } else { 1 }
+    let j = find_run(s: s, i: i + n, c: c, n: n)
+    if j == -1 { escape_char(c) + inline_at(s, i + 1) }
+    else {
+        let tag = if n == 1 { "em" } else { "strong" }
+        "<" + tag + ">" + inline(s.slice(i + n, j)) + "</" + tag + ">" + inline_at(s, j + n)
+    }
+}
+
+fn entity_at(s: Str, i: Int) -> Str {
+    let semi = find_semi(s, i + 1)
+    if semi == -1 { "&amp;" + inline_at(s, i + 1) }
+    else {
+        let r = resolve(s.slice(i + 1, semi))
+        if r.is_some() { escape_all(r.unwrap_or("")) + inline_at(s, semi + 1) }
+        else { "&amp;" + inline_at(s, i + 1) }
+    }
+}
+
+fn inline_at(s: Str, i: Int) -> Str {
+    if i >= s.len() { "" }
+    else {
+        let c = s[i]
+        if c.code() == 92 && i + 1 < s.len() { escape_char(s[i + 1]) + inline_at(s, i + 2) }
+        else if c == '`' { code_span(s, i) }
+        else if c == '<' && is_html_start(s, i) { raw_html(s, i) }
+        else if c == '[' { link(s, i) }
+        else if c == '*' || c == '_' { emphasis(s, i) }
+        else if c == '&' { entity_at(s, i) }
+        else { escape_char(c) + inline_at(s, i + 1) }
+    }
+}
+
+fn inline(s: Str) -> Str { inline_at(s, 0) }
 
 // --- block parser (paragraphs, ATX headings, thematic breaks, single-line block quotes)
 
@@ -153,6 +250,97 @@ fn para_text(lines: List<Str>, i: Int, end: Int) -> Str {
     else { lines[i] + "\\n" + para_text(lines: lines, i: i + 1, end: end) }
 }
 
+fn fence_len(s: Str, c: Str) -> Int {
+    if s.len() == 0 || s[0] != c { 0 } else { 1 + fence_len(s.slice(1, s.len()), c) }
+}
+
+fn fence_char(line: Str) -> Str {
+    let t = line.trim()
+    if t.len() >= 3 && (t[0] == '`' || t[0] == '~') && fence_len(s: t, c: t[0]) >= 3 { t[0] } else { "" }
+}
+
+fn fence_close(lines: List<Str>, i: Int, c: Str) -> Int {
+    if i >= lines.len() { i }
+    else if fence_char(lines[i]) == c { i }
+    else { fence_close(lines, i + 1, c) }
+}
+
+fn fenced_block(lines: List<Str>, i: Int) -> Str {
+    let c = fence_char(lines[i])
+    let close = fence_close(lines, i + 1, c)
+    let content = para_text(lines: lines, i: i + 1, end: close) + "\\n"
+    let rest = if close < lines.len() { close + 1 } else { close }
+    "<pre><code>" + content + "</code></pre>\\n" + blocks(lines, rest)
+}
+
+fn setext_level(line: Str) -> Str {
+    let t = line.trim()
+    if t.len() == 0 { "" }
+    else if t[0] == '=' && same_char(s: t, c: "=") { "h1" }
+    else if t[0] == '-' && same_char(s: t, c: "-") { "h2" }
+    else { "" }
+}
+
+fn quote_count(lines: List<Str>, i: Int) -> Int {
+    if i < lines.len() && lines[i].starts_with(">") { 1 + quote_count(lines, i + 1) } else { 0 }
+}
+
+fn strip_quote(line: Str) -> Str {
+    if line.len() > 1 && line[1] == ' ' { line.slice(2, line.len()) } else { line.slice(1, line.len()) }
+}
+
+fn quote_para_end(lines: List<Str>, i: Int, end: Int) -> Int {
+    if i >= end || strip_quote(lines[i]) == "" { i }
+    else { quote_para_end(lines, i + 1, end) }
+}
+
+fn quote_para_text(lines: List<Str>, i: Int, e: Int) -> Str {
+    if i >= e { "" }
+    else if i == e - 1 { strip_quote(lines[i]) }
+    else { strip_quote(lines[i]) + "\\n" + quote_para_text(lines, i + 1, e) }
+}
+
+fn quote_blocks(lines: List<Str>, i: Int, end: Int) -> Str {
+    if i >= end { "" }
+    else if strip_quote(lines[i]) == "" { quote_blocks(lines, i + 1, end) }
+    else {
+        let e = quote_para_end(lines, i, end)
+        "<p>" + inline(quote_para_text(lines, i, e)) + "</p>\\n" + quote_blocks(lines, e, end)
+    }
+}
+
+fn is_ul_item(line: Str) -> Bool {
+    line.len() >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
+}
+
+fn is_ol_item(line: Str) -> Bool {
+    line.len() >= 3 && line[0] >= '1' && line[0] <= '9' && line[1] == '.'
+}
+
+fn item_kind(line: Str) -> Str { if is_ul_item(line) { "ul" } else { "ol" } }
+
+fn item_text(line: Str) -> Str {
+    if is_ul_item(line) { line.slice(2, line.len()) }
+    else {
+        let dot = find_char(s: line, c: ".", i: 1)
+        if dot + 1 >= line.len() { "" }
+        else if line[dot + 1] == ' ' { line.slice(dot + 2, line.len()) }
+        else { line.slice(dot + 1, line.len()) }
+    }
+}
+
+fn list_items(lines: List<Str>, i: Int, kind: Str) -> Str {
+    if i >= lines.len() { "" }
+    else if item_kind(lines[i]) == kind { "<li>" + inline(item_text(lines[i])) + "</li>\\n" + list_items(lines, i + 1, kind) }
+    else { "" }
+}
+
+fn list_end(lines: List<Str>, i: Int, kind: Str) -> Int {
+    if i >= lines.len() { i }
+    else if item_kind(lines[i]) == kind { list_end(lines, i + 1, kind) }
+    else { i }
+}
+
 fn blocks(lines: List<Str>, i: Int) -> Str {
     if i >= lines.len() { "" }
     else if lines[i] == "" { blocks(lines, i + 1) }
@@ -161,9 +349,17 @@ fn blocks(lines: List<Str>, i: Int) -> Str {
         "<h" + to_str(h) + ">" + inline(heading_text(lines[i])) + "</h" + to_str(h) + ">\\n" + blocks(lines, i + 1)
     }
     else if is_hr(lines[i]) { "<hr>\\n" + blocks(lines, i + 1) }
+    else if fence_char(lines[i]) != "" { fenced_block(lines, i) }
     else if lines[i].starts_with(">") {
-        let content = if lines[i].len() > 1 && lines[i][1] == ' ' { lines[i].slice(2, lines[i].len()) } else { lines[i].slice(1, lines[i].len()) }
-        "<blockquote>\\n<p>" + inline(content) + "</p>\\n</blockquote>\\n" + blocks(lines, i + 1)
+        let n = quote_count(lines, i)
+        "<blockquote>\\n" + quote_blocks(lines: lines, i: i, end: i + n) + "</blockquote>\\n" + blocks(lines, i + n)
+    }
+    else if is_ul_item(lines[i]) || is_ol_item(lines[i]) {
+        let tag = item_kind(lines[i])
+        "<" + tag + ">\\n" + list_items(lines, i, tag) + "</" + tag + ">\\n" + blocks(lines, list_end(lines, i, tag))
+    }
+    else if i + 1 < lines.len() && setext_level(lines[i + 1]) != "" {
+        "<" + setext_level(lines[i + 1]) + ">" + inline(lines[i]) + "</" + setext_level(lines[i + 1]) + ">\\n" + blocks(lines, i + 2)
     }
     else {
         let end = para_end(lines, i)
@@ -180,7 +376,15 @@ test hr: md_to_html("---") == "<hr>\\n"
 test para: md_to_html("hello") == "<p>hello</p>\\n"
 test quote: md_to_html("> q") == "<blockquote>\\n<p>q</p>\\n</blockquote>\\n"
 test two_paras: md_to_html("a\\n\\nb") == "<p>a</p>\\n<p>b</p>\\n"
-test inline_esc: md_to_html("x &amp; <y>") == "<p>x &amp; &lt;y&gt;</p>\\n"
+test inline_esc: md_to_html("x &amp; <y>") == "<p>x &amp; <y></p>\\n"
+test fenced: md_to_html("```\\ncode\\n```") == "<pre><code>code\\n</code></pre>\\n"
+test setext: md_to_html("head\\n===") == "<h1>head</h1>\\n"
+test list_ul: md_to_html("- a\\n- b") == "<ul>\\n<li>a</li>\\n<li>b</li>\\n</ul>\\n"
+test list_ol: md_to_html("1. a\\n2. b") == "<ol>\\n<li>a</li>\\n<li>b</li>\\n</ol>\\n"
+test em: md_to_html("*em*") == "<p><em>em</em></p>\\n"
+test strong: md_to_html("**s**") == "<p><strong>s</strong></p>\\n"
+test code_span: md_to_html("`c`") == "<p><code>c</code></p>\\n"
+test multi_quote: md_to_html("> x\\n>\\n> y") == "<blockquote>\\n<p>x</p>\\n<p>y</p>\\n</blockquote>\\n"
 
 test decode_amp: decode_entities("&amp;") == "&"
 test decode_lt: decode_entities("&lt;x&gt;") == "<x>"

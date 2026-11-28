@@ -646,6 +646,7 @@ class Checker:
     def __init__(self, mod):
         self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
         self.cur_fail_type = None
+        self.cur_fn = None
         self.in_acquire = self.in_release = False
 
     def want(self, got, want, path, what):
@@ -906,7 +907,10 @@ class Checker:
                                   path, fix="make both functions declare the same (effects (fail T)), "
                                             "or introduce a sum type covering both")
             effs = {}
-            lit_ok = self.in_test and all(is_literal(x) for x in args)  # literals in tests: no swap risk worth naming
+            # Positional is fine in tests (literals), and for recursive self-calls: the author
+            # wrote both the signature and the call, so a swapped argument is self-inflicted and
+            # immediately visible, not an API-boundary hazard.
+            lit_ok = (self.in_test and all(is_literal(x) for x in args)) or h == self.cur_fn
             for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h, allow_positional=lit_ok), params):
                 t, ef = self.tc(x, env, xp)
                 self.want(t, pt, xp, f"argument '{pn}' of '{h}'"); effs = U(effs, ef)
@@ -1024,6 +1028,7 @@ class Checker:
     def check_fn(self, fn):
         p = f"fn:{fn.name}"
         env = dict(fn.params)
+        self.cur_fn = fn.name
         self.cur_fail_type = getattr(fn, "fail_type", None)
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")

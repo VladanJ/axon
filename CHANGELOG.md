@@ -4,6 +4,31 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.25: the md4c rewrite, finished to the common-case surface
+
+Motivation: close the md4c rewrite — the inline parser was the last missing slice — and, while
+writing it, remove the one remaining named-argument friction (recursive self-calls).
+
+- **Recursive self-calls are exempt from `E_NAMED_REQUIRED`.** When a function calls *itself*, the
+  author wrote both the signature and the call, so a swapped same-typed argument is self-inflicted
+  and immediately visible, not an API-boundary hazard. This removed the single most common friction
+  in recursive helpers (`(bsearch-range m key mid hi)` and friends), while the rule still protects
+  every cross-function boundary.
+- **`md_to_html` (inline parser)**: backslash escapes (`\*` → `*`), code spans (`` `c` `` →
+  `<code>`), emphasis (`*em*`, `_em_`, `**strong**`), inline links (`[t](u)` → `<a href>`), raw-HTML
+  pass-through (`<x>`), and per-character entity resolution — interleaved in the correct CommonMark
+  precedence order rather than the old single-pass "decode then escape".
+- **`md_to_html` (block parser) additions**: fenced code blocks (```` ``` ```` and `~~~`, with
+  content joined verbatim), setext headings (`text\n===` / `text\n---` — setext correctly takes
+  precedence over a `---` thematic break when it follows a paragraph), multi-line block quotes with
+  paragraph splitting on blank lines, and ordered/unordered lists.
+- **Verified against the compiled md4c: 83/83 exact** on a corpus spanning every implemented
+  construct; the entity table remains **2,125/2,125**.
+
+Still out of scope (CommonMark's long tail): link reference definitions, reference links,
+autolinks, hard line breaks, block-level HTML, nested/lazy lists, tables, images, and the full
+emphasis flanking rules (intraword `_`, `***`, etc.).
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

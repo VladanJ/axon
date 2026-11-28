@@ -153,7 +153,7 @@ A call to a user function or constructor is either **positional** `(f a b)` or *
  "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
 ```
 
-Callees whose parameter types are all distinct may be called either way. Positional calls are also accepted when every argument of a shared type is a variable named exactly like its parameter (`(clamp x lo hi)`). **Exception:** inside a `(test ...)` form, a call whose arguments are all literals may be positional. A swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
+Callees whose parameter types are all distinct may be called either way. Positional calls are also accepted when every argument of a shared type is a variable named exactly like its parameter (`(clamp x lo hi)`). **Exceptions:** inside a `(test ...)` form, a call whose arguments are all literals may be positional (a swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user); and a **recursive self-call** may be positional, because the author wrote both the signature and the call, so a swap is self-inflicted and immediately visible rather than an API-boundary hazard. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
 
 ### 4.3 Pattern matching
 

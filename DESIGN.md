@@ -151,6 +151,8 @@ Surviving mutants may be *equivalent* (same behavior). In `bsearch`, `(div (- hi
 
 The diagnostic contains the complete named rewrite of the call. When I turned the rule on, it flagged 23 ambiguous call sites across the existing examples, and each fix was copy-paste from the diagnostic. In `buggy.ax`, the suggested rewrite `(clamp :x s :lo 100 :hi 0)` makes a real swapped-bounds bug visible at a glance.
 
+Two exemptions evolved from real friction, not aesthetics: **literals in `(test ...)` tables** (a swap there fails visibly) and **recursive self-calls** (the author wrote both the signature and the call, so a swap is self-inflicted). Everything at a cross-function boundary — where the author may not have both ends in view at once — still requires names.
+
 Named arguments are resolved to declaration order before hashing, so the call style never changes a function's identity.
 
 ## 11. Failure: forgotten cases and sentinel values → *sum types with exhaustive `match`*
