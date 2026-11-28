@@ -49,6 +49,23 @@ Remaining CommonMark long tail (documented, not yet implemented): link reference
 reference links, indented code blocks, block-level HTML, tables, and a few emphasis flanking edge
 cases.
 
+## v0.27: reference links — the inline/block parser reaches the full common-case surface
+
+Motivation: the one remaining common construct was link reference definitions (`[label]: url`) and
+reference links (`[text][label]`, `[text][]`).
+
+- **Reference links**: `md_to_html` now does a two-pass parse — `collect_refs` scans the source for
+  `[label]: url` definitions (which `blocks` then skips, since they render nothing), and `link`
+  resolves `[text][label]` / `[text][]` against them. Definitions are case-sensitive and stored as
+  a plain list (linear `ref_url` lookup — there are never enough refs to justify a sorted map).
+- **Threading**: the reference table is threaded through every inline function as a `refs`
+  parameter, in place of the single-pass "decode then escape" of v0.23.
+- **Verified against compiled md4c: 6/6** on the reference corpus (full, collapsed, missing-target,
+  mid-sentence), and the construct corpus remains **83/83 exact**.
+
+Remaining CommonMark long tail (documented, not implemented): indented code blocks, block-level
+HTML, tables, and a few emphasis flanking edge cases.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

@@ -2251,35 +2251,47 @@ fn find_run(s: Str, i: Int, c: Str, n: Int) -> Int {
     else { find_run(s, i + 1, c, n) }
 }
 
-fn code_span(s: Str, i: Int) -> Str {
+fn code_span(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let j = find_char(s: s, c: "`", i: i + 1)
-    if j == -1 { "`" + inline_at(s, i + 1) }
-    else { "<code>" + escape_all(s.slice(i + 1, j)) + "</code>" + inline_at(s, j + 1) }
+    if j == -1 { "`" + inline_at(s, i + 1, refs) }
+    else { "<code>" + escape_all(s.slice(i + 1, j)) + "</code>" + inline_at(s, j + 1, refs) }
 }
 
 fn is_html_start(s: Str, i: Int) -> Bool {
     i + 1 < s.len() && (is_letter(s[i + 1]) || s[i + 1] == "/" || s[i + 1] == "!" || s[i + 1] == "?")
 }
 
-fn raw_html(s: Str, i: Int) -> Str {
+fn raw_html(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let j = find_char(s: s, c: ">", i: i + 1)
-    if j == -1 { escape_char('<') + inline_at(s, i + 1) }
-    else { s.slice(i, j + 1) + inline_at(s, j + 1) }
+    if j == -1 { escape_char('<') + inline_at(s, i + 1, refs) }
+    else { s.slice(i, j + 1) + inline_at(s, j + 1, refs) }
 }
 
-fn link(s: Str, i: Int) -> Str {
+fn link(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let close = find_char(s: s, c: "]", i: i + 1)
-    if close == -1 { escape_char('[') + inline_at(s, i + 1) }
+    if close == -1 { escape_char('[') + inline_at(s, i + 1, refs) }
     else if close + 1 < s.len() && s[close + 1] == "(" {
         let url_end = find_char(s: s, c: ")", i: close + 2)
-        if url_end == -1 { escape_char('[') + inline_at(s, i + 1) }
+        if url_end == -1 { escape_char('[') + inline_at(s, i + 1, refs) }
         else {
             let text = s.slice(i + 1, close)
             let url = s.slice(close + 2, url_end)
-            "<a href=\"" + escape_all(url) + "\">" + inline(text) + "</a>" + inline_at(s, url_end + 1)
+            "<a href=\"" + escape_all(url) + "\">" + inline(text, refs) + "</a>" + inline_at(s, url_end + 1, refs)
         }
     }
-    else { escape_char('[') + inline_at(s, i + 1) }
+    else if close + 1 < s.len() && s[close + 1] == "[" {
+        let label_end = find_char(s: s, c: "]", i: close + 2)
+        if label_end == -1 { escape_char('[') + inline_at(s, i + 1, refs) }
+        else {
+            let text = s.slice(i + 1, close)
+            let label_raw = s.slice(close + 2, label_end)
+            let label = if label_raw == "" { text } else { label_raw }
+            let url = ref_url(refs, label)
+            if url == "" { escape_char('[') + inline_at(s, i + 1, refs) }
+            else { "<a href=\"" + escape_all(url) + "\">" + inline(text, refs) + "</a>" + inline_at(s, label_end + 1, refs) }
+        }
+    }
+    else { escape_char('[') + inline_at(s, i + 1, refs) }
 }
 
 fn is_alnum(c: Str) -> Bool {
@@ -2288,34 +2300,34 @@ fn is_alnum(c: Str) -> Bool {
 
 fn em_tag(n: Int) -> Str { if n == 1 { "em" } else { "strong" } }
 
-fn emphasis(s: Str, i: Int) -> Str {
+fn emphasis(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let c = s[i]
     let run = run_len(s: s, i: i, c: c)
     if run >= 3 {
         let j = find_run(s: s, i: i + 3, c: c, n: 3)
         if j == -1 {
             let j2 = find_run(s: s, i: i + 2, c: c, n: 2)
-            if j2 == -1 { escape_char(c) + inline_at(s, i + 1) }
-            else { "<strong>" + inline(s.slice(i + 2, j2)) + "</strong>" + inline_at(s, j2 + 2) }
+            if j2 == -1 { escape_char(c) + inline_at(s, i + 1, refs) }
+            else { "<strong>" + inline(s.slice(i + 2, j2), refs) + "</strong>" + inline_at(s, j2 + 2, refs) }
         }
-        else { "<em><strong>" + inline(s.slice(i + 3, j)) + "</strong></em>" + inline_at(s, j + 3) }
+        else { "<em><strong>" + inline(s.slice(i + 3, j), refs) + "</strong></em>" + inline_at(s, j + 3, refs) }
     }
     else {
         let n = if run >= 2 { 2 } else { 1 }
         let j = find_run(s: s, i: i + n, c: c, n: n)
-        if j == -1 { escape_char(c) + inline_at(s, i + 1) }
-        else if c == '_' && i > 0 && is_alnum(s[i - 1]) && j + n < s.len() && is_alnum(s[j + n]) { escape_char(c) + inline_at(s, i + 1) }
-        else { "<" + em_tag(n) + ">" + inline(s.slice(i + n, j)) + "</" + em_tag(n) + ">" + inline_at(s, j + n) }
+        if j == -1 { escape_char(c) + inline_at(s, i + 1, refs) }
+        else if c == '_' && i > 0 && is_alnum(s[i - 1]) && j + n < s.len() && is_alnum(s[j + n]) { escape_char(c) + inline_at(s, i + 1, refs) }
+        else { "<" + em_tag(n) + ">" + inline(s.slice(i + n, j), refs) + "</" + em_tag(n) + ">" + inline_at(s, j + n, refs) }
     }
 }
 
-fn entity_at(s: Str, i: Int) -> Str {
+fn entity_at(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let semi = find_semi(s, i + 1)
-    if semi == -1 { "&amp;" + inline_at(s, i + 1) }
+    if semi == -1 { "&amp;" + inline_at(s, i + 1, refs) }
     else {
         let r = resolve(s.slice(i + 1, semi))
-        if r.is_some() { escape_all(r.unwrap_or("")) + inline_at(s, semi + 1) }
-        else { "&amp;" + inline_at(s, i + 1) }
+        if r.is_some() { escape_all(r.unwrap_or("")) + inline_at(s, semi + 1, refs) }
+        else { "&amp;" + inline_at(s, i + 1, refs) }
     }
 }
 
@@ -2337,44 +2349,44 @@ fn is_autolink(s: Str, i: Int) -> Bool {
     if gt == -1 { false } else { autolinkable(s.slice(i + 1, gt)) }
 }
 
-fn autolink(s: Str, i: Int) -> Str {
+fn autolink(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let gt = find_char(s: s, c: ">", i: i + 1)
     let content = s.slice(i + 1, gt)
     let href = if contains_at(content) { "mailto:" + content } else { content }
-    "<a href=\"" + escape_all(href) + "\">" + escape_all(content) + "</a>" + inline_at(s, gt + 1)
+    "<a href=\"" + escape_all(href) + "\">" + escape_all(content) + "</a>" + inline_at(s, gt + 1, refs)
 }
 
-fn image(s: Str, i: Int) -> Str {
+fn image(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let close = find_char(s: s, c: "]", i: i + 2)
-    if close == -1 || close + 1 >= s.len() || s[close + 1] != "(" { "!" + inline_at(s, i + 1) }
+    if close == -1 || close + 1 >= s.len() || s[close + 1] != "(" { "!" + inline_at(s, i + 1, refs) }
     else {
         let url_end = find_char(s: s, c: ")", i: close + 2)
-        if url_end == -1 { "!" + inline_at(s, i + 1) }
+        if url_end == -1 { "!" + inline_at(s, i + 1, refs) }
         else {
             let alt = s.slice(i + 2, close)
             let url = s.slice(close + 2, url_end)
-            "<img src=\"" + escape_all(url) + "\" alt=\"" + escape_all(alt) + "\">" + inline_at(s, url_end + 1)
+            "<img src=\"" + escape_all(url) + "\" alt=\"" + escape_all(alt) + "\">" + inline_at(s, url_end + 1, refs)
         }
     }
 }
 
-fn inline_at(s: Str, i: Int) -> Str {
+fn inline_at(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     if i >= s.len() { "" }
     else {
         let c = s[i]
-        if c.code() == 92 && i + 1 < s.len() { escape_char(s[i + 1]) + inline_at(s, i + 2) }
-        else if c == '`' { code_span(s, i) }
-        else if c == '!' && i + 1 < s.len() && s[i + 1] == '[' { image(s, i) }
-        else if c == '<' && is_autolink(s, i) { autolink(s, i) }
-        else if c == '<' && is_html_start(s, i) { raw_html(s, i) }
-        else if c == '[' { link(s, i) }
-        else if c == '*' || c == '_' { emphasis(s, i) }
-        else if c == '&' { entity_at(s, i) }
-        else { escape_char(c) + inline_at(s, i + 1) }
+        if c.code() == 92 && i + 1 < s.len() { escape_char(s[i + 1]) + inline_at(s, i + 2, refs) }
+        else if c == '`' { code_span(s, i, refs) }
+        else if c == '!' && i + 1 < s.len() && s[i + 1] == '[' { image(s, i, refs) }
+        else if c == '<' && is_autolink(s, i) { autolink(s, i, refs) }
+        else if c == '<' && is_html_start(s, i) { raw_html(s, i, refs) }
+        else if c == '[' { link(s, i, refs) }
+        else if c == '*' || c == '_' { emphasis(s, i, refs) }
+        else if c == '&' { entity_at(s, i, refs) }
+        else { escape_char(c) + inline_at(s, i + 1, refs) }
     }
 }
 
-fn inline(s: Str) -> Str { inline_at(s, 0) }
+fn inline(s: Str, refs: List<List<Str>>) -> Str { inline_at(s, 0, refs) }
 
 // --- block parser (paragraphs, ATX headings, thematic breaks, single-line block quotes)
 
@@ -2458,12 +2470,12 @@ fn fence_close(lines: List<Str>, i: Int, c: Str) -> Int {
     else { fence_close(lines, i + 1, c) }
 }
 
-fn fenced_block(lines: List<Str>, i: Int) -> Str {
+fn fenced_block(lines: List<Str>, i: Int, refs: List<List<Str>>) -> Str {
     let c = fence_char(lines[i])
     let close = fence_close(lines, i + 1, c)
     let content = para_text(lines: lines, i: i + 1, end: close) + "\n"
     let rest = if close < lines.len() { close + 1 } else { close }
-    "<pre><code>" + content + "</code></pre>\n" + blocks(lines, rest)
+    "<pre><code>" + content + "</code></pre>\n" + blocks(lines, rest, refs)
 }
 
 fn setext_level(line: Str) -> Str {
@@ -2493,12 +2505,12 @@ fn quote_para_text(lines: List<Str>, i: Int, e: Int) -> Str {
     else { strip_quote(lines[i]) + "\n" + quote_para_text(lines, i + 1, e) }
 }
 
-fn quote_blocks(lines: List<Str>, i: Int, end: Int) -> Str {
+fn quote_blocks(lines: List<Str>, i: Int, end: Int, refs: List<List<Str>>) -> Str {
     if i >= end { "" }
-    else if strip_quote(lines[i]) == "" { quote_blocks(lines, i + 1, end) }
+    else if strip_quote(lines[i]) == "" { quote_blocks(lines, i + 1, end, refs) }
     else {
         let e = quote_para_end(lines, i, end)
-        "<p>" + inline(quote_para_text(lines, i, e)) + "</p>\n" + quote_blocks(lines, e, end)
+        "<p>" + inline(quote_para_text(lines, i, e), refs) + "</p>\n" + quote_blocks(lines, e, end, refs)
     }
 }
 
@@ -2534,21 +2546,21 @@ fn skip_sub(lines: List<Str>, i: Int, parent_indent: Int) -> Int {
     else { skip_sub(lines, i + 1, parent_indent) }
 }
 
-fn nested_list(lines: List<Str>, i: Int, parent_indent: Int) -> Str {
+fn nested_list(lines: List<Str>, i: Int, parent_indent: Int, refs: List<List<Str>>) -> Str {
     if i >= lines.len() { "" }
     else if list_level(lines[i]) > parent_indent && (is_ul_item(lines[i]) || is_ol_item(lines[i])) {
         let sub_indent = list_level(lines[i])
         let sub_kind = item_kind(lines[i])
-        "<" + sub_kind + ">\n" + list_items(lines: lines, i: i, kind: sub_kind, indent: sub_indent) + "</" + sub_kind + ">\n"
+        "<" + sub_kind + ">\n" + list_items(lines: lines, i: i, kind: sub_kind, indent: sub_indent, refs: refs) + "</" + sub_kind + ">\n"
     }
     else { "" }
 }
 
-fn list_items(lines: List<Str>, i: Int, kind: Str, indent: Int) -> Str {
+fn list_items(lines: List<Str>, i: Int, kind: Str, indent: Int, refs: List<List<Str>>) -> Str {
     if i >= lines.len() { "" }
     else if item_kind(lines[i]) == kind && list_level(lines[i]) == indent {
-        let sub = nested_list(lines: lines, i: i + 1, parent_indent: indent)
-        "<li>" + inline(item_text(lines[i])) + sub + "</li>\n" + list_items(lines, skip_sub(lines: lines, i: i + 1, parent_indent: indent), kind, indent)
+        let sub = nested_list(lines: lines, i: i + 1, parent_indent: indent, refs: refs)
+        "<li>" + inline(item_text(lines[i]), refs) + sub + "</li>\n" + list_items(lines, skip_sub(lines: lines, i: i + 1, parent_indent: indent), kind, indent, refs)
     }
     else { "" }
 }
@@ -2559,34 +2571,63 @@ fn list_end(lines: List<Str>, i: Int, kind: Str, indent: Int) -> Int {
     else { i }
 }
 
-fn blocks(lines: List<Str>, i: Int) -> Str {
+fn blocks(lines: List<Str>, i: Int, refs: List<List<Str>>) -> Str {
     if i >= lines.len() { "" }
-    else if lines[i] == "" { blocks(lines, i + 1) }
+    else if lines[i] == "" || is_ref_def(lines[i]) { blocks(lines, i + 1, refs) }
     else if heading_level(lines[i]).is_some() {
         let h = heading_level(lines[i]).unwrap_or(0)
-        "<h" + to_str(h) + ">" + inline(heading_text(lines[i])) + "</h" + to_str(h) + ">\n" + blocks(lines, i + 1)
+        "<h" + to_str(h) + ">" + inline(heading_text(lines[i]), refs) + "</h" + to_str(h) + ">\n" + blocks(lines, i + 1, refs)
     }
-    else if is_hr(lines[i]) { "<hr>\n" + blocks(lines, i + 1) }
-    else if fence_char(lines[i]) != "" { fenced_block(lines, i) }
+    else if is_hr(lines[i]) { "<hr>\n" + blocks(lines, i + 1, refs) }
+    else if fence_char(lines[i]) != "" { fenced_block(lines, i, refs) }
     else if lines[i].starts_with(">") {
         let n = quote_count(lines, i)
-        "<blockquote>\n" + quote_blocks(lines: lines, i: i, end: i + n) + "</blockquote>\n" + blocks(lines, i + n)
+        "<blockquote>\n" + quote_blocks(lines: lines, i: i, end: i + n, refs: refs) + "</blockquote>\n" + blocks(lines, i + n, refs)
     }
     else if is_ul_item(lines[i]) || is_ol_item(lines[i]) {
         let tag = item_kind(lines[i])
         let ind = list_level(lines[i])
-        "<" + tag + ">\n" + list_items(lines: lines, i: i, kind: tag, indent: ind) + "</" + tag + ">\n" + blocks(lines, list_end(lines: lines, i: i, kind: tag, indent: ind))
+        "<" + tag + ">\n" + list_items(lines: lines, i: i, kind: tag, indent: ind, refs: refs) + "</" + tag + ">\n" + blocks(lines, list_end(lines: lines, i: i, kind: tag, indent: ind), refs)
     }
     else if i + 1 < lines.len() && setext_level(lines[i + 1]) != "" {
-        "<" + setext_level(lines[i + 1]) + ">" + inline(lines[i]) + "</" + setext_level(lines[i + 1]) + ">\n" + blocks(lines, i + 2)
+        "<" + setext_level(lines[i + 1]) + ">" + inline(lines[i], refs) + "</" + setext_level(lines[i + 1]) + ">\n" + blocks(lines, i + 2, refs)
     }
     else {
         let end = para_end(lines, i)
-        "<p>" + inline(para_html(lines, i, end)) + "</p>\n" + blocks(lines, end)
+        "<p>" + inline(para_html(lines, i, end), refs) + "</p>\n" + blocks(lines, end, refs)
     }
 }
 
-fn md_to_html(s: Str) -> Str { blocks(s.split("\n"), 0) }
+fn ref_pair(line: Str) -> List<Str> {
+    let t = strip_leading(line)
+    if t.len() >= 3 && t[0] == '[' {
+        let close = find_char(s: t, c: "]", i: 1)
+        if close == -1 || close + 1 >= t.len() || t[close + 1] != ':' { ["", ""] }
+        else { [t.slice(1, close), strip_leading(t.slice(close + 2, t.len()))] }
+    }
+    else { ["", ""] }
+}
+
+fn is_ref_def(line: Str) -> Bool { ref_pair(line)[0] != "" }
+
+fn collect_refs(lines: List<Str>, i: Int) -> List<List<Str>> {
+    if i >= lines.len() { [] }
+    else {
+        let p = ref_pair(lines[i])
+        if p[0] != "" { push(collect_refs(lines, i + 1), p) } else { collect_refs(lines, i + 1) }
+    }
+}
+
+fn ref_url(refs: List<List<Str>>, label: Str) -> Str {
+    if refs.len() == 0 { "" }
+    else if refs[0][0] == label { refs[0][1] }
+    else { ref_url(refs.slice(1, refs.len()), label) }
+}
+
+fn md_to_html(s: Str) -> Str {
+    let lines = s.split("\n")
+    blocks(lines, 0, collect_refs(lines, 0))
+}
 
 test map_get: map_get([["a", "1"], ["b", "2"]], "b") == Some("2")
 test map_miss: map_get([["a", "1"], ["b", "2"]], "z") == None
@@ -2607,6 +2648,7 @@ test multi_quote: md_to_html("> x\n>\n> y") == "<blockquote>\n<p>x</p>\n<p>y</p>
 test hard_break: md_to_html("a  \nb") == "<p>a<br>\nb</p>\n"
 test nested_list: md_to_html("- a\n  - b") == "<ul>\n<li>a<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n"
 test triple_em: md_to_html("***x***") == "<p><em><strong>x</strong></em></p>\n"
+test ref_link: md_to_html("[l][ref]\n\n[ref]: http://x") == "<p><a href=\"http://x\">l</a></p>\n"
 
 test decode_amp: decode_entities("&amp;") == "&"
 test decode_lt: decode_entities("&lt;x&gt;") == "<x>"
