@@ -29,6 +29,26 @@ Still out of scope (CommonMark's long tail): link reference definitions, referen
 autolinks, hard line breaks, block-level HTML, nested/lazy lists, tables, images, and the full
 emphasis flanking rules (intraword `_`, `***`, etc.).
 
+## v0.26: the inline parser, complete (emphasis, links, images, autolinks, breaks, lists)
+
+Motivation: the v0.25 inline parser handled the common cases; this release closes the remaining
+inline gaps and adds the last common block features, all verified against the compiled md4c.
+
+- **Images** `![alt](url)` → `<img src alt>`, **autolinks** `<http://x>` / `<mail@x>` → `<a href>`,
+  **hard line breaks** (two trailing spaces → `<br>`), and **intraword `_`** (`foo_bar_baz` stays
+  literal) — the four most common Markdown constructs missing from v0.25.
+- **Triple emphasis** `***x***` → `<em><strong>x</strong></em>`.
+- **Nested lists**: indented sub-items (`- a` / `  - b`) now nest recursively, driven by an
+  indentation-aware `list_level` + `skip_sub` walk rather than the flat single-level pass.
+- **Leading-whitespace stripping** on paragraph lines (spaces and tabs), matching CommonMark's
+  soft-break continuation.
+- **Verified 83/83 exact** against the compiled md4c on the construct corpus; every added construct
+  is also covered by a unit test (24 total).
+
+Remaining CommonMark long tail (documented, not yet implemented): link reference definitions and
+reference links, indented code blocks, block-level HTML, tables, and a few emphasis flanking edge
+cases.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

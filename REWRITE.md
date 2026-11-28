@@ -96,11 +96,12 @@ buffer/mutation model of md4c's renderer is the other boundary: Axon's immutable
 renderer's in-place buffer writes into concatenation.
 
 `md_to_html` now parses the **common-case surface of Markdown** — paragraphs, ATX headings,
-setext headings, thematic breaks, fenced code, multi-line block quotes, ordered/unordered lists,
-and the full inline parser (backslash escapes, code spans, emphasis, links, raw HTML, per-character
-entities) — verified **83/83 exact** against the compiled md4c. Out of scope for now is CommonMark's
-long tail: link reference definitions, reference links, autolinks, hard breaks, block-level HTML,
-nested/lazy lists, tables, images, and the full emphasis flanking rules.
+setext headings, thematic breaks, fenced code, multi-line block quotes, ordered/unordered lists
+(with nesting), and the full inline parser (backslash escapes, code spans, emphasis/strong/triple,
+links, images, autolinks, raw HTML, hard breaks, per-character entities) — verified **83/83 exact**
+against the compiled md4c. Out of scope for now is CommonMark's remaining long tail: link reference
+definitions and reference links, indented code blocks, block-level HTML, tables, and a few emphasis
+flanking edge cases.
 
 Two honest divergences are documented in the changelog: `&#0;` (null → U+FFFD per the spec) and `'`
 (md4c/CommonMark leaves it unescaped; Python's `html.escape` does not — the port follows md4c).

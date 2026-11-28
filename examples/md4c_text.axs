@@ -2282,14 +2282,30 @@ fn link(s: Str, i: Int) -> Str {
     else { escape_char('[') + inline_at(s, i + 1) }
 }
 
+fn is_alnum(c: Str) -> Bool {
+    (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9")
+}
+
+fn em_tag(n: Int) -> Str { if n == 1 { "em" } else { "strong" } }
+
 fn emphasis(s: Str, i: Int) -> Str {
     let c = s[i]
-    let n = if run_len(s: s, i: i, c: c) >= 2 { 2 } else { 1 }
-    let j = find_run(s: s, i: i + n, c: c, n: n)
-    if j == -1 { escape_char(c) + inline_at(s, i + 1) }
+    let run = run_len(s: s, i: i, c: c)
+    if run >= 3 {
+        let j = find_run(s: s, i: i + 3, c: c, n: 3)
+        if j == -1 {
+            let j2 = find_run(s: s, i: i + 2, c: c, n: 2)
+            if j2 == -1 { escape_char(c) + inline_at(s, i + 1) }
+            else { "<strong>" + inline(s.slice(i + 2, j2)) + "</strong>" + inline_at(s, j2 + 2) }
+        }
+        else { "<em><strong>" + inline(s.slice(i + 3, j)) + "</strong></em>" + inline_at(s, j + 3) }
+    }
     else {
-        let tag = if n == 1 { "em" } else { "strong" }
-        "<" + tag + ">" + inline(s.slice(i + n, j)) + "</" + tag + ">" + inline_at(s, j + n)
+        let n = if run >= 2 { 2 } else { 1 }
+        let j = find_run(s: s, i: i + n, c: c, n: n)
+        if j == -1 { escape_char(c) + inline_at(s, i + 1) }
+        else if c == '_' && i > 0 && is_alnum(s[i - 1]) && j + n < s.len() && is_alnum(s[j + n]) { escape_char(c) + inline_at(s, i + 1) }
+        else { "<" + em_tag(n) + ">" + inline(s.slice(i + n, j)) + "</" + em_tag(n) + ">" + inline_at(s, j + n) }
     }
 }
 
@@ -2303,12 +2319,53 @@ fn entity_at(s: Str, i: Int) -> Str {
     }
 }
 
+fn contains_at(s: Str) -> Bool {
+    if s.len() == 0 { false }
+    else if s[0] == '@' { true }
+    else { contains_at(s.slice(1, s.len())) }
+}
+
+fn autolinkable(content: Str) -> Bool {
+    if content.len() == 0 { false }
+    else if content[0] == ' ' { false }
+    else if content[0] == '@' || content[0] == ':' { true }
+    else { autolinkable(content.slice(1, content.len())) }
+}
+
+fn is_autolink(s: Str, i: Int) -> Bool {
+    let gt = find_char(s: s, c: ">", i: i + 1)
+    if gt == -1 { false } else { autolinkable(s.slice(i + 1, gt)) }
+}
+
+fn autolink(s: Str, i: Int) -> Str {
+    let gt = find_char(s: s, c: ">", i: i + 1)
+    let content = s.slice(i + 1, gt)
+    let href = if contains_at(content) { "mailto:" + content } else { content }
+    "<a href=\"" + escape_all(href) + "\">" + escape_all(content) + "</a>" + inline_at(s, gt + 1)
+}
+
+fn image(s: Str, i: Int) -> Str {
+    let close = find_char(s: s, c: "]", i: i + 2)
+    if close == -1 || close + 1 >= s.len() || s[close + 1] != "(" { "!" + inline_at(s, i + 1) }
+    else {
+        let url_end = find_char(s: s, c: ")", i: close + 2)
+        if url_end == -1 { "!" + inline_at(s, i + 1) }
+        else {
+            let alt = s.slice(i + 2, close)
+            let url = s.slice(close + 2, url_end)
+            "<img src=\"" + escape_all(url) + "\" alt=\"" + escape_all(alt) + "\">" + inline_at(s, url_end + 1)
+        }
+    }
+}
+
 fn inline_at(s: Str, i: Int) -> Str {
     if i >= s.len() { "" }
     else {
         let c = s[i]
         if c.code() == 92 && i + 1 < s.len() { escape_char(s[i + 1]) + inline_at(s, i + 2) }
         else if c == '`' { code_span(s, i) }
+        else if c == '!' && i + 1 < s.len() && s[i + 1] == '[' { image(s, i) }
+        else if c == '<' && is_autolink(s, i) { autolink(s, i) }
         else if c == '<' && is_html_start(s, i) { raw_html(s, i) }
         else if c == '[' { link(s, i) }
         else if c == '*' || c == '_' { emphasis(s, i) }
@@ -2363,6 +2420,27 @@ fn para_text(lines: List<Str>, i: Int, end: Int) -> Str {
     if i >= end { "" }
     else if i == end - 1 { lines[i] }
     else { lines[i] + "\n" + para_text(lines: lines, i: i + 1, end: end) }
+}
+
+fn strip_trailing(line: Str) -> Str {
+    if line.len() > 0 && line[line.len() - 1] == ' ' { strip_trailing(line.slice(0, line.len() - 1)) } else { line }
+}
+
+fn strip_leading(line: Str) -> Str {
+    if line.len() > 0 && (line[0] == ' ' || line[0].code() == 9) { strip_leading(line.slice(1, line.len())) } else { line }
+}
+
+fn hard_break(line: Str) -> Str {
+    if line.len() >= 2 && line[line.len() - 1] == ' ' && line[line.len() - 2] == ' ' { "<br>" } else { "" }
+}
+
+fn para_html(lines: List<Str>, i: Int, end: Int) -> Str {
+    if i >= end { "" }
+    else {
+        let l = strip_trailing(strip_leading(lines[i]))
+        if i == end - 1 { l }
+        else { l + hard_break(lines[i]) + "\n" + para_html(lines: lines, i: i + 1, end: end) }
+    }
 }
 
 fn fence_len(s: Str, c: Str) -> Int {
@@ -2424,35 +2502,60 @@ fn quote_blocks(lines: List<Str>, i: Int, end: Int) -> Str {
     }
 }
 
+fn list_level(line: Str) -> Int {
+    if line.len() > 0 && line[0] == ' ' { 1 + list_level(line.slice(1, line.len())) } else { 0 }
+}
+
 fn is_ul_item(line: Str) -> Bool {
-    line.len() >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
+    let t = strip_leading(line)
+    t.len() >= 2 && (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' '
 }
 
 fn is_ol_item(line: Str) -> Bool {
-    line.len() >= 3 && line[0] >= '1' && line[0] <= '9' && line[1] == '.'
+    let t = strip_leading(line)
+    t.len() >= 3 && t[0] >= '1' && t[0] <= '9' && t[1] == '.'
 }
 
 fn item_kind(line: Str) -> Str { if is_ul_item(line) { "ul" } else { "ol" } }
 
 fn item_text(line: Str) -> Str {
-    if is_ul_item(line) { line.slice(2, line.len()) }
+    let t = strip_leading(line)
+    if is_ul_item(t) { t.slice(2, t.len()) }
     else {
-        let dot = find_char(s: line, c: ".", i: 1)
-        if dot + 1 >= line.len() { "" }
-        else if line[dot + 1] == ' ' { line.slice(dot + 2, line.len()) }
-        else { line.slice(dot + 1, line.len()) }
+        let dot = find_char(s: t, c: ".", i: 1)
+        if dot + 1 >= t.len() { "" }
+        else if t[dot + 1] == ' ' { t.slice(dot + 2, t.len()) }
+        else { t.slice(dot + 1, t.len()) }
     }
 }
 
-fn list_items(lines: List<Str>, i: Int, kind: Str) -> Str {
+fn skip_sub(lines: List<Str>, i: Int, parent_indent: Int) -> Int {
+    if i >= lines.len() || list_level(lines[i]) <= parent_indent { i }
+    else { skip_sub(lines, i + 1, parent_indent) }
+}
+
+fn nested_list(lines: List<Str>, i: Int, parent_indent: Int) -> Str {
     if i >= lines.len() { "" }
-    else if item_kind(lines[i]) == kind { "<li>" + inline(item_text(lines[i])) + "</li>\n" + list_items(lines, i + 1, kind) }
+    else if list_level(lines[i]) > parent_indent && (is_ul_item(lines[i]) || is_ol_item(lines[i])) {
+        let sub_indent = list_level(lines[i])
+        let sub_kind = item_kind(lines[i])
+        "<" + sub_kind + ">\n" + list_items(lines: lines, i: i, kind: sub_kind, indent: sub_indent) + "</" + sub_kind + ">\n"
+    }
     else { "" }
 }
 
-fn list_end(lines: List<Str>, i: Int, kind: Str) -> Int {
+fn list_items(lines: List<Str>, i: Int, kind: Str, indent: Int) -> Str {
+    if i >= lines.len() { "" }
+    else if item_kind(lines[i]) == kind && list_level(lines[i]) == indent {
+        let sub = nested_list(lines: lines, i: i + 1, parent_indent: indent)
+        "<li>" + inline(item_text(lines[i])) + sub + "</li>\n" + list_items(lines, skip_sub(lines: lines, i: i + 1, parent_indent: indent), kind, indent)
+    }
+    else { "" }
+}
+
+fn list_end(lines: List<Str>, i: Int, kind: Str, indent: Int) -> Int {
     if i >= lines.len() { i }
-    else if item_kind(lines[i]) == kind { list_end(lines, i + 1, kind) }
+    else if item_kind(lines[i]) == kind && list_level(lines[i]) == indent { list_end(lines, skip_sub(lines: lines, i: i + 1, parent_indent: indent), kind, indent) }
     else { i }
 }
 
@@ -2471,14 +2574,15 @@ fn blocks(lines: List<Str>, i: Int) -> Str {
     }
     else if is_ul_item(lines[i]) || is_ol_item(lines[i]) {
         let tag = item_kind(lines[i])
-        "<" + tag + ">\n" + list_items(lines, i, tag) + "</" + tag + ">\n" + blocks(lines, list_end(lines, i, tag))
+        let ind = list_level(lines[i])
+        "<" + tag + ">\n" + list_items(lines: lines, i: i, kind: tag, indent: ind) + "</" + tag + ">\n" + blocks(lines, list_end(lines: lines, i: i, kind: tag, indent: ind))
     }
     else if i + 1 < lines.len() && setext_level(lines[i + 1]) != "" {
         "<" + setext_level(lines[i + 1]) + ">" + inline(lines[i]) + "</" + setext_level(lines[i + 1]) + ">\n" + blocks(lines, i + 2)
     }
     else {
         let end = para_end(lines, i)
-        "<p>" + inline(para_text(lines, i, end)) + "</p>\n" + blocks(lines, end)
+        "<p>" + inline(para_html(lines, i, end)) + "</p>\n" + blocks(lines, end)
     }
 }
 
@@ -2500,6 +2604,9 @@ test em: md_to_html("*em*") == "<p><em>em</em></p>\n"
 test strong: md_to_html("**s**") == "<p><strong>s</strong></p>\n"
 test code_span: md_to_html("`c`") == "<p><code>c</code></p>\n"
 test multi_quote: md_to_html("> x\n>\n> y") == "<blockquote>\n<p>x</p>\n<p>y</p>\n</blockquote>\n"
+test hard_break: md_to_html("a  \nb") == "<p>a<br>\nb</p>\n"
+test nested_list: md_to_html("- a\n  - b") == "<ul>\n<li>a<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n"
+test triple_em: md_to_html("***x***") == "<p><em><strong>x</strong></em></p>\n"
 
 test decode_amp: decode_entities("&amp;") == "&"
 test decode_lt: decode_entities("&lt;x&gt;") == "<x>"
