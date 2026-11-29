@@ -38,3 +38,8 @@ ensures result == xs.len() + 1
 fn append_len_rec(a: List<Int>, b: List<Int>) -> Int
 ensures result == a.len() + b.len()
 { if a.len() == 0 { b.len() } else { 1 + append_len_rec(a.slice(1, a.len()), b) } }
+
+// String length abstraction (v0.38): a Str parameter is represented by its length.
+fn concat_len(s: Str, t: Str) -> Int
+ensures result == s.len() + t.len()
+{ (s + t).len() }

@@ -211,6 +211,18 @@ recursive `append` still needed induction.
 - `append_len_rec` (recursive) is now **proved by induction**; `examples/symbolic.axs` reports
   **8 proved** (7 symbolic + 1 inductive). The remaining part of friction #4 is a **string theory**.
 
+## v0.38: string-length abstraction (friction #4, third step)
+
+Motivation: the length abstraction covered lists; the same idea applies to strings.
+
+- **A `Str` parameter is represented by its length** in `prove`, alongside `List<Int>`: `len`,
+  string concatenation (`+`), and `slice` are affine length forms. `concat_len(s, t) = (s + t).len()`
+  with `ensures result == s.len() + t.len()` is now **proved for all inputs**.
+- `examples/symbolic.axs` reports **9 proved** (7 symbolic + 1 inductive + 1 string-length).
+- What remains of friction #4 is genuinely out of reach without a real solver: **string *content*
+  properties** (lexicographic comparison, substrings, membership) — that is a string *theory*, the
+  kind only a full SMT backend (Z3) provides.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

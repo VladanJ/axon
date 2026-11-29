@@ -76,8 +76,12 @@ represents a `List<Int>` parameter by its length and proves length properties (`
 
 **Resolution (v0.37):** friction #4 is addressed further — **structural induction** over list
 length proves recursive length properties (`append_len_rec`), and a latent `==` soundness bug in
-the symbolic prover was found and fixed. What genuinely remains is a **string theory** — a real SMT
-solver's job, not a bounded increment.
+the symbolic prover was found and fixed.
+
+**Resolution (v0.38):** friction #4's *length* fragment is now closed — **string-length
+abstraction** proves `concat_len` (and the list/string length fragment generally). What remains is
+string *content* (comparison, substrings, membership): a full string *theory*, which is a real SMT
+solver's job — the one piece of friction #4 that a bounded increment cannot honestly provide.
 
 ## What this says about the language's ergonomics
 

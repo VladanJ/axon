@@ -1993,12 +1993,20 @@ def _aff(e, varset, lenvars=None):
 
 
 def _aff_len(e, varset, lenvars):
-    """Length of a list expression as an affine Int form, or None if outside the length fragment."""
+    """Length of a list or string expression as an affine Int form, or None if outside the length
+    fragment."""
+    if isinstance(e, Str): return (len(str(e)), {})
     if isinstance(e, Sym) and e in lenvars:
         return (0, {lenvars[e]: 1})
     if not isinstance(e, list) or not e:
         return None
     h = e[0]
+    if h == "+":  # string concatenation
+        a, b = _aff_len(e[1], varset, lenvars), _aff_len(e[2], varset, lenvars)
+        if a is None or b is None: return None
+        cs = dict(a[1])
+        for v, k in b[1].items(): cs[v] = cs.get(v, 0) + k
+        return (a[0] + b[0], {v: k for v, k in cs.items() if k})
     if h in ("cons", "push"):
         a = _aff_len(e[2] if h == "cons" else e[1], varset, lenvars)
         return None if a is None else (a[0] + 1, a[1])
@@ -2183,9 +2191,9 @@ def symbolic_prove(fn, mod):
     provable — anything element-inspecting yields "unknown"."""
     if not fn.ensures or fn.ret != "Int":
         return ("unknown", None)
-    if any(t not in ("Int", ("List", "Int")) for _, t in fn.params):
+    if any(t not in ("Int", ("List", "Int"), "Str") for _, t in fn.params):
         return ("unknown", None)
-    lenvars = {n: Sym(f"$len${n}") for n, t in fn.params if t == ("List", "Int")}
+    lenvars = {n: Sym(f"$len${n}") for n, t in fn.params if t in (("List", "Int"), "Str")}
     varset = set(n for n, t in fn.params if t == "Int") | set(lenvars.values())
     if not varset:
         return ("unknown", None)
