@@ -270,7 +270,7 @@ SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match
            "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else",
-         "open", "read", "close"}
+         "open", "read", "close", "cons", "cat"}
 
 # String builtins work on Unicode code points, never bytes:
 # name -> (argument types, return type, precondition check or None, implementation)
@@ -996,6 +996,12 @@ class Checker:
         if h == "push":
             arity(2); el = self.elem(ts[0], P(1), "push"); self.want(ts[1], el, P(2), "pushed element")
             return join(ts[0], ("List", ts[1])), effs
+        if h == "cons":
+            arity(2); el = self.elem(ts[1], P(2), "cons"); self.want(ts[0], el, P(1), "head")
+            return join(ts[1], ("List", ts[0])), effs
+        if h == "cat":
+            arity(2); el = self.elem(ts[0], P(1), "cat"); self.want(ts[1], ("List", el), P(2), "second list")
+            return join(ts[0], ts[1]), effs
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
                       fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
 
@@ -1242,6 +1248,8 @@ class Interp:
                               path, args=[dshow(x) for x in a])
             return a[0][a[1]]
         if h == "push": return a[0] + [a[1]]
+        if h == "cons": return [a[0]] + a[1]
+        if h == "cat": return a[0] + a[1]
         if h == "set":
             if not 0 <= a[1] < len(a[0]):
                 raise AxError("E_REQUIRES", "precondition of builtin 'set' violated: 0 <= index < len",

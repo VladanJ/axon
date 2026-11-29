@@ -58,6 +58,12 @@ list `cons`/`++` (2) exist; without them it degenerates into unmaintainable copy
 of work is therefore forced: **generics + `cons` before the big rewrite**, and the SMT backend's
 Str/List theories before `prove` can cover a stdlib.
 
+**Resolution (v0.32):** friction #2 is now fixed — `cons` (prepend) and `cat` (list concat) are
+builtins (checker, interpreter, Rust backend), so `append`/`dedup` are direct `cons`-recursions
+with no `reverse`-wrapped helper, and `dedup` keeps the *first* occurrence. The remaining blockers
+are **generics** (1, 3 — the copy-paste and non-generic comparison) and the **Str/List SMT theories**
+(4).
+
 ## What this says about the language's ergonomics
 
 The named-arg rule is the instructive case. It was added to prevent a real class of bug (swapped

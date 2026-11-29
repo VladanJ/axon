@@ -127,6 +127,18 @@ This release attempts a large stdlib (`tools/gen_large.py` → `examples/stdlib.
 - **The conclusion it forces**: generics + `cons` must precede the real 10k-line rewrite, and the
   SMT backend needs Str/List theories before `prove` can cover a stdlib.
 
+## v0.32: list `cons` and `cat` builtins (introspection → action)
+
+Motivation: the scale rewrite (v0.31) found "no list `cons`, only `push`" — forward list
+construction needed a `reverse`-wrapped helper, and `dedup` kept the *last* occurrence by accident.
+This is the first of the four frictions, now fixed.
+
+- **`(cons x xs)`** — prepend `x` to a list (persistent), and **`(cat a b)`** — concatenate two
+  lists. Added to the checker (generic element types), the interpreter, and the Rust backend
+  (`ax_cons`/`ax_cat`).
+- **`tools/gen_large.py`** now writes `append`/`dedup` as direct `cons`-recursions — no
+  `reverse`-wrapped helper — and `dedup` correctly keeps the *first* occurrence.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

@@ -90,6 +90,8 @@
 | `len` | (List T) → Int | | |
 | `get` | (List T) Int → T | 0 ≤ i < len | |
 | `push` | (List T) T → (List T) | | (persistent, returns a new list) |
+| `cons` | T (List T) → (List T) | | Prepend: a new list with `x` at the front. Forward list construction without a `reverse` helper |
+| `cat` | (List T) (List T) → (List T) | | Concatenate two lists |
 | `set` | (List T) Int T → (List T) | 0 ≤ i < len | Persistent update: a new list with element i replaced. The Rust backend does it in place when the list is uniquely owned |
 | `range` | Int → (List Int) | n ≥ 0 | `0 .. n-1` |
 | `last` | (List T) → T | list not empty | |

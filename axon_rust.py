@@ -88,6 +88,18 @@ pub fn ax_push<T: Clone>(mut xs: Rc<Vec<T>>, x: T) -> Rc<Vec<T>> {{
     xs
 }}
 #[inline(always)]
+pub fn ax_cons<T: Clone>(x: T, xs: Rc<Vec<T>>) -> Rc<Vec<T>> {{
+    let mut v = Rc::try_unwrap(xs).unwrap_or_else(|r| (*r).clone());
+    v.insert(0, x);
+    Rc::new(v)
+}}
+#[inline(always)]
+pub fn ax_cat<T: Clone>(a: Rc<Vec<T>>, b: Rc<Vec<T>>) -> Rc<Vec<T>> {{
+    let mut v = Rc::try_unwrap(a).unwrap_or_else(|r| (*r).clone());
+    v.extend(b.iter().cloned());
+    Rc::new(v)
+}}
+#[inline(always)]
 pub fn ax_set<T: Clone>(mut xs: Rc<Vec<T>>, i: i64, x: T) -> Rc<Vec<T>> {{
     let len = xs.len();
     match Rc::make_mut(&mut xs).get_mut(i as usize) {{ // in place when uniquely owned
@@ -479,6 +491,12 @@ class RustGen:
         if h == "push":
             (xs, t), (x, _) = E(e[1]), E(e[2])
             return f"ax_push({xs}, {x})", t
+        if h == "cons":
+            (x, _), (xs, t) = E(e[1]), E(e[2])
+            return f"ax_cons({x}, {xs})", t
+        if h == "cat":
+            (a, t), (b, _) = E(e[1]), E(e[2])
+            return f"ax_cat({a}, {b})", t
         if h == "range" and len(e) == 3: return f"ax_range2({E(e[1])[0]}, {E(e[2])[0]})", ("List", "Int")
         if h == "range": return f"ax_range({E(e[1])[0]})", ("List", "Int")
         if h in ("min", "max"): return f"std::cmp::{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"

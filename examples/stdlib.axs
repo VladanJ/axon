@@ -79,16 +79,13 @@ requires k >= 0
 
 fn append_int(a: List<Int>, b: List<Int>) -> List<Int>
 ensures result.len() == a.len() + b.len()
-{ reverse_int(append_rev_int(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_int(a.slice(1, a.len()), b)) } }
 
-fn append_rev_int(a: List<Int>, b: List<Int>) -> List<Int>
-{ if a.len() == 0 { b } else { append_rev_int(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_int(xs: List<Int>, x: Int) -> List<Int>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_int(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_int(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_int(xs: List<Int>) -> List<Int>
-{ reverse_int(dedup_rev_int(xs)) }
-
-fn dedup_rev_int(xs: List<Int>) -> List<Int>
-{ if xs.len() == 0 { [] } else if member_int(xs.slice(1, xs.len()), xs[0]) { dedup_rev_int(xs.slice(1, xs.len())) } else { dedup_rev_int(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_int(remove_int(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_str(xs: List<Str>) -> List<Str>
 { if xs.len() == 0 { [] } else { reverse_str(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -110,16 +107,13 @@ requires k >= 0
 
 fn append_str(a: List<Str>, b: List<Str>) -> List<Str>
 ensures result.len() == a.len() + b.len()
-{ reverse_str(append_rev_str(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_str(a.slice(1, a.len()), b)) } }
 
-fn append_rev_str(a: List<Str>, b: List<Str>) -> List<Str>
-{ if a.len() == 0 { b } else { append_rev_str(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_str(xs: List<Str>, x: Str) -> List<Str>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_str(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_str(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_str(xs: List<Str>) -> List<Str>
-{ reverse_str(dedup_rev_str(xs)) }
-
-fn dedup_rev_str(xs: List<Str>) -> List<Str>
-{ if xs.len() == 0 { [] } else if member_str(xs.slice(1, xs.len()), xs[0]) { dedup_rev_str(xs.slice(1, xs.len())) } else { dedup_rev_str(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_str(remove_str(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_bool(xs: List<Bool>) -> List<Bool>
 { if xs.len() == 0 { [] } else { reverse_bool(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -141,16 +135,13 @@ requires k >= 0
 
 fn append_bool(a: List<Bool>, b: List<Bool>) -> List<Bool>
 ensures result.len() == a.len() + b.len()
-{ reverse_bool(append_rev_bool(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_bool(a.slice(1, a.len()), b)) } }
 
-fn append_rev_bool(a: List<Bool>, b: List<Bool>) -> List<Bool>
-{ if a.len() == 0 { b } else { append_rev_bool(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_bool(xs: List<Bool>, x: Bool) -> List<Bool>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_bool(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_bool(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_bool(xs: List<Bool>) -> List<Bool>
-{ reverse_bool(dedup_rev_bool(xs)) }
-
-fn dedup_rev_bool(xs: List<Bool>) -> List<Bool>
-{ if xs.len() == 0 { [] } else if member_bool(xs.slice(1, xs.len()), xs[0]) { dedup_rev_bool(xs.slice(1, xs.len())) } else { dedup_rev_bool(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_bool(remove_bool(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_lint(xs: List<List<Int>>) -> List<List<Int>>
 { if xs.len() == 0 { [] } else { reverse_lint(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -172,16 +163,13 @@ requires k >= 0
 
 fn append_lint(a: List<List<Int>>, b: List<List<Int>>) -> List<List<Int>>
 ensures result.len() == a.len() + b.len()
-{ reverse_lint(append_rev_lint(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_lint(a.slice(1, a.len()), b)) } }
 
-fn append_rev_lint(a: List<List<Int>>, b: List<List<Int>>) -> List<List<Int>>
-{ if a.len() == 0 { b } else { append_rev_lint(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_lint(xs: List<List<Int>>, x: List<Int>) -> List<List<Int>>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_lint(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_lint(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_lint(xs: List<List<Int>>) -> List<List<Int>>
-{ reverse_lint(dedup_rev_lint(xs)) }
-
-fn dedup_rev_lint(xs: List<List<Int>>) -> List<List<Int>>
-{ if xs.len() == 0 { [] } else if member_lint(xs.slice(1, xs.len()), xs[0]) { dedup_rev_lint(xs.slice(1, xs.len())) } else { dedup_rev_lint(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_lint(remove_lint(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_lstr(xs: List<List<Str>>) -> List<List<Str>>
 { if xs.len() == 0 { [] } else { reverse_lstr(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -203,16 +191,13 @@ requires k >= 0
 
 fn append_lstr(a: List<List<Str>>, b: List<List<Str>>) -> List<List<Str>>
 ensures result.len() == a.len() + b.len()
-{ reverse_lstr(append_rev_lstr(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_lstr(a.slice(1, a.len()), b)) } }
 
-fn append_rev_lstr(a: List<List<Str>>, b: List<List<Str>>) -> List<List<Str>>
-{ if a.len() == 0 { b } else { append_rev_lstr(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_lstr(xs: List<List<Str>>, x: List<Str>) -> List<List<Str>>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_lstr(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_lstr(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_lstr(xs: List<List<Str>>) -> List<List<Str>>
-{ reverse_lstr(dedup_rev_lstr(xs)) }
-
-fn dedup_rev_lstr(xs: List<List<Str>>) -> List<List<Str>>
-{ if xs.len() == 0 { [] } else if member_lstr(xs.slice(1, xs.len()), xs[0]) { dedup_rev_lstr(xs.slice(1, xs.len())) } else { dedup_rev_lstr(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_lstr(remove_lstr(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_lbool(xs: List<List<Bool>>) -> List<List<Bool>>
 { if xs.len() == 0 { [] } else { reverse_lbool(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -234,16 +219,13 @@ requires k >= 0
 
 fn append_lbool(a: List<List<Bool>>, b: List<List<Bool>>) -> List<List<Bool>>
 ensures result.len() == a.len() + b.len()
-{ reverse_lbool(append_rev_lbool(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_lbool(a.slice(1, a.len()), b)) } }
 
-fn append_rev_lbool(a: List<List<Bool>>, b: List<List<Bool>>) -> List<List<Bool>>
-{ if a.len() == 0 { b } else { append_rev_lbool(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_lbool(xs: List<List<Bool>>, x: List<Bool>) -> List<List<Bool>>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_lbool(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_lbool(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_lbool(xs: List<List<Bool>>) -> List<List<Bool>>
-{ reverse_lbool(dedup_rev_lbool(xs)) }
-
-fn dedup_rev_lbool(xs: List<List<Bool>>) -> List<List<Bool>>
-{ if xs.len() == 0 { [] } else if member_lbool(xs.slice(1, xs.len()), xs[0]) { dedup_rev_lbool(xs.slice(1, xs.len())) } else { dedup_rev_lbool(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_lbool(remove_lbool(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_llint(xs: List<List<List<Int>>>) -> List<List<List<Int>>>
 { if xs.len() == 0 { [] } else { reverse_llint(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -265,16 +247,13 @@ requires k >= 0
 
 fn append_llint(a: List<List<List<Int>>>, b: List<List<List<Int>>>) -> List<List<List<Int>>>
 ensures result.len() == a.len() + b.len()
-{ reverse_llint(append_rev_llint(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_llint(a.slice(1, a.len()), b)) } }
 
-fn append_rev_llint(a: List<List<List<Int>>>, b: List<List<List<Int>>>) -> List<List<List<Int>>>
-{ if a.len() == 0 { b } else { append_rev_llint(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_llint(xs: List<List<List<Int>>>, x: List<List<Int>>) -> List<List<List<Int>>>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_llint(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_llint(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_llint(xs: List<List<List<Int>>>) -> List<List<List<Int>>>
-{ reverse_llint(dedup_rev_llint(xs)) }
-
-fn dedup_rev_llint(xs: List<List<List<Int>>>) -> List<List<List<Int>>>
-{ if xs.len() == 0 { [] } else if member_llint(xs.slice(1, xs.len()), xs[0]) { dedup_rev_llint(xs.slice(1, xs.len())) } else { dedup_rev_llint(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_llint(remove_llint(xs.slice(1, xs.len()), xs[0]))) } }
 
 fn reverse_llstr(xs: List<List<List<Str>>>) -> List<List<List<Str>>>
 { if xs.len() == 0 { [] } else { reverse_llstr(xs.slice(1, xs.len())).push(xs[0]) } }
@@ -296,16 +275,13 @@ requires k >= 0
 
 fn append_llstr(a: List<List<List<Str>>>, b: List<List<List<Str>>>) -> List<List<List<Str>>>
 ensures result.len() == a.len() + b.len()
-{ reverse_llstr(append_rev_llstr(a, b)) }
+{ if a.len() == 0 { b } else { cons(a[0], append_llstr(a.slice(1, a.len()), b)) } }
 
-fn append_rev_llstr(a: List<List<List<Str>>>, b: List<List<List<Str>>>) -> List<List<List<Str>>>
-{ if a.len() == 0 { b } else { append_rev_llstr(a.slice(1, a.len()), b).push(a[0]) } }
+fn remove_llstr(xs: List<List<List<Str>>>, x: List<List<Str>>) -> List<List<List<Str>>>
+{ if xs.len() == 0 { [] } else if xs[0] == x { remove_llstr(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove_llstr(xs.slice(1, xs.len()), x)) } }
 
 fn dedup_llstr(xs: List<List<List<Str>>>) -> List<List<List<Str>>>
-{ reverse_llstr(dedup_rev_llstr(xs)) }
-
-fn dedup_rev_llstr(xs: List<List<List<Str>>>) -> List<List<List<Str>>>
-{ if xs.len() == 0 { [] } else if member_llstr(xs.slice(1, xs.len()), xs[0]) { dedup_rev_llstr(xs.slice(1, xs.len())) } else { dedup_rev_llstr(xs.slice(1, xs.len())).push(xs[0]) } }
+{ if xs.len() == 0 { [] } else { cons(xs[0], dedup_llstr(remove_llstr(xs.slice(1, xs.len()), xs[0]))) } }
 
 
 // ---- tests (a sample)
@@ -322,9 +298,7 @@ test drop: drop_int([1, 2, 3], 2) == [3]
 
 test append: append_int([1, 2], [3]) == [1, 2, 3]
 
-test dedup: dedup_int([1, 2, 3]) == [1, 2, 3]
-
-test dedup_len: dedup_int([1, 2, 1, 3, 2]).len() == 3
+test dedup: dedup_int([1, 2, 1, 3]) == [1, 2, 3]
 
 test member: member_int([1, 2], 2) && !member_int([1, 2], 3)
 
