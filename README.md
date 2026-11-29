@@ -158,7 +158,7 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   fragment — a **symbolic prover** (`prove` proves unbounded-`Int` functions by Fourier–Motzkin over
   affine forms). A full SMT backend (non-linear arithmetic, Str/List theories) is the intended next
   step; see DESIGN.md §6 and §16.
-- Sum types exist, but without type parameters; there are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
+- Sum types exist, but without type parameters; functions may be generic (`fn f<T>(...)`, v0.33). There are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
 - Mutual recursion falls back to name-based hashing.

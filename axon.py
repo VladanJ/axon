@@ -148,15 +148,16 @@ class FileHandle:
     def __init__(self, f): self.f = f
 
 
-def parse_type(t, path):
+def parse_type(t, path, tparams=()):
     if isinstance(t, Sym) and t in BASE: return str(t)
     if isinstance(t, Sym) and t == "File": return "File"  # builtin resource type
     if isinstance(t, Sym) and t == "?": return "?"  # unknown element type of [] / None, fixed by context
+    if isinstance(t, Sym) and str(t) in tparams: return ("Var", str(t))
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "Option":
-        return ("Option", parse_type(t[1], path))
+        return ("Option", parse_type(t[1], path, tparams))
     if isinstance(t, Sym) and t in TYPES: return ("Adt", str(t))
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
-        return ("List", parse_type(t[1], path))
+        return ("List", parse_type(t[1], path, tparams))
     raise AxError("E_TYPE_SYNTAX", f"unknown type {show(t)}", path,
                   fix=suggest(t, list(BASE) + list(TYPES)) if isinstance(t, Sym) else
                   "use Int, Bool, Str, Unit, (List T) or a declared type")
@@ -165,6 +166,7 @@ def parse_type(t, path):
 def tstr(t):
     if isinstance(t, str): return t
     if t[0] == "Adt": return t[1]
+    if t[0] == "Var": return t[1]
     return f"({t[0]} {tstr(t[1])})"
 
 
@@ -362,7 +364,7 @@ def loop_parts(e, path):
     return lvars, cl
 RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 
-FN_CLAUSES = ("params", "returns", "effects", "requires", "ensures", "domain", "doc", "body")
+FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "body")
 
 
 class Fn:
@@ -394,6 +396,12 @@ def parse_fn(f):
     for req in ("params", "returns", "body"):
         if req not in cl:
             raise AxError("E_MISSING_CLAUSE", f"fn '{name}' lacks ({req} ...); it is mandatory", p)
+    tparams = []
+    for i, tp in enumerate(cl.get("type-params", [])):
+        tpp = f"{p}/type-params[{i}]"
+        if not isinstance(tp, Sym) or str(tp) in BASE or str(tp) in TYPES or str(tp) in tparams:
+            raise AxError("E_FORM", f"type parameter must be a fresh name, got {show(tp)}", tpp)
+        tparams.append(str(tp))
     params, seen = [], set()
     for i, prm in enumerate(cl["params"]):
         pp = f"{p}/params[{i}]"
@@ -406,7 +414,7 @@ def parse_fn(f):
                           fix=f"rename it, e.g. '{prm[0]}1'")
         if prm[0].startswith(":"):
             raise AxError("E_FORM", f"parameter name '{prm[0]}' may not start with ':'", pp)
-        seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp)))
+        seen.add(prm[0]); params.append((str(prm[0]), parse_type(prm[1], pp, tparams)))
     if len(cl["returns"]) != 1: raise AxError("E_FORM", "(returns T) takes one type", p)
     effs, fail_type = set(), None
     for e in cl.get("effects", []):  # purity is the default: (effects ...) is optional
@@ -442,8 +450,8 @@ def parse_fn(f):
             raise AxError("E_FORM", f"domain applies to Int or (List Int) parameters, not '{d[0]}'", pd,
                           fix=suggest(d[0], [n for n, t in params if t in ("Int", ("List", "Int"))]))
         domain[str(d[0])] = (d[1], d[2])
-    return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p), effects=effs,
-              fail_type=fail_type,
+    return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p, tparams), effects=effs,
+              fail_type=fail_type, type_params=tparams,
               requires=[desugar(r, p) for r in cl.get("requires", [])],
               ensures=[desugar(r, p) for r in cl.get("ensures", [])],
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain)
@@ -638,6 +646,43 @@ def join(a, b):
     return None
 
 
+def _has_var(t):
+    return isinstance(t, tuple) and (t[0] == "Var" or (t[0] in ("List", "Option") and _has_var(t[1])))
+
+
+def _vars_of(t):
+    if isinstance(t, tuple):
+        if t[0] == "Var": return {t[1]}
+        if t[0] in ("List", "Option"): return _vars_of(t[1])
+    return set()
+
+
+def unify(a, b, sub=None):
+    """Unify two types; returns a substitution {var_name: type} or None. Handles "?" (unknown)."""
+    if sub is None: sub = {}
+    if isinstance(a, tuple) and a[0] == "Var": a = sub.get(a[1], a)
+    if isinstance(b, tuple) and b[0] == "Var": b = sub.get(b[1], b)
+    if a == b or a == "?" or b == "?":
+        return sub
+    if isinstance(a, tuple) and a[0] == "Var":
+        if a[1] in _vars_of(b): return None  # occurs check
+        sub[a[1]] = b; return sub
+    if isinstance(b, tuple) and b[0] == "Var":
+        if b[1] in _vars_of(a): return None
+        sub[b[1]] = a; return sub
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
+        return unify(a[1], b[1], sub)
+    return None
+
+
+def subst(sub, t):
+    if isinstance(t, tuple) and t[0] == "Var":
+        return sub.get(t[1], t)
+    if isinstance(t, tuple) and t[0] in ("List", "Option"):
+        return (t[0], subst(sub, t[1]))
+    return t
+
+
 class Checker:
     """Types are monomorphic and fully annotated at fn boundaries; effects are
     inferred per expression (with the path of their first origin) and compared
@@ -647,6 +692,7 @@ class Checker:
         self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
         self.cur_fail_type = None
         self.cur_fn = None
+        self.tparams = ()
         self.in_acquire = self.in_release = False
 
     def want(self, got, want, path, what):
@@ -783,7 +829,7 @@ class Checker:
             self.in_acquire, self.in_release = oa, orr
             return bt, U(ae, be, re_)
         if h == "nil":
-            arity(1); return ("List", parse_type(e[1], P(1))), {}
+            arity(1); return ("List", parse_type(e[1], P(1), self.tparams)), {}
         if h == "list":
             if not args: raise AxError("E_FORM", "(list) needs elements", path, fix="use (nil T) for an empty list")
             t0, effs = sub(1)
@@ -921,9 +967,21 @@ class Checker:
                 w = dict(err.d); w["code"] = "W_NAMED_REQUIRED"
                 self.warnings.append(w)
                 resolved = resolve_args(e, params, path, h, allow_positional=True)
+            arg_ts = []
             for (x, xp), (pn, pt) in zip(resolved, params):
                 t, ef = self.tc(x, env, xp)
-                self.want(t, pt, xp, f"argument '{pn}' of '{h}'"); effs = U(effs, ef)
+                arg_ts.append(t)
+                if not _has_var(pt):
+                    self.want(t, pt, xp, f"argument '{pn}' of '{h}'")
+                effs = U(effs, ef)
+            if any(_has_var(pt) for _, pt in params) or _has_var(ret):
+                sub = {}
+                for t, (pn, pt) in zip(arg_ts, params):
+                    s2 = unify(pt, t, dict(sub))
+                    if s2 is None:
+                        raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
+                    sub = s2
+                ret = subst(sub, ret)
             return ret, U(effs, {k: path for k in ceffs})
         for i, a in enumerate(args, 1):
             if is_kw(a):
@@ -1045,6 +1103,7 @@ class Checker:
         p = f"fn:{fn.name}"
         env = dict(fn.params)
         self.cur_fn = fn.name
+        self.tparams = getattr(fn, "type_params", []) or []
         self.cur_fail_type = getattr(fn, "fail_type", None)
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
@@ -1330,13 +1389,16 @@ class Hasher:
     positional indices, calls to other fns become their hashes, docs are excluded.
     Renaming anything therefore never changes a hash."""
 
-    def __init__(self, mod): self.mod, self.memo, self.stack = mod, {}, []
+    def __init__(self, mod):
+        self.mod, self.memo, self.stack = mod, {}, []
+        self.tparams = ()
 
     def h(self, name):
         if name in self.memo: return self.memo[name]
         if name in self.stack: return None
         self.stack.append(name)
         fn = self.mod.fns[name]
+        self.tparams = getattr(fn, "type_params", []) or []
         sc = {p: f"$p{i}" for i, (p, _) in enumerate(fn.params)}
         effs = sorted(fn.effects)
         ft = getattr(fn, "fail_type", None)
@@ -1362,7 +1424,7 @@ class Hasher:
         if h == "with-resource":
             sc2 = {**sc, e[1]: f"$l{len(sc)}"}
             return ["with-resource", self.c(e[2], sc, me), self.c(e[3], sc2, me), self.c(e[4], sc2, me)]
-        if h == "nil": return ["nil", tstr(parse_type(e[1], ""))]
+        if h == "nil": return ["nil", tstr(parse_type(e[1], "", self.tparams))]
         if h == "lambda":
             sc2 = dict(sc)
             for n in e[1]: sc2[n] = f"$l{len(sc2)}"
@@ -1544,6 +1606,8 @@ def prop_test(mod, fn, n=300, seed=0, quiet=False):
 
 
 def _prop_test(mod, fn, n, seed):
+    if getattr(fn, "type_params", None):
+        return {"fn": fn.name, "status": "skipped", "reason": "generic: tested through its concrete instantiations"}
     if fn.effects & {"io", "ffi"}: return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
     rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()
     old = signal.signal(signal.SIGALRM, _alarm)

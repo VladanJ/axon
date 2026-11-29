@@ -139,6 +139,20 @@ This is the first of the four frictions, now fixed.
 - **`tools/gen_large.py`** now writes `append`/`dedup` as direct `cons`-recursions — no
   `reverse`-wrapped helper — and `dedup` correctly keeps the *first* occurrence.
 
+## v0.33: generic functions (friction #1 fixed)
+
+Motivation: the scale rewrite found no generics meant every template × type was near-duplicate
+copy-paste. This release adds type parameters on functions.
+
+- **`fn f<T>(xs: List<T>) -> List<T>`** (surface) / `(type-params T)` (core): a type variable
+  `T` may appear in parameter and return types; at a call site the checker unifies the callee's
+  signature with the argument types (with an occurs-check) and substitutes into the result type.
+- **`examples/stdlib.axs` shrank from 84 to 20 functions**: the 8 shape algorithms (`reverse`,
+  `member`, `count`, `take`, `drop`, `append`, `remove`, `dedup`) are now **one generic function
+  each** instead of one per element type. Only the comparison algorithms stay monomorphic, pending
+  a `Comparable` constraint (friction #3).
+- Generic functions are skipped by property testing (tested through their concrete call sites).
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

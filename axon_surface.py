@@ -189,6 +189,13 @@ class Parser:
     def fn_decl(self):
         ln = self.eat("fn")[2]
         name = self.eat(kind="ID")[1]
+        tparams = []
+        if self.at("<"):
+            self.eat("<")
+            while not self.at(">"):
+                tparams.append(self.eat(kind="ID")[1])
+                if self.at(","): self.eat(",")
+            self.eat(">")
         self.eat("(")
         params = []
         while not self.at(")"):
@@ -221,7 +228,7 @@ class Parser:
             else:
                 raise err(f"expected requires/ensures/effects/domain/doc or '{{', found {kw[1]!r}", kw[2])
             self.nl()
-        return ("fn", name, params, ret, clauses, self.block(), ln)
+        return ("fn", name, params, ret, clauses, self.block(), ln, tparams)
 
     def signed_int(self):
         neg = self.at("-")
@@ -944,15 +951,18 @@ def translate(src):
             tr = Translator()
             forms.append(mark([S("test"), S(it[1]), tr.block(it[2], {}, "value", None, None)], it[3]))
         else:
-            _, name, params, rett, cl, body, ln = it
+            _, name, params, rett, cl, body, ln = it[:7]
+            tparams = it[7] if len(it) > 7 else []
             tr = Translator(fn_ret=rett)
             env = {p: V(core_name(p), "param", t, 0) for p, t in params}
             if "result" not in env: env_c = env
             effects = []
             for x in cl["effects"]:
                 effects.append([S("fail"), x[1]] if isinstance(x, list) else S(x))
-            f = [S("fn"), S(core_name(name)), [S("params")] + [[S(core_name(p)), t] for p, t in params],
-                 [S("returns"), rett], [S("effects")] + effects]
+            f = [S("fn"), S(core_name(name))]
+            if tparams: f.append([S("type-params")] + [S(tp) for tp in tparams])
+            f += [[S("params")] + [[S(core_name(p)), t] for p, t in params],
+                  [S("returns"), rett], [S("effects")] + effects]
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
             if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])

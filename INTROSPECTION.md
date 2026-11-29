@@ -60,9 +60,13 @@ Str/List theories before `prove` can cover a stdlib.
 
 **Resolution (v0.32):** friction #2 is now fixed — `cons` (prepend) and `cat` (list concat) are
 builtins (checker, interpreter, Rust backend), so `append`/`dedup` are direct `cons`-recursions
-with no `reverse`-wrapped helper, and `dedup` keeps the *first* occurrence. The remaining blockers
-are **generics** (1, 3 — the copy-paste and non-generic comparison) and the **Str/List SMT theories**
-(4).
+with no `reverse`-wrapped helper, and `dedup` keeps the *first* occurrence.
+
+**Resolution (v0.33):** friction #1 is now fixed — **generic functions** (`fn f<T>(xs: List<T>)`)
+instantiate at call sites via unification, so the stdlib shrank from 84 to 20 functions (the 8
+shape algorithms are one `T`-generic function each). Remaining blockers: **friction #3** (a
+`Comparable` constraint for `max`/`min`/`is-sorted` to be generic) and **friction #4** (Str/List
+SMT theories for `prove`).
 
 ## What this says about the language's ergonomics
 

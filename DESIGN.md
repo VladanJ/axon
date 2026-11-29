@@ -225,7 +225,7 @@ mandatory termination (now usually inferred), content hashing.
 |---|---|---|
 | Sum types + exhaustive match | **done** (§11) | |
 | `Option`, records | **done** (v0.8) | |
-| User-defined generic functions and types | planned | Library functions are generic; user code is not yet |
+| User-defined generic functions and types | functions **done** (v0.33), types planned | Generic functions (`fn f<T>(xs: List<T>)`) instantiate at call sites; sum types cannot be parameterized yet |
 | Catch-all `match` case | **never** | Absorbs new constructors silently (§11) |
 | Higher-order functions | **partly done** (v0.8) | Lambdas as arguments of library functions only; their effects flow to the call. First-class functions: not yet |
 | Mutation | maybe never in the core | Replace with a `state` effect plus linear/unique types |
@@ -236,7 +236,7 @@ mandatory termination (now usually inferred), content hashing.
 ## 16. Intended evolution
 
 1. ~~SMT-backed `verify` command~~ — first step done (v0.30): a **symbolic prover over linear integer arithmetic** (Fourier–Motzkin), used by `prove` for unbounded Int. Next: non-linear arithmetic and Str/List theories, then a full SMT backend with results cached by hash.
-2. Type parameters for sum types; typed failure `(effects (fail NotFound ParseError))`.
+2. ~~Type parameters~~ — **functions done** (v0.33): `fn f<T>(xs: List<T>)` instantiates at call sites (unification + substitution). Sum-type parameters still planned. Typed failure `(effects (fail NotFound ParseError))`.
 3. A content-addressed store replacing files; edits as structural operations (`replace path`, `rename`, `add-param` with automatic call-site updates).
 4. `render` targets: Python-like, TypeScript-like and prose, so a human audits **intent and contracts**.
 5. ~~Transpile to Rust~~ (done, §13). Next: typed `fail` mapped to Rust error enums, affine resource types mapped to Rust ownership, and FFI to crates as an explicit effect.
