@@ -272,7 +272,7 @@ SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match
            "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else",
-         "open", "read", "close", "cons", "cat"}
+         "open", "read", "close", "cons", "cat", "&", "|", "^", "<<", ">>", "~", "shl", "shr"}
 
 # String builtins work on Unicode code points, never bytes:
 # name -> (argument types, return type, precondition check or None, implementation)
@@ -1022,6 +1022,8 @@ class Checker:
                 self.want(ts[1], ts[0], P(2), f"both operands of '{h}'")
                 return "Bool", effs
             return sig(["Int", "Int"], "Bool")
+        if h in ("&", "|", "^", "<<", ">>", "shl", "shr"): return sig(["Int", "Int"], "Int")
+        if h == "~": return sig(["Int"], "Int")
         if h in LIB and h not in self.mod.fns:
             return self.lib_type(h, ts, effs, path, arity, sig)
         if h in ("pop", "last"):
@@ -1305,6 +1307,14 @@ class Interp:
             return PARTIAL[h](*a)
         if h in CMP: return CMP[h](*a)
         if h == "not": return not a[0]
+        if h == "&": return a[0] & a[1]
+        if h == "|": return a[0] | a[1]
+        if h == "^": return a[0] ^ a[1]
+        if h == "<<": return a[0] << a[1]
+        if h == ">>": return a[0] >> a[1]
+        if h == "shl": return a[0] << a[1]
+        if h == "shr": return a[0] >> a[1]
+        if h == "~": return ~a[0]
         if h == "=": return a[0] == a[1]
         if h == "concat": return a[0] + a[1]
         if h == "show": return a[0] if isinstance(a[0], str) else vshow(a[0])

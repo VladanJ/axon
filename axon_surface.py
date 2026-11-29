@@ -13,9 +13,9 @@ KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "b
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
 OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
-       "{", "}", "|", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!"]
+       "{", "}", "|", "&", "^", "~", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!"]
 CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", ",",
-                  "(", "[", "{", "->", "=>", ":", ".", "|", ".."}
+                  "(", "[", "{", "->", "=>", ":", ".", "|", "..", "&", "^"}
 ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
 
 LINES = {}  # id(core node) -> surface line, for diagnostics
@@ -306,7 +306,7 @@ class Parser:
             return ("quant", q, v, a, b, body, ln)
         return self.binary(0)
 
-    PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("*", "/", "%")]
+    PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("&", "^", "|"), ("*", "/", "%")]
 
     def binary(self, lvl):
         if lvl == len(self.PREC): return self.unary()
@@ -326,6 +326,7 @@ class Parser:
             if self.peek()[0] == "NUM": return self.postfix(("num", -self.eat()[1], ln))
             return ("neg", self.unary(), ln)
         if self.at("!"): self.eat(); return ("not", self.unary(), ln)
+        if self.at("~"): self.eat(); return ("bitnot", self.unary(), ln)
         return self.postfix(self.primary())
 
     def args(self):
@@ -423,7 +424,7 @@ class Parser:
 # ------------------------------------------------------------------ translation to core
 
 BINOP = {"+": "+", "-": "-", "*": "*", "/": "quot", "%": "rem", "==": "=", "<": "<", "<=": "<=", ">": ">",
-         ">=": ">=", "&&": "and", "||": "or"}
+         ">=": ">=", "&&": "and", "||": "or", "&": "&", "|": "|", "^": "^"}
 
 
 class V:
@@ -638,6 +639,7 @@ class Translator:
             return [S(BINOP[op]), a, b]
         if k == "neg": return [S("-"), 0, self.E(e[1], env)]
         if k == "not": return [S("not"), self.E(e[1], env)]
+        if k == "bitnot": return [S("~"), self.E(e[1], env)]
         if k == "index": return [S("get"), self.E(e[1], env), self.E(e[2], env)]
         if k == "field": return [S("field"), self.E(e[1], env), S(e[2])]
         if k == "call": return self.call(e[1], e[2], env, e[3])

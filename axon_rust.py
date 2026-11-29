@@ -468,6 +468,8 @@ class RustGen:
             return f"ax_pop({xs})", t
         if h in PARTIAL: return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h in CMP: return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Bool"
+        if h in ("&", "|", "^", "<<", ">>"): return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Int"
+        if h == "~": return f"(!{E(e[1])[0]})", "Int"
         if h == "=":
             (a, _), (b, _) = self.ref(e[1], env, mv), self.ref(e[2], env, mv)
             return f"({a} == {b})", "Bool"

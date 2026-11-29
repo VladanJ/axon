@@ -254,6 +254,23 @@ Axon.
   comparison/order fragment. Full self-hosting of the *checker and hasher* (not just read+eval) is
   a separate, much larger effort.
 
+## v0.41: the stb_ds rewrite — bitwise operators + a real hash map
+
+Motivation: "find something interesting to rewrite." **stb_ds** (Sean Barrett's single-header data
+structure library) is the canonical *generic data-structure* library — exactly what the
+introspection said Axon lacked. Rewriting its hash map required one new language feature first.
+
+- **Bitwise operators** (`& | ^ ~` in surface, `shl`/`shr` plus core `<<`/`>>`), added across
+  checker, interpreter, surface, and Rust backend. `<<`/`>>` are `shl`/`shr` in the surface, because
+  `>>` collides with `List<List<Str>>` (nested generics) — the same C++ tokenization problem.
+- **`examples/stbds_hash.axs`** rewrites `stbds_hash_string` (FNV-rotate accumulation + Thomas
+  Wang's mix) with 64-bit wraparound: **500/500 bit-for-bit** against the compiled C.
+- **`examples/stbds.axs`** rewrites the **open-addressing hash map** — the same hash, linear
+  probing (the flattened form of stb_ds's stride probing), tombstones, grow-at-75% — as a
+  *persistent* `List<Slot>` map: **0 mismatches** over 50 randomized trials vs a Python `dict`.
+- The property tester caught the two edge cases that make a hash map *total* (an empty map and a
+  full map), each fixed with a bounded probe.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
