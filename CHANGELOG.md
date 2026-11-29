@@ -4,6 +4,18 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.48: md4c link-destination parsing (nested parens, space rejection)
+
+Closing two more of the documented md4c gaps:
+
+- **Nested-paren link destinations**: `[t](a(x))` and `[t](a(b(c)))` now find the matching `)` instead
+  of stopping at the first one.
+- **Space-in-URL rejection**: `[t](a b)` is no longer parsed as a link (md4c rejects whitespace in a
+  link destination).
+
+The fuzz harness now reports **0 mismatches** on both the plain-text and URL-special-character
+sections; the 83/83 construct corpus and the Rust backend still pass.
+
 ## v0.47: `codes`/`text` builtins + a UTF-8 codec
 
 The fourth module to need a string↔code-point bridge made the DRY case decisive: `checksum`,

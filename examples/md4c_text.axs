@@ -2253,6 +2253,20 @@ fn find_run(s: Str, i: Int, c: Str, n: Int) -> Int {
     else { find_run(s, i + 1, c, n) }
 }
 
+fn find_url_end(s: Str, i: Int, depth: Int) -> Int {
+    if i >= s.len() { -1 }
+    else if s[i] == '(' { find_url_end(s, i + 1, depth + 1) }
+    else if s[i] == ')' && depth == 1 { i }
+    else if s[i] == ')' { find_url_end(s, i + 1, depth - 1) }
+    else { find_url_end(s, i + 1, depth) }
+}
+
+fn has_space(s: Str) -> Bool {
+    if s.len() == 0 { false }
+    else if s[0] == ' ' || s[0].code() == 10 { true }
+    else { has_space(s.slice(1, s.len())) }
+}
+
 fn code_span(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let j = find_char(s: s, c: "`", i: i + 1)
     if j == -1 { "`" + inline_at(s, i + 1, refs) }
@@ -2273,8 +2287,8 @@ fn link(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let close = find_char(s: s, c: "]", i: i + 1)
     if close == -1 { escape_char('[') + inline_at(s, i + 1, refs) }
     else if close + 1 < s.len() && s[close + 1] == "(" {
-        let url_end = find_char(s: s, c: ")", i: close + 2)
-        if url_end == -1 { escape_char('[') + inline_at(s, i + 1, refs) }
+        let url_end = find_url_end(s: s, i: close + 3, depth: 1)
+        if url_end == -1 || has_space(s.slice(close + 2, url_end)) { escape_char('[') + inline_at(s, i + 1, refs) }
         else {
             let text = s.slice(i + 1, close)
             let url = s.slice(close + 2, url_end)
@@ -2391,8 +2405,8 @@ fn image(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let close = find_char(s: s, c: "]", i: i + 2)
     if close == -1 || close + 1 >= s.len() || s[close + 1] != "(" { "!" + inline_at(s, i + 1, refs) }
     else {
-        let url_end = find_char(s: s, c: ")", i: close + 2)
-        if url_end == -1 { "!" + inline_at(s, i + 1, refs) }
+        let url_end = find_url_end(s: s, i: close + 3, depth: 1)
+        if url_end == -1 || has_space(s.slice(close + 2, url_end)) { "!" + inline_at(s, i + 1, refs) }
         else {
             let alt = s.slice(i + 2, close)
             let url = s.slice(close + 2, url_end)
