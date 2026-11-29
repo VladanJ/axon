@@ -8,6 +8,8 @@ type Sexp = SNum(n: Int) | SSym(name: Str) | SList(xs: List<Sexp>)
 
 type Read = R(e: Sexp, i: Int)
 
+type Binding = Bind(name: Str, val: Int)
+
 fn is_digit(c: Str) -> Bool { c.len() == 1 && c >= "0" && c <= "9" }
 fn is_ws(c: Str) -> Bool { c == " " || c == "\t" || c == "\n" }
 
@@ -53,35 +55,54 @@ fn read_expr(s: Str, i: Int) -> Read {
 fn min2(a: Int, b: Int) -> Int { if a < b { a } else { b } }
 fn max2(a: Int, b: Int) -> Int { if a > b { a } else { b } }
 
-fn ev(e: Sexp) -> Int {
+fn ev(e: Sexp, env: List<Binding>) -> Int {
     match e {
         SNum(n) => n,
-        SSym(name) => 0,
-        SList(xs) => ev_list(xs),
+        SSym(name) => lookup(env, name),
+        SList(xs) => ev_list(xs, env),
     }
 }
 
-fn ev_list(xs: List<Sexp>) -> Int {
+fn ev_list(xs: List<Sexp>, env: List<Binding>) -> Int {
     if xs.len() == 0 { 0 }
     else {
         match xs[0] {
             SNum(n) => 0,
-            SSym(name) => ev_op(name, xs),
+            SSym(name) => ev_op(name, xs, env),
             SList(inner) => 0,
         }
     }
 }
 
-fn ev_op(name: Str, xs: List<Sexp>) -> Int {
-    if name == "+" { ev(xs[1]) + ev(xs[2]) }
-    else if name == "-" { ev(xs[1]) - ev(xs[2]) }
-    else if name == "*" { ev(xs[1]) * ev(xs[2]) }
-    else if name == "div" { ev(xs[1]) / ev(xs[2]) }
-    else if name == "mod" { ev(xs[1]) % ev(xs[2]) }
-    else if name == "min" { min2(ev(xs[1]), ev(xs[2])) }
-    else if name == "max" { max2(ev(xs[1]), ev(xs[2])) }
-    else if name == "if" { if ev(xs[1]) != 0 { ev(xs[2]) } else { ev(xs[3]) } }
+fn ev_op(name: Str, xs: List<Sexp>, env: List<Binding>) -> Int {
+    if name == "+" { ev(xs[1], env) + ev(xs[2], env) }
+    else if name == "-" { ev(xs[1], env) - ev(xs[2], env) }
+    else if name == "*" { ev(xs[1], env) * ev(xs[2], env) }
+    else if name == "div" { ev(xs[1], env) / ev(xs[2], env) }
+    else if name == "mod" { ev(xs[1], env) % ev(xs[2], env) }
+    else if name == "min" { min2(ev(xs[1], env), ev(xs[2], env)) }
+    else if name == "max" { max2(ev(xs[1], env), ev(xs[2], env)) }
+    else if name == "if" { if ev(xs[1], env) != 0 { ev(xs[2], env) } else { ev(xs[3], env) } }
+    else if name == "let" { ev_let(xs, env) }
     else { 0 }
+}
+
+// (let NAME VALUE BODY) — bind NAME to VALUE in BODY
+fn ev_let(xs: List<Sexp>, env: List<Binding>) -> Int {
+    match xs[1] {
+        SNum(n) => 0,
+        SSym(name) => ev(xs[3], push(env, Bind(name, ev(xs[2], env)))),
+        SList(inner) => 0,
+    }
+}
+
+fn lookup(env: List<Binding>, name: Str) -> Int {
+    if env.len() == 0 { 0 }
+    else {
+        match env[0] {
+            Bind(n, v) => if n == name { v } else { lookup(env.slice(1, env.len()), name) },
+        }
+    }
 }
 
 // ---- top level: read every expression, evaluate each, return the last value ----
@@ -92,7 +113,7 @@ fn run_all(s: Str, i: Int, last: Int) -> Int {
     if j >= s.len() { last }
     else {
         let r = read_expr(s, j)
-        match r { R(e, k) => run_all(s, k, ev(e)) }
+        match r { R(e, k) => run_all(s, k, ev(e, [])) }
     }
 }
 
@@ -101,3 +122,5 @@ test selfhost_if: run("(if 1 10 20)") == 10
 test selfhost_nested: run("(max (div 10 2) (* 3 3))") == 9
 test selfhost_neg: run("(- 10 (+ 3 2))") == 5
 test selfhost_chain: run("(+ 1 2) (* 3 4)") == 12
+test selfhost_let: run("(let x 5 (+ x 1))") == 6
+test selfhost_let_nested: run("(let x 2 (let y 3 (* x y)))") == 6

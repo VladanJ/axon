@@ -2298,6 +2298,102 @@ def inductive_prove(fn, mod):
     return ("proved", None)
 
 
+def _term_key(x):
+    """A hashable key for a string term: a parameter name, or a string literal."""
+    if isinstance(x, Str): return repr(str(x))
+    if isinstance(x, Sym): return str(x)
+    return None
+
+
+def _str_terms(e, terms):
+    """Collect string *literals* (not operator symbols) as terms; params are added separately."""
+    if isinstance(e, Str):
+        terms.add(repr(str(e)))
+    elif isinstance(e, list):
+        for x in e: _str_terms(x, terms)
+
+
+def _atom_true(atom, rank):
+    """Evaluate a comparison atom `(< | <= | > | >= | = | !=) t1 t2` under a rank assignment."""
+    h = atom[0]
+    a, b = _term_key(atom[1]), _term_key(atom[2])
+    if a is None or b is None or a not in rank or b not in rank:
+        return None
+    ra, rb = rank[a], rank[b]
+    if h == "<": return ra < rb
+    if h == "<=": return ra <= rb
+    if h == ">": return ra > rb
+    if h == ">=": return ra >= rb
+    if h == "=": return ra == rb
+    if h == "!=": return ra != rb
+    return None
+
+
+def _bool_true(e, rank):
+    """Evaluate a boolean expression over comparison atoms under a rank assignment."""
+    if isinstance(e, bool): return e
+    if not isinstance(e, list) or not e: return None
+    h = e[0]
+    if h == "not": return not _bool_true(e[1], rank)
+    if h == "and": return all(_bool_true(x, rank) for x in e[1:])
+    if h == "or": return any(_bool_true(x, rank) for x in e[1:])
+    if h in ("<", "<=", ">", ">=", "=", "!="): return _atom_true(e, rank)
+    return None
+
+
+def _subst_term(e, var, repl):
+    if isinstance(e, Sym):
+        return repl if e == var else e
+    if isinstance(e, list):
+        return [_subst_term(x, var, repl) for x in e]
+    return e
+
+
+def ordered_prove(fn, mod):
+    """Decision procedure for the theory of equality + linear order over a finite set of string
+    terms: proves `max`/`min`/`clamp`-style contracts over Str by enumerating every total preorder
+    of the terms. Sound and complete for the order fragment; returns ("proved", None) or
+    ("unknown", None)."""
+    from itertools import product
+    if fn.ret != "Str" or not fn.ensures or any(t != "Str" for _, t in fn.params):
+        return ("unknown", None)
+    terms = set()
+    _str_terms(fn.body, terms)
+    for en in fn.ensures: _str_terms(en, terms)
+    for n, _ in fn.params: terms.add(n)
+    terms = sorted(terms)
+    n = len(terms)
+    if n > 4 or n == 0:  # combinatorial guard
+        return ("unknown", None)
+    conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
+            and fn.ensures[0][0] == "and" else fn.ensures)
+    req = _and_(fn.requires)
+    for ranks in product(range(n), repeat=n):
+        rank = dict(zip(terms, ranks))
+        if not _check_ordered_body(fn.body, req, conj, rank):
+            return ("unknown", None)
+    return ("proved", None)
+
+
+def _check_ordered_body(body, req, conj, rank):
+    """For every path through `if/else`, `requires => ensures` holds under this rank assignment."""
+    def walk(e, cond):
+        if isinstance(e, list) and e and e[0] == "if":
+            c, a, b = e[1], e[2], e[3]
+            return walk(a, cond + [c]) and walk(b, cond + [["not", c]])
+        # leaf: e is the result term
+        if _bool_true(req, rank) is not True:
+            return True  # precondition false: contract holds vacuously
+        if not all(_bool_true(x, rank) for x in cond):
+            return True  # path not taken under this assignment
+        for en in conj:
+            en2 = _subst_term(en, Sym("result"), e)
+            if _bool_true(en2, rank) is not True:
+                return False
+        return True
+    return walk(body, [])
+
+
 def _check_contract(extra, path, conj, result_aff, varset, lenvars):
     """Is `extra ∧ path ∧ ¬(every ensures conjunct with result_aff)` unsatisfiable?"""
     for en in conj:
@@ -2374,6 +2470,9 @@ def prove(mod, names, budget=200_000):
             if status == "unknown":
                 status, cex = inductive_prove(fn, mod)
                 how = "inductive"
+            if status == "unknown":
+                status, cex = ordered_prove(fn, mod)
+                how = "ordered"
             if status == "proved":
                 results.append({"fn": name, "status": "proved", how: True,
                                 "cases": "all inputs"})

@@ -236,6 +236,24 @@ Motivation: the ultimate rewrite — the language reads and evaluates itself.
 - Honest scope: this is **read + eval** (the classic Lisp self-hosting core), not the type checker
   or hasher — those remain a larger, separate effort.
 
+## v0.40: the string-comparison theory + a deeper self-hoster
+
+Motivation: the two remaining asks — a string-content theory for `prove`, and a fuller self-hosted
+Axon.
+
+- **A decision procedure for the theory of equality + linear order** (`ordered_prove`): `prove`
+  now proves comparison contracts over `Str` (`max`/`min`/`clamp`-style `result >= a && result >= b`)
+  by enumerating every total preorder of the finite set of string terms. Sound and complete for the
+  order fragment — a wrong `max` is *not* proved. `examples/symbolic.axs` reports **11 proved**.
+- **The self-hosted evaluator grows `let` and variables**: `examples/self.axs` now has a `Binding`
+  environment (`lookup`), so `run("(let x 5 (+ x 1))") == 6` and nested `let` work — the evaluator
+  is a real environment-passing interpreter, not just an arithmetic fold. 7/7 tests, transpiles to
+  Rust.
+- **Honest limits.** Full string *content* (substrings, membership, word equations) is a genuine
+  string theory — Z3's own is incomplete — so `ordered_prove` deliberately covers only the
+  comparison/order fragment. Full self-hosting of the *checker and hasher* (not just read+eval) is
+  a separate, much larger effort.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

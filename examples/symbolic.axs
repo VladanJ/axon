@@ -43,3 +43,14 @@ ensures result == a.len() + b.len()
 fn concat_len(s: Str, t: Str) -> Int
 ensures result == s.len() + t.len()
 { (s + t).len() }
+
+// Order theory (v0.40): comparison contracts over Str are proved by enumerating every total
+// preorder of the terms (the theory of equality + linear order).
+fn max2_str(a: Str, b: Str) -> Str
+ensures result >= a && result >= b
+{ if a > b { a } else { b } }
+
+fn clamp_str(x: Str, lo: Str, hi: Str) -> Str
+requires lo <= hi
+ensures result >= lo && result <= hi
+{ if x < lo { lo } else if x > hi { hi } else { x } }
