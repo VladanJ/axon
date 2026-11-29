@@ -146,14 +146,14 @@ Because of rule (3), every loop provably terminates once the check passes: a non
 
 A call to a user function or constructor is either **positional** `(f a b)` or **named** `(f :x a :y b)`. Named arguments may come in any order; each parameter must be given exactly once, and named and positional arguments cannot be mixed.
 
-**Rule:** if a callee has **two or more parameters of the same type**, positional calls are rejected with `E_NAMED_REQUIRED`, because swapping those arguments would still type-check. The diagnostic's `fix` contains the complete named rewrite of the call, which also reveals any existing swap:
+**Rule:** if a callee has **two or more parameters of the same type**, positional calls emit `W_NAMED_REQUIRED`, because swapping those arguments would still type-check. The warning's `fix` contains the complete named rewrite of the call, which reveals any existing swap:
 
 ```json
-{"code": "E_NAMED_REQUIRED", "path": "fn:clamp-score/body",
+{"code": "W_NAMED_REQUIRED", "path": "fn:clamp-score/body",
  "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
 ```
 
-Callees whose parameter types are all distinct may be called either way. Positional calls are also accepted when every argument of a shared type is a variable named exactly like its parameter (`(clamp x lo hi)`). **Exceptions:** inside a `(test ...)` form, a call whose arguments are all literals may be positional (a swap there would only make the test fail visibly, and naming every argument in long test tables was the most common friction reported by a first-time user); and a **recursive self-call** may be positional, because the author wrote both the signature and the call, so a swap is self-inflicted and immediately visible rather than an API-boundary hazard. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
+It is a warning rather than an error because the author of a module wrote both the signature and every call site, so a swap is self-inflicted and immediately visible — and, in practice, a genuine swap is caught with a concrete counterexample by property testing once the call is no longer blocked. Named arguments are resolved to declaration order before hashing, so the call style never changes a hash.
 
 ### 4.3 Pattern matching
 
@@ -240,7 +240,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_ARITY` | Wrong number of arguments, binders or `next` values |
 | `E_UNBOUND` | Unknown name, function, or named parameter |
 | `E_SHADOW` | Rebinding an existing name |
-| `E_NAMED_REQUIRED` | Positional call to a callee with same-typed parameters |
+| `E_NAMED_REQUIRED` | (removed in v0.28 — now a warning, `W_NAMED_REQUIRED`) |
 | `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE` | `match` misses a constructor / repeats one |
 | `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
 | `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |

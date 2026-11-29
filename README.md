@@ -130,7 +130,7 @@ From `buggy.ax`, every defect comes back as structured, actionable JSON:
 {"fn": "average", "status": "counterexample", "input": {"xs": "(nil ?)"},
  "error": {"code": "E_REQUIRES", "message": "precondition of builtin 'div' violated: divisor != 0"}}
 
-{"code": "E_NAMED_REQUIRED", "path": "fn:clamp-score/body",
+{"code": "W_NAMED_REQUIRED", "path": "fn:clamp-score/body",
  "message": "'clamp' has several parameters of type Int; positional arguments could be swapped without a type error",
  "fix": "write (clamp :x s :lo 100 :hi 0)  (check that each value goes to the intended parameter)"}
 

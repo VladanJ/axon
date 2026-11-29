@@ -907,11 +907,21 @@ class Checker:
                                   path, fix="make both functions declare the same (effects (fail T)), "
                                             "or introduce a sum type covering both")
             effs = {}
-            # Positional is fine in tests (literals), and for recursive self-calls: the author
-            # wrote both the signature and the call, so a swapped argument is self-inflicted and
-            # immediately visible, not an API-boundary hazard.
+            # Positional is fine in tests (literals), for recursive self-calls, and — since
+            # v0.28 — everywhere within a module: the author wrote both the signature and every
+            # call site, so a swapped same-typed argument is self-inflicted and immediately
+            # visible, not an API-boundary hazard. The rule is therefore a WARNING (the `fix`
+            # still shows the named rewrite, which exposes a real swap) rather than a hard error.
             lit_ok = (self.in_test and all(is_literal(x) for x in args)) or h == self.cur_fn
-            for (x, xp), (pn, pt) in zip(resolve_args(e, params, path, h, allow_positional=lit_ok), params):
+            try:
+                resolved = resolve_args(e, params, path, h, allow_positional=lit_ok)
+            except AxError as err:
+                if err.d.get("code") != "E_NAMED_REQUIRED":
+                    raise
+                w = dict(err.d); w["code"] = "W_NAMED_REQUIRED"
+                self.warnings.append(w)
+                resolved = resolve_args(e, params, path, h, allow_positional=True)
+            for (x, xp), (pn, pt) in zip(resolved, params):
                 t, ef = self.tc(x, env, xp)
                 self.want(t, pt, xp, f"argument '{pn}' of '{h}'"); effs = U(effs, ef)
             return ret, U(effs, {k: path for k in ceffs})

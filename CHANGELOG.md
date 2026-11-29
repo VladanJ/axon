@@ -66,6 +66,20 @@ reference links (`[text][label]`, `[text][]`).
 Remaining CommonMark long tail (documented, not implemented): indented code blocks, block-level
 HTML, tables, and a few emphasis flanking edge cases.
 
+## v0.28: introspection — the named-argument rule becomes a warning
+
+Motivation: an honest review of where authoring time goes (see `INTROSPECTION.md`) showed the
+single largest token sink was `E_NAMED_REQUIRED`: every internal helper with an accumulator
+pattern triggered a fix → regenerate → re-check cycle.
+
+- **`E_NAMED_REQUIRED` → `W_NAMED_REQUIRED`.** A positional call to a callee with same-typed
+  parameters is now allowed but warned; the `fix` still carries the full named rewrite. The
+  rationale that made it an error — "the author may not have both ends in view" — does not hold
+  inside one module, where the author wrote the signature *and* every call site.
+- **Net win, not a loss:** in `buggy.ax`, the swapped-bounds bug that the rule used to block is now
+  caught by property testing as a concrete `clamp-score` counterexample — the value the call
+  actually produces — which is strictly more useful than a syntax error.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

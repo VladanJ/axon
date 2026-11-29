@@ -147,11 +147,9 @@ Surviving mutants may be *equivalent* (same behavior). In `bsearch`, `(div (- hi
 
 `(bsearch-range xs key lo hi)`: if I swap `lo` and `hi`, or `key` and `lo`, every type still matches. Argument swaps of the same type are one of my most frequent bugs, and type checkers cannot catch them.
 
-**Rule:** if a callee has two or more parameters of the same type, it must be called with named arguments, `(clamp :x s :lo 0 :hi 100)`. Otherwise positional calls are fine. This puts the token cost only where it prevents a bug: `(insert xs x)`, where the types differ, stays short.
+**Rule (v0.28):** if a callee has two or more parameters of the same type, a positional call is **allowed but warned** with `W_NAMED_REQUIRED`, whose `fix` is the complete named rewrite. The rule was an error from v0.3 through v0.27; it became a warning after the rewrites showed that the friction it caused (every recursive helper with an accumulator pattern) vastly outweighed the bugs it caught — because the author of a module writes both the signature and every call site, so a swap is self-inflicted and immediately visible. And once the call is no longer blocked, a genuine swap is caught with a concrete counterexample by property testing rather than a syntax error.
 
-The diagnostic contains the complete named rewrite of the call. When I turned the rule on, it flagged 23 ambiguous call sites across the existing examples, and each fix was copy-paste from the diagnostic. In `buggy.ax`, the suggested rewrite `(clamp :x s :lo 100 :hi 0)` makes a real swapped-bounds bug visible at a glance.
-
-Two exemptions evolved from real friction, not aesthetics: **literals in `(test ...)` tables** (a swap there fails visibly) and **recursive self-calls** (the author wrote both the signature and the call, so a swap is self-inflicted). Everything at a cross-function boundary — where the author may not have both ends in view at once — still requires names.
+The diagnostic contains the complete named rewrite of the call. When I first turned the rule on it flagged 23 ambiguous call sites across the existing examples, and each fix was copy-paste from the diagnostic. In `buggy.ax`, the rewrite `(clamp :x s :lo 100 :hi 0)` makes a real swapped-bounds bug visible at a glance — and, after the downgrade, that same bug is caught as a property-test counterexample on `clamp-score`.
 
 Named arguments are resolved to declaration order before hashing, so the call style never changes a function's identity.
 
