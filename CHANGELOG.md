@@ -4,6 +4,15 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.49: a CSV (RFC 4180) parser + serializer
+
+A fourth real rewrite, verified against Python's `csv` module.
+
+- **`examples/csv.axs`**: `csv_parse` (Str → List<List<Str>>) and `csv_serialize` (inverse),
+  handling quoted fields, escaped quotes (`""`), embedded commas/newlines, empty rows, and the
+  single-empty-field quoting quirk — **0 mismatches** against `csv.reader`/`csv.writer` over random
+  inputs. Transpiles to Rust and matches the interpreter (120 differential cases).
+
 ## v0.48: md4c link-destination parsing (nested parens, space rejection)
 
 Closing two more of the documented md4c gaps:
