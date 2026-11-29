@@ -153,6 +153,18 @@ copy-paste. This release adds type parameters on functions.
   a `Comparable` constraint (friction #3).
 - Generic functions are skipped by property testing (tested through their concrete call sites).
 
+## v0.34: the Comparable constraint (friction #3 fixed)
+
+Motivation: generics (v0.33) unblocked the shape algorithms, but `max`/`min`/`is-sorted` still
+needed to compare their type parameter, which bare generics cannot express.
+
+- **An implicit `Comparable` constraint.** The checker records, while checking a generic function's
+  body and contracts, which type parameters appear as operands of `<`/`>`/`<=`/`>=`. A call site
+  that binds such a parameter to anything other than `Int` or `Str` is rejected
+  (`E_TYPE: "…compares its type parameter 'T' (Bool); only Int and Str are comparable"`).
+- **`examples/stdlib.axs` is now 14 generic functions** (down from 84): `max2`, `min2`, `clamp`,
+  `max`, `min`, `sorted` are generic too, with the comparison constraint enforced at call sites.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

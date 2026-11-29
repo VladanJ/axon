@@ -64,9 +64,12 @@ with no `reverse`-wrapped helper, and `dedup` keeps the *first* occurrence.
 
 **Resolution (v0.33):** friction #1 is now fixed — **generic functions** (`fn f<T>(xs: List<T>)`)
 instantiate at call sites via unification, so the stdlib shrank from 84 to 20 functions (the 8
-shape algorithms are one `T`-generic function each). Remaining blockers: **friction #3** (a
-`Comparable` constraint for `max`/`min`/`is-sorted` to be generic) and **friction #4** (Str/List
-SMT theories for `prove`).
+shape algorithms are one `T`-generic function each).
+
+**Resolution (v0.34):** friction #3 is now fixed — an **implicit `Comparable` constraint**: the
+checker records which type parameters are compared, and a call site binding one to a non-Int/Str
+type is rejected. The stdlib is now **14 generic functions** (down from 84). The only remaining
+blocker is **friction #4** (Str/List SMT theories for `prove`).
 
 ## What this says about the language's ergonomics
 

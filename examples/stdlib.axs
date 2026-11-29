@@ -1,62 +1,7 @@
-// A stdlib written with generic functions. The 8 shape algorithms are one generic
-// function each (they used to be one per element type); only the comparison algorithms
-// stay monomorphic, pending a Comparable constraint (see INTROSPECTION.md friction #3).
+// A stdlib written entirely with generic functions. Comparison algorithms carry an
+// implicit Comparable constraint: a call site binding the compared type parameter to a
+// non-Int/Str type is rejected.
 module stdlib
-
-fn max2_int(a: Int, b: Int) -> Int
-ensures result >= a && result >= b
-domain a in 0..100
-domain b in 0..100
-{ if a > b { a } else { b } }
-
-fn min2_int(a: Int, b: Int) -> Int
-ensures result <= a && result <= b
-domain a in 0..100
-domain b in 0..100
-{ if a < b { a } else { b } }
-
-fn clamp_int(x: Int, lo: Int, hi: Int) -> Int
-requires lo <= hi
-ensures result >= lo && result <= hi
-domain x in 0..20
-domain lo in 0..10
-domain hi in 10..20
-{ if x < lo { lo } else if x > hi { hi } else { x } }
-
-fn max_int(xs: List<Int>) -> Int
-requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { max2_int(xs[0], max_int(xs.slice(1, xs.len()))) } }
-
-fn min_int(xs: List<Int>) -> Int
-requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { min2_int(xs[0], min_int(xs.slice(1, xs.len()))) } }
-
-fn sorted_int(xs: List<Int>) -> Bool
-{ if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { sorted_int(xs.slice(1, xs.len())) } }
-
-fn max2_str(a: Str, b: Str) -> Str
-ensures result >= a && result >= b
-{ if a > b { a } else { b } }
-
-fn min2_str(a: Str, b: Str) -> Str
-ensures result <= a && result <= b
-{ if a < b { a } else { b } }
-
-fn clamp_str(x: Str, lo: Str, hi: Str) -> Str
-requires lo <= hi
-ensures result >= lo && result <= hi
-{ if x < lo { lo } else if x > hi { hi } else { x } }
-
-fn max_str(xs: List<Str>) -> Str
-requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { max2_str(xs[0], max_str(xs.slice(1, xs.len()))) } }
-
-fn min_str(xs: List<Str>) -> Str
-requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { min2_str(xs[0], min_str(xs.slice(1, xs.len()))) } }
-
-fn sorted_str(xs: List<Str>) -> Bool
-{ if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { sorted_str(xs.slice(1, xs.len())) } }
 
 
 fn reverse<T>(xs: List<T>) -> List<T> {
@@ -99,6 +44,31 @@ fn dedup<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { cons(xs[0], dedup(remove(xs.slice(1, xs.len()), xs[0]))) }
 }
 
+fn max2<T>(a: T, b: T) -> T
+ensures result >= a && result >= b
+{ if a > b { a } else { b } }
+
+fn min2<T>(a: T, b: T) -> T
+ensures result <= a && result <= b
+{ if a < b { a } else { b } }
+
+fn clamp<T>(x: T, lo: T, hi: T) -> T
+requires lo <= hi
+ensures result >= lo && result <= hi
+{ if x < lo { lo } else if x > hi { hi } else { x } }
+
+fn max<T>(xs: List<T>) -> T
+requires xs.len() > 0
+{ if xs.len() == 1 { xs[0] } else { max2(xs[0], max(xs.slice(1, xs.len()))) } }
+
+fn min<T>(xs: List<T>) -> T
+requires xs.len() > 0
+{ if xs.len() == 1 { xs[0] } else { min2(xs[0], min(xs.slice(1, xs.len()))) } }
+
+fn sorted<T>(xs: List<T>) -> Bool {
+    if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { sorted(xs.slice(1, xs.len())) }
+}
+
 // ---- tests
 
 test rev: reverse([1, 2, 3]) == [3, 2, 1]
@@ -121,6 +91,12 @@ test drop: drop([1, 2, 3], 2) == [3]
 
 test count: count([1, 2, 1], 1) == 2
 
-test max2: max2_int(3, 7) == 7
+test max2: max2(3, 7) == 7
 
-test sorted: sorted_int([1, 2, 3]) && !sorted_int([3, 1])
+test max2_str: max2("a", "b") == "b"
+
+test clamp: clamp(12, 5, 10) == 10
+
+test max_list: max([3, 9, 5]) == 9
+
+test sorted: sorted([1, 2, 3]) && !sorted([3, 1])

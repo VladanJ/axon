@@ -1,50 +1,14 @@
 #!/usr/bin/env python3
-"""Generate examples/stdlib.axs: a stdlib now written with *generic* functions (type parameters).
-The shape algorithms (reverse, member, count, take, drop, append, remove, dedup) are each ONE
-generic function; only the comparison algorithms (max, min, clamp, is-sorted) remain monomorphic,
-because they need a `Comparable` constraint, which generics alone does not provide.
+"""Generate examples/stdlib.axs: a stdlib written entirely with *generic* functions. The shape
+algorithms (reverse, member, ...) are generic over any element type; the comparison algorithms
+(max, min, clamp, sorted) are generic too, with an implicit Comparable constraint: the checker
+records which type parameters are compared, and a call site that binds one to a non-Int/Str type
+is rejected.
 
 usage: python3 tools/gen_large.py > examples/stdlib.axs
 """
 import sys
 
-def dom(p, lo, hi):
-    return f"\ndomain {p} in {lo}..{hi}"
-
-# ---- comparison templates (monomorphic: need `>`, only Int/Str compare) ----
-def max2(suf, T):
-    d = dom("a", 0, 100) + dom("b", 0, 100) if T == "Int" else ""
-    return (f"fn max2_{suf}(a: {T}, b: {T}) -> {T}\n"
-            f"ensures result >= a && result >= b{d}\n"
-            f"{{ if a > b {{ a }} else {{ b }} }}\n")
-
-def min2(suf, T):
-    d = dom("a", 0, 100) + dom("b", 0, 100) if T == "Int" else ""
-    return (f"fn min2_{suf}(a: {T}, b: {T}) -> {T}\n"
-            f"ensures result <= a && result <= b{d}\n"
-            f"{{ if a < b {{ a }} else {{ b }} }}\n")
-
-def clamp(suf, T):
-    d = dom("x", 0, 20) + dom("lo", 0, 10) + dom("hi", 10, 20) if T == "Int" else ""
-    return (f"fn clamp_{suf}(x: {T}, lo: {T}, hi: {T}) -> {T}\n"
-            f"requires lo <= hi\nensures result >= lo && result <= hi{d}\n"
-            f"{{ if x < lo {{ lo }} else if x > hi {{ hi }} else {{ x }} }}\n")
-
-def list_max(suf, T):
-    return (f"fn max_{suf}(xs: List<{T}>) -> {T}\n"
-            f"requires xs.len() > 0\n"
-            f"{{ if xs.len() == 1 {{ xs[0] }} else {{ max2_{suf}(xs[0], max_{suf}(xs.slice(1, xs.len()))) }} }}\n")
-
-def list_min(suf, T):
-    return (f"fn min_{suf}(xs: List<{T}>) -> {T}\n"
-            f"requires xs.len() > 0\n"
-            f"{{ if xs.len() == 1 {{ xs[0] }} else {{ min2_{suf}(xs[0], min_{suf}(xs.slice(1, xs.len()))) }} }}\n")
-
-def is_sorted(suf, T):
-    return (f"fn sorted_{suf}(xs: List<{T}>) -> Bool\n"
-            f"{{ if xs.len() <= 1 {{ true }} else if xs[0] > xs[1] {{ false }} else {{ sorted_{suf}(xs.slice(1, xs.len())) }} }}\n")
-
-# ---- generic shape templates: one function each, over any element type ----
 GENERIC = '''
 fn reverse<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { reverse(xs.slice(1, xs.len())).push(xs[0]) }
@@ -85,20 +49,36 @@ fn remove<T>(xs: List<T>, x: T) -> List<T> {
 fn dedup<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { cons(xs[0], dedup(remove(xs.slice(1, xs.len()), xs[0]))) }
 }
+
+fn max2<T>(a: T, b: T) -> T
+ensures result >= a && result >= b
+{ if a > b { a } else { b } }
+
+fn min2<T>(a: T, b: T) -> T
+ensures result <= a && result <= b
+{ if a < b { a } else { b } }
+
+fn clamp<T>(x: T, lo: T, hi: T) -> T
+requires lo <= hi
+ensures result >= lo && result <= hi
+{ if x < lo { lo } else if x > hi { hi } else { x } }
+
+fn max<T>(xs: List<T>) -> T
+requires xs.len() > 0
+{ if xs.len() == 1 { xs[0] } else { max2(xs[0], max(xs.slice(1, xs.len()))) } }
+
+fn min<T>(xs: List<T>) -> T
+requires xs.len() > 0
+{ if xs.len() == 1 { xs[0] } else { min2(xs[0], min(xs.slice(1, xs.len()))) } }
+
+fn sorted<T>(xs: List<T>) -> Bool {
+    if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { sorted(xs.slice(1, xs.len())) }
+}
 '''
 
-COMP = [("int", "Int"), ("str", "Str")]
-COMP_T = [max2, min2, clamp, list_max, list_min, is_sorted]
-
-MOD = ["// A stdlib written with generic functions. The 8 shape algorithms are one generic\n"
-       "// function each (they used to be one per element type); only the comparison algorithms\n"
-       "// stay monomorphic, pending a Comparable constraint (see INTROSPECTION.md friction #3).\n"
-       "module stdlib\n"]
-
-for suf, T in COMP:
-    for fn in COMP_T:
-        MOD.append(fn(suf, T))
-MOD.append(GENERIC)
+MOD = ["// A stdlib written entirely with generic functions. Comparison algorithms carry an\n"
+       "// implicit Comparable constraint: a call site binding the compared type parameter to a\n"
+       "// non-Int/Str type is rejected.\nmodule stdlib\n", GENERIC]
 
 MOD.append("// ---- tests\n")
 MOD.append('test rev: reverse([1, 2, 3]) == [3, 2, 1]\n')
@@ -111,10 +91,14 @@ MOD.append('test dedup: dedup([1, 2, 1, 3]) == [1, 2, 3]\n')
 MOD.append('test take: take([1, 2, 3], 2) == [1, 2]\n')
 MOD.append('test drop: drop([1, 2, 3], 2) == [3]\n')
 MOD.append('test count: count([1, 2, 1], 1) == 2\n')
-MOD.append('test max2: max2_int(3, 7) == 7\n')
-MOD.append('test sorted: sorted_int([1, 2, 3]) && !sorted_int([3, 1])\n')
+MOD.append('test max2: max2(3, 7) == 7\n')
+MOD.append('test max2_str: max2("a", "b") == "b"\n')
+MOD.append('test clamp: clamp(12, 5, 10) == 10\n')
+MOD.append('test max_list: max([3, 9, 5]) == 9\n')
+MOD.append('test sorted: sorted([1, 2, 3]) && !sorted([3, 1])\n')
 
 if __name__ == "__main__":
     sys.stdout.write("\n".join(MOD))
+
 
 

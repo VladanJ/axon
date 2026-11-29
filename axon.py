@@ -693,6 +693,7 @@ class Checker:
         self.cur_fail_type = None
         self.cur_fn = None
         self.tparams = ()
+        self.compared = set()
         self.in_acquire = self.in_release = False
 
     def want(self, got, want, path, what):
@@ -982,6 +983,12 @@ class Checker:
                         raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
                     sub = s2
                 ret = subst(sub, ret)
+                compared = getattr(self.mod.fns[h], "compared", set()) if h in self.mod.fns else set()
+                for v in compared:
+                    b = sub.get(v)
+                    if b is not None and b not in ("Int", "Str"):
+                        raise AxError("E_TYPE", f"'{h}' compares its type parameter '{v}' ({tstr(b)}); "
+                                                "only Int and Str are comparable", path)
             return ret, U(effs, {k: path for k in ceffs})
         for i, a in enumerate(args, 1):
             if is_kw(a):
@@ -1008,6 +1015,10 @@ class Checker:
         if h in CMP:
             arity(2)
             if ts[0] == "Str": return sig(["Str", "Str"], "Bool")  # code-point order
+            if _has_var(ts[0]) or _has_var(ts[1]):
+                self.compared |= _vars_of(ts[0]) | _vars_of(ts[1])
+                self.want(ts[1], ts[0], P(2), f"both operands of '{h}'")
+                return "Bool", effs
             return sig(["Int", "Int"], "Bool")
         if h in LIB and h not in self.mod.fns:
             return self.lib_type(h, ts, effs, path, arity, sig)
@@ -1104,11 +1115,13 @@ class Checker:
         env = dict(fn.params)
         self.cur_fn = fn.name
         self.tparams = getattr(fn, "type_params", []) or []
+        self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
         t, effs = self.tc(fn.body, env, f"{p}/body")
         self.want(t, fn.ret, f"{p}/body", "return value")
+        fn.compared = self.compared
         extra = set(effs) - fn.effects
         if extra:
             k = sorted(extra)[0]

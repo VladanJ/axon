@@ -49,7 +49,7 @@
 - A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
 - The named-argument rule (§4.2) applies to constructors exactly as to functions.
 - Values compare structurally with `=` and print as `(Node (Leaf) 7 (Leaf))`.
-- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet.
+- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Str` is `E_TYPE`.
 
 ## 4. Expressions
 
