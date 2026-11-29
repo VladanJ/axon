@@ -32,3 +32,9 @@ ensures result == a.len() + b.len()
 fn cons_len(xs: List<Int>) -> Int
 ensures result == xs.len() + 1
 { cons(7, xs).len() }
+
+// Structural induction (v0.37): recursive length properties are proved by base case + induction
+// hypothesis on the tail call.
+fn append_len_rec(a: List<Int>, b: List<Int>) -> Int
+ensures result == a.len() + b.len()
+{ if a.len() == 0 { b.len() } else { 1 + append_len_rec(a.slice(1, a.len()), b) } }

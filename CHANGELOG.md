@@ -196,6 +196,21 @@ release narrows it for the *length* fragment of list reasoning.
   properties** (need a string theory). Those are the remaining part of friction #4 — a real SMT
   solver's job.
 
+## v0.37: structural induction over list length (friction #4, second step)
+
+Motivation: the length abstraction (v0.36) proved *non-recursive* length properties; the stdlib's
+recursive `append` still needed induction.
+
+- **Structural induction** for the pattern `f(xs, ...) = if len(xs) == 0 then BASE else
+  STEP(f(xs.slice(1), ...))`: `prove` checks the base case directly and the step with the induction
+  hypothesis (the tail call's `ensures`) as a constraint, both by Fourier–Motzkin. Sound by
+  construction — a wrong step (`2 + …` instead of `1 + …`) is *not* proved.
+- **Fixed a latent soundness bug in the symbolic prover**: `==` was encoded as a *disjunction*
+  (`a ≤ b ∨ b ≤ a`) instead of a *conjunction* (`a ≤ b ∧ b ≤ a`). This made `result == …` contracts
+  trivially satisfiable; the fix is essential before any `==`-using proof is trusted.
+- `append_len_rec` (recursive) is now **proved by induction**; `examples/symbolic.axs` reports
+  **8 proved** (7 symbolic + 1 inductive). The remaining part of friction #4 is a **string theory**.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

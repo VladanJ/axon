@@ -72,8 +72,12 @@ type is rejected. The stdlib is now **14 generic functions** (down from 84).
 
 **Resolution (v0.36):** friction #4 is *partially* addressed — **list-length abstraction**: `prove`
 represents a `List<Int>` parameter by its length and proves length properties (`double_len`,
-`append_len`, `cons_len`) for all inputs. What genuinely remains is **recursive list induction**
-and **string theory** — a real SMT solver's job, not a bounded increment.
+`append_len`, `cons_len`) for all inputs.
+
+**Resolution (v0.37):** friction #4 is addressed further — **structural induction** over list
+length proves recursive length properties (`append_len_rec`), and a latent `==` soundness bug in
+the symbolic prover was found and fixed. What genuinely remains is a **string theory** — a real SMT
+solver's job, not a bounded increment.
 
 ## What this says about the language's ergonomics
 

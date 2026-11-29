@@ -2060,7 +2060,7 @@ def _lin_lits(e, varset, lenvars=None):
         if h == "<=": return [[(cs, c)]]
         if h == ">": return [[(_scale(cs, -1), -c - 1)]]
         if h == ">=": return [[(_scale(cs, -1), -c)]]
-        if h == "=": return [[(cs, c)], [(_scale(cs, -1), -c)]]
+        if h == "=": return [[(cs, c), (_scale(cs, -1), -c)]]
         if h == "!=": return [[(cs, c - 1)], [(_scale(cs, -1), -c - 1)]]
     return None
 
@@ -2216,6 +2216,99 @@ def symbolic_prove(fn, mod):
 
 
 
+def _subst_expr(e, var, repl):
+    """Replace Sym(var) with `repl` everywhere in expression e."""
+    if isinstance(e, Sym):
+        return repl if e == var else e
+    if isinstance(e, list):
+        return [_subst_expr(x, var, repl) for x in e]
+    return e
+
+
+def _replace_tail_call(e, fname, xs, tail, ih):
+    """Replace the single self-call f(tail, ...) with `ih`; return (expr, count)."""
+    if isinstance(e, list) and e and e[0] == fname and len(e) >= 2 and e[1] == tail:
+        return ih, 1
+    if isinstance(e, list):
+        total, parts = 0, []
+        for x in e:
+            y, n = _replace_tail_call(x, fname, xs, tail, ih)
+            total += n; parts.append(y)
+        return parts, total
+    return e, 0
+
+
+def inductive_prove(fn, mod):
+    """Structural induction over a single List<Int> parameter, for the length fragment. Handles the
+    exact pattern `f(xs, ...) = if len(xs) == 0 then BASE else STEP(f(xs.slice(1), ...))` and proves
+    length properties via base case + induction hypothesis. Returns ("proved", None) or
+    ("unknown", None); never a false "proved"."""
+    if fn.ret != "Int" or not fn.ensures:
+        return ("unknown", None)
+    if any(t not in ("Int", ("List", "Int")) for _, t in fn.params):
+        return ("unknown", None)
+    list_params = [n for n, t in fn.params if t == ("List", "Int")]
+    body = fn.body
+    if not (isinstance(body, list) and len(body) == 4 and body[0] == "if"):
+        return ("unknown", None)
+    cond, base, step = body[1], body[2], body[3]
+    # detect the inducted list parameter from the base condition `len(xs) == 0`
+    xs = None
+    if (isinstance(cond, list) and cond[0] == "=" and cond[2] == 0 and isinstance(cond[1], list)
+            and cond[1][0] == "len" and isinstance(cond[1][1], Sym) and cond[1][1] in list_params):
+        xs = cond[1][1]
+    if xs is None:
+        return ("unknown", None)
+    tail = ["slice", Sym(xs), 1, ["len", Sym(xs)]]
+    ih = Sym("$ih$")
+    replaced, n_calls = _replace_tail_call(step, fn.name, xs, tail, ih)
+    if n_calls != 1:
+        return ("unknown", None)
+    lenvars = {n: Sym(f"$len${n}") for n in list_params}
+    varset = set(n for n, t in fn.params if t == "Int") | set(lenvars.values()) | {ih}
+    req = _lin_lits(_and_(fn.requires), varset, lenvars)
+    if req is None:
+        return ("unknown", None)
+    conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
+            and fn.ensures[0][0] == "and" else fn.ensures)
+    # base case: len(xs) == 0
+    base_aff = _aff(base, varset, lenvars)
+    if base_aff is None:
+        return ("unknown", None)
+    zero = _lin_lits(["=", ["len", Sym(xs)], 0], varset, lenvars)
+    if not _check_contract(req, zero, conj, base_aff, varset, lenvars):
+        return ("unknown", None)
+    # step case: len(xs) >= 1, induction hypothesis for the tail call
+    step_aff = _aff(replaced, varset, lenvars)
+    if step_aff is None:
+        return ("unknown", None)
+    pos = _lin_lits([">=", ["len", Sym(xs)], 1], varset, lenvars)
+    ih_ensures = [_subst_result(_subst_expr(en, Sym(xs), tail), (0, {ih: 1})) for en in fn.ensures]
+    ih_lit = _lin_lits(_and_(ih_ensures), varset, lenvars)
+    if ih_lit is None or not _check_contract(req + pos, ih_lit, conj, step_aff, varset, lenvars):
+        return ("unknown", None)
+    return ("proved", None)
+
+
+def _check_contract(extra, path, conj, result_aff, varset, lenvars):
+    """Is `extra ∧ path ∧ ¬(every ensures conjunct with result_aff)` unsatisfiable?"""
+    for en in conj:
+        en2 = _subst_result(en, result_aff)
+        en2lit = _lin_lits(en2, varset, lenvars)
+        if en2lit is None:
+            return False
+        neg = _neg(en2lit)
+        if neg is None:
+            return False
+        for rextra in extra:
+            for palt in path:
+                for nalt in neg:
+                    if not _fm_unsat(rextra + palt + nalt):
+                        return False
+    return True
+
+
+
 # ---------------------------------------------------------------- proof (bounded exhaustive)
 
 
@@ -2269,11 +2362,15 @@ def prove(mod, names, budget=200_000):
         bounds = _domain_bounds(fn)
         if bounds is None:
             status, cex = symbolic_prove(fn, mod)
+            how = "symbolic"
+            if status == "unknown":
+                status, cex = inductive_prove(fn, mod)
+                how = "inductive"
             if status == "proved":
-                results.append({"fn": name, "status": "proved", "symbolic": True,
-                                "cases": "all integers"})
+                results.append({"fn": name, "status": "proved", how: True,
+                                "cases": "all inputs"})
             elif status == "refuted":
-                results.append({"fn": name, "status": "refuted", "symbolic": True, **cex})
+                results.append({"fn": name, "status": "refuted", how: True, **cex})
             else:
                 results.append({"fn": name, "status": "unbounded",
                                 "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"})
