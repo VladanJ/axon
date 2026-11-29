@@ -282,6 +282,14 @@ write `18446744073709551615` instead of `0xffffffffffffffff`).
   **0 mismatches over 500 random strings** against Python's `zlib.crc32`/`zlib.adler32`, and the
   published FNV vectors (`fnv1a("hello") == 0xa430d84680aabd0b`).
 
+## v0.43: SHA-256
+
+Motivation: continue the bitwise-rewrite thread with a real cryptographic hash.
+
+- **`examples/sha256.axs`**: SHA-256 (FIPS 180-4) — message padding, 64-word schedule, 64 rounds —
+  using the new bitwise operators and hex literals. **100/100 vs `hashlib.sha256`** (including
+  multi-block inputs), and the NIST vectors for `""`, `"abc"`, and the two-block case.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
