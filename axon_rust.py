@@ -164,6 +164,17 @@ pub fn ax_code(s: &str) -> i64 {{
     let mut it = s.chars();
     match (it.next(), it.next()) {{ (Some(c), None) => c as i64, _ => ax_str_fail("code", "str-len = 1") }}
 }}
+pub fn ax_codes(s: &str) -> Rc<Vec<i64>> {{ Rc::new(s.chars().map(|c| c as i64).collect()) }}
+pub fn ax_text(xs: &[i64]) -> Rc<str> {{
+    let mut out = String::new();
+    for &x in xs {{
+        match u32::try_from(x).ok().and_then(char::from_u32) {{
+            Some(c) => out.push(c),
+            None => ax_str_fail("text", "all codes are Unicode scalar values"),
+        }}
+    }}
+    Rc::from(out)
+}}
 pub fn ax_quot(a: i64, b: i64) -> i64 {{
     if b == 0 {{ panic!("precondition of builtin 'quot' violated: divisor != 0"); }}
     a / b  // Rust division truncates toward zero

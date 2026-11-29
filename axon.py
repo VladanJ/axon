@@ -308,6 +308,10 @@ STR_BUILTINS = {
                      lambda s, sub: [s.find(sub)] if s.find(sub) >= 0 else []),
     "str-trim": (["Str"], "Str", None, lambda s: s.strip(" ")),
     "code": (["Str"], "Int", lambda s: (len(s) == 1, "str-len = 1"), lambda s: ord(s)),
+    "codes": (["Str"], ("List", "Int"), None, lambda s: [ord(c) for c in s]),
+    "text": ([("List", "Int")], "Str",
+             lambda xs: (all(_scalar(x) for x in xs), "all codes are Unicode scalar values"),
+             lambda xs: ''.join(chr(x) for x in xs)),
 }
 
 

@@ -4,6 +4,19 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.47: `codes`/`text` builtins + a UTF-8 codec
+
+The fourth module to need a string↔code-point bridge made the DRY case decisive: `checksum`,
+`sha256`, and `base64` each hand-rolled the same `codes` helper. Added it as builtins.
+
+- **`codes`** (Str → List<Int>) and **`text`** (List<Int> → Str, validating Unicode scalars), added
+  across checker, interpreter, Rust backend, and SPEC. The three crypto/encoding modules dropped
+  their local `codes` copies.
+- **`examples/utf8.axs`**: UTF-8 (RFC 3629) encode + decode — the byte-level bridge that completes
+  the encoding thread (checksum → SHA-256 → base64 → UTF-8). **0 mismatches** against Python's
+  `str.encode`/`bytes.decode` over random Unicode strings, and the fixed vectors for 2/3/4-byte
+  sequences. The decode is total (best-effort) over any byte list.
+
 ## v0.46: md4c escaping fixes (found by differential fuzzing)
 
 The md4c rewrite was verified "83/83" on its construct corpus, but that corpus never exercised

@@ -2,10 +2,6 @@
 // Verified against Python's zlib.crc32 / zlib.adler32 and the published FNV test vectors.
 module checksum
 
-fn codes(s: Str) -> List<Int> {
-    if s.len() == 0 { [] } else { cons(s[0].code(), codes(s.slice(1, s.len()))) }
-}
-
 // ---- CRC-32 (reflected, polynomial 0xEDB88320, init/final ~0) ----
 fn crc32(bytes: List<Int>) -> Int { crc32_acc(bytes, 0, 0xffffffff) }
 

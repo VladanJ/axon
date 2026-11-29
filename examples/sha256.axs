@@ -4,10 +4,6 @@ module sha256
 fn mask32(x: Int) -> Int { x & 0xffffffff }
 fn rotr(x: Int, n: Int) -> Int { (shr(x, n) | shl(x, 32 - n)) & 0xffffffff }
 
-fn codes(s: Str) -> List<Int> {
-    if s.len() == 0 { [] } else { cons(s[0].code(), codes(s.slice(1, s.len()))) }
-}
-
 fn h0() -> List<Int> { [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19] }
 
 fn k(i: Int) -> Int {

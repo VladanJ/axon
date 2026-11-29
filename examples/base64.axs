@@ -10,8 +10,6 @@ fn b64_val_loop(c: Str, i: Int) -> Int {
     else { b64_val_loop(c, i + 1) }
 }
 
-fn codes(s: Str) -> List<Int> { if s.len() == 0 { [] } else { cons(s[0].code(), codes(s.slice(1, s.len()))) } }
-
 // ---- encode ----
 fn b64_encode(bytes: List<Int>) -> Str { enc_triples(bytes) }
 

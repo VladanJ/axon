@@ -102,6 +102,8 @@
 | `pop` | (List T) → (List T) | list not empty | Without the last element; in place in Rust when uniquely owned |
 | `slice` | (List T) Int Int → (List T) | 0 ≤ from ≤ to ≤ len | Elements `from .. to-1` |
 | `code` | Str → Int | str-len = 1 | Character code: `(code "a")` = 97 |
+| `codes` | Str → (List Int) | | All code points of the string, in order |
+| `text` | (List Int) → Str | every element a Unicode scalar value | A string from a list of code points (inverse of `codes`) |
 | `str-index-of` | Str Str → (List Int) | | Code-point index of the first occurrence, or empty |
 | `str-trim` | Str → Str | | Removes leading/trailing U+0020 spaces only |
 | `min`, `max` | Int Int → Int | | |
