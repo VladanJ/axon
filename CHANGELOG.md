@@ -4,15 +4,21 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
-## v0.50: a JSON serializer over a recursive sum type
+## v0.50: a JSON serializer + parser over a recursive sum type
 
 Demonstrates that Axon's sum types are (mutually) recursive and can model self-referential data.
 
 - **`examples/json.axs`**: a `Json` type (`JNull/JBool/JInt/JStr/JList/JObj`) with a `Pair` helper —
-  mutually recursive, both type-check — and `json_serialize` (correct `\"`/`\\`/`\n`/`\t`/`\r`/
-  `\u00xx` escaping). **0 mismatches** against Python's `json.dumps` (compact separators,
-  `ensure_ascii=False`) over 300 random nested values, and it transpiles to Rust (42 differential
-  cases, 0 mismatches).
+  mutually recursive, both type-check — plus `json_serialize` (correct `\"`/`\\`/`\n`/`\t`/`\r`/
+  `\u00xx` escaping) and `json_parse` (a recursive-descent parser using a `Read(val, next)` sum type
+  as the "value + rest" cursor, `Option` for errors, strict number grammar — no leading zeros).
+  **0 mismatches** against Python's `json.dumps`/`json.loads` (compact separators, `ensure_ascii=False`,
+  integer JSON only — no `Float`) over 300+400 random values, and it transpiles to Rust (150
+  differential cases, 0 mismatches).
+
+Note: this rewrite surfaced a real friction — the surface `match` has no catch-all arm and no nested
+constructor patterns (`Some(R(v, n))`), so destructuring a `Some` of a sum type needs an extra
+`match`. A nested-pattern or catch-all extension is a candidate language improvement.
 
 ## v0.49: a CSV (RFC 4180) parser + serializer
 
