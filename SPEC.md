@@ -77,10 +77,14 @@
 
 | Name | Signature | Precondition | Effect |
 |---|---|---|---|
-| `+`, `*` | Int Int Int... → Int | | Variadic (2 or more arguments) |
+| `+` | Int Int Int... → Int; Str Str... → Str; (List T) (List T)... → (List T) | | Variadic (2+): adds Ints, concatenates strings, concatenates lists |
+| `*` | Int Int Int... → Int | | Variadic (2 or more) |
 | `-` | Int Int → Int | | |
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
 | `quot rem` | Int Int → Int (truncating, like C/Rust) | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
+| `& \| ^ << >>` | Int Int → Int | | Bitwise and / or / xor / shift-left / shift-right. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
+| `~` | Int → Int | | Bitwise not |
+| `shl shr` | Int Int → Int | 0 ≤ shift < 64 | Surface names for `<<`/`>>` |
 | `< <= > >=` | Int Int → Bool | | |
 | `=` | T T → Bool | | |
 | `and`, `or` | Bool Bool Bool... → Bool | | Variadic (2 or more), short-circuit |
@@ -120,7 +124,7 @@
 `find` (→ `(Option Int)`; lists and substrings), `sort` (Int or Str lists), `reverse`, `sum`, `chars`, `split`,
 `join`, `trim`, `starts_with`, `ends_with`, `upper`, `lower`, `parse_int` (→ `(Option Int)`), `is_digit`,
 `is_alpha`, `is_space`, `is_upper`, `is_lower` (ASCII), `to_str`, `unwrap_or`, `is_some`, `is_none`, `abs`.
-`len`, `get` and `slice` also accept strings (code points); `+` concatenates strings; `< <= > >=` compare
+`len`, `get` and `slice` also accept strings (code points); `+` concatenates strings and lists; `< <= > >=` compare
 strings by code point; `range` also takes `(range a b)`.
 
 Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or forall exists`), `_`, `unit` and `result` are reserved.

@@ -83,6 +83,34 @@ abstraction** proves `concat_len` (and the list/string length fragment generally
 string *content* (comparison, substrings, membership): a full string *theory*, which is a real SMT
 solver's job — the one piece of friction #4 that a bounded increment cannot honestly provide.
 
+## Update (v0.41–v0.45): the bitwise/crypto rewrites — a second round of findings
+
+Rewriting stb_ds's hash map, then CRC-32/Adler-32/FNV-1a, SHA-256, and base64 surfaced a fresh
+batch of frictions, all in the *primitive operators* rather than the type system:
+
+1. **No bitwise operators.** `stbds_hash_string` (FNV rotate + Thomas Wang mix) cannot be written
+   at all without `& | ^ ~ shl shr`. **Fix (v0.41):** added across checker, interpreter, surface,
+   and Rust backend. `>>` collides with `List<List<Str>>` in the surface lexer (the C++
+   tokenization problem), so the surface spells shifts `shl`/`shr`.
+2. **Hex literals.** A checksum/crypto module is wall-to-wall bit masks; decimal masks are
+   unreadable and error-prone. **Fix (v0.42):** `0x…`/`0X…` in both lexers.
+3. **`+` doesn't concatenate lists.** I reached for `xs + ys` twice — SHA-256's padding and
+   base64's decode loop — and hit `E_TYPE: expected Int, got (List Int)` both times, because the
+   runtime already allowed it but the *checker* didn't. **Fix (v0.45):** `+` is polymorphic
+   (Int / Str / List), matching Python.
+4. **The Rust backend had a gap the interpreter didn't.** It handled `& | ^ << >>` but not the
+   surface names `shl`/`shr`, so transpiling any bitwise module crashed; and negative shift counts
+   leaked Python's `ValueError` out of the interpreter. **Fix (v0.45):** `shl`/`shr` emitted,
+   shifts guarded with `E_REQUIRES (0 <= shift < 64)`.
+5. **Not fixed (deliberate):** the Rust backend maps `Int` → `i64`, so 64-bit *unsigned* constants
+   (FNV-1a's `0xcbf29ce484222325`) are rejected with `E_RUST_RANGE`. The checksum rewrite is
+   interpreter-only for that one hash. This is the documented boundary in `RUST_BACKEND.md`, not a
+   bug — unbounded `Int` in Rust needs `i128`/bignum, a larger design decision.
+
+The pattern is the same as v0.28/v0.31: **real code surfaces missing primitives faster than any
+introspection can.** Two rewrites found the same list-concat gap; three modules hand-roll the same
+`codes` (Str → code-point list) helper, which is a candidate for a future `codes`/`text` builtin.
+
 ## What this says about the language's ergonomics
 
 The named-arg rule is the instructive case. It was added to prevent a real class of bug (swapped

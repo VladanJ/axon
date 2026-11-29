@@ -92,8 +92,9 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 
 | Syntax | Meaning |
 |---|---|
-| `+ - *` | Integer arithmetic; `+` also concatenates strings |
+| `+ - *` | Integer arithmetic; `+` also concatenates strings and lists |
 | `/ %` | Integer division and remainder **truncating toward zero**, like Rust/C. Floor versions: `div(a, b)`, `mod(a, b)` |
+| `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63) |
 | `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
 | `&& \|\| !` | Boolean logic (short-circuit) |
 | `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
