@@ -99,8 +99,17 @@ renderer's in-place buffer writes into concatenation.
 setext headings, thematic breaks, fenced code, multi-line block quotes, ordered/unordered lists
 (with nesting), and the complete inline parser (backslash escapes, code spans, emphasis/strong/
 triple, links, reference links, images, autolinks, raw HTML, hard breaks, per-character entities) —
-verified **83/83 exact** against the compiled md4c. Out of scope for now is CommonMark's remaining
-long tail: indented code blocks, block-level HTML, tables, and a few emphasis flanking edge cases.
+verified **83/83 exact** against the compiled md4c on a hand-built construct corpus.
 
-Two honest divergences are documented in the changelog: `&#0;` (null → U+FFFD per the spec) and `'`
-(md4c/CommonMark leaves it unescaped; Python's `html.escape` does not — the port follows md4c).
+**Honest caveat (found later, fixed in v0.46):** the 83-construct corpus never exercised quotes,
+backslashes, or URL special characters. Differential *fuzzing* against the compiled `md2html` binary
+found real escaping bugs — single quotes (`it's` → `it&#x27;s`), backslash-only-escapes-punctuation,
+URL percent-encoding, and backslash-newline hard breaks — now fixed, with the 83/83 corpus still
+passing and fuzz mismatches reduced from 134/400 to 26/400. The remaining mismatches are deeper
+CommonMark rules not yet implemented: nested-paren link destinations, space-in-URL rejection,
+empty/nested code spans, indented code blocks, block-level HTML, tables, and a few list/emphasis
+flanking edge cases.
+
+One honest divergence remains documented in the changelog: `&#0;` (null → U+FFFD per the spec).
+(An earlier revision of this document claimed `'` was left unescaped "because md4c leaves it
+unescaped" — that was wrong, and the fuzzing exposed it; the port now matches md4c exactly.)

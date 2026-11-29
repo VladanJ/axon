@@ -12,7 +12,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`): how to write Axon day to day |
 | [SPEC.md](./SPEC.md) | Core language reference: grammar, types, effects, contracts, hashing, error format, CLI |
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
-| [axon.py](./axon.py) | Reference implementation (~1,150 lines of Python, no dependencies) |
+| [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon: loop, recursive and buggy versions) |
@@ -160,6 +160,15 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   step; see DESIGN.md §6 and §16.
 - Sum types exist, but without type parameters; functions may be generic (`fn f<T>(...)`, v0.33). There are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
+- The md4c rewrite (`examples/md4c_text.axs`) is exact on its 83-construct corpus, but differential
+  fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are
+  now fixed; ~26/400 fuzz inputs still diverge on deeper CommonMark rules (nested-paren URLs,
+  empty/nested code spans, block-level HTML, tables, some list/emphasis edge cases). See REWRITE.md.
+- Strings are immutable and concatenation (`s1 + s2`) copies, so a renderer that appends in a loop
+  is O(n²). There is no rope or string-builder yet — the one friction flagged from the very first
+  rewrite and still open.
+- The string↔code-point bridge (`codes`/`text`) is not a builtin; three example modules hand-roll
+  the same helper. It is a candidate for a future builtin, not yet added.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
 - Mutual recursion falls back to name-based hashing.
 
