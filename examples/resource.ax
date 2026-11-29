@@ -7,6 +7,6 @@
   (doc "Number of code points in a file, read through a scoped resource.")
   (body (with-resource f (open path) (str-len (read f)) (close f))))
 
-(fn cat (params (path Str)) (returns Str) (effects io)
+(fn read-file (params (path Str)) (returns Str) (effects io)
   (doc "The contents of a file.")
   (body (with-resource f (open path) (read f) (close f))))

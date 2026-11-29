@@ -1010,8 +1010,10 @@ class Checker:
 
         if h in ("+", "*", "and", "or"):  # variadic, at least 2 arguments
             if len(args) < 2: raise AxError("E_ARITY", f"'{h}' takes 2 or more arguments, got {len(args)}", path)
-            want = "Int" if h in ("+", "*") else "Bool"
-            if h == "+" and ts[0] == "Str": want = "Str"  # string concatenation
+            want = "Int"
+            if h in ("and", "or"): want = "Bool"
+            elif h == "+" and ts[0] == "Str": want = "Str"  # string concatenation
+            elif h == "+" and isinstance(ts[0], tuple) and ts[0][0] == "List": want = ts[0]  # list concatenation
             for i, t in enumerate(ts): self.want(t, want, P(i + 1), f"argument {i + 1} of '{h}'")
             return want, effs
         if h in ARITH or h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
@@ -1311,10 +1313,11 @@ class Interp:
         if h == "&": return a[0] & a[1]
         if h == "|": return a[0] | a[1]
         if h == "^": return a[0] ^ a[1]
-        if h == "<<": return a[0] << a[1]
-        if h == ">>": return a[0] >> a[1]
-        if h == "shl": return a[0] << a[1]
-        if h == "shr": return a[0] >> a[1]
+        if h in ("<<", ">>", "shl", "shr"):
+            if not 0 <= a[1] < 64:
+                raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: 0 <= shift < 64",
+                              path, args=[dshow(x) for x in a], fix="keep the shift count in 0..63")
+            return (a[0] << a[1]) if h in ("<<", "shl") else (a[0] >> a[1])
         if h == "~": return ~a[0]
         if h == "=": return a[0] == a[1]
         if h == "concat": return a[0] + a[1]

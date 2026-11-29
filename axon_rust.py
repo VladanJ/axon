@@ -447,10 +447,18 @@ class RustGen:
             return f"(match {scrut} {{ {st[1]}::{cname}({', '.join(vs)}) => {get} }})", ft
         if h in HOF and h not in self.mod.fns: return self.emit_hof(e, env, mv)
         if h in LIB and h not in self.mod.fns: return self.emit_lib(e, env, mv)
-        if h == "+" and self.ref(e[1], env, mv)[1] == "Str":  # string concatenation
-            acc = self.ref(e[1], env, mv)[0]
-            for x in e[2:]: acc = f"&ax_concat({acc}, {self.ref(x, env, mv)[0]})"
-            return acc[1:], "Str"
+        if h == "+":
+            t1 = self.ref(e[1], env, mv)[1]
+            if isinstance(t1, tuple) and t1[0] == "List":  # list concatenation
+                acc, t = E(e[1])
+                for x in e[2:]:
+                    c, _ = E(x)
+                    acc = f"ax_cat({acc}, {c})"
+                return acc, t
+            if t1 == "Str":  # string concatenation
+                acc = self.ref(e[1], env, mv)[0]
+                for x in e[2:]: acc = f"&ax_concat({acc}, {self.ref(x, env, mv)[0]})"
+                return acc[1:], "Str"
         if h in ARITH: return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", "Int"
         if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h == "last":
@@ -469,6 +477,8 @@ class RustGen:
         if h in PARTIAL: return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h in CMP: return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Bool"
         if h in ("&", "|", "^", "<<", ">>"): return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Int"
+        if h == "shl": return f"({E(e[1])[0]} << {E(e[2])[0]})", "Int"
+        if h == "shr": return f"({E(e[1])[0]} >> {E(e[2])[0]})", "Int"
         if h == "~": return f"(!{E(e[1])[0]})", "Int"
         if h == "=":
             (a, _), (b, _) = self.ref(e[1], env, mv), self.ref(e[2], env, mv)
