@@ -223,6 +223,19 @@ Motivation: the length abstraction covered lists; the same idea applies to strin
   properties** (lexicographic comparison, substrings, membership) — that is a string *theory*, the
   kind only a full SMT backend (Z3) provides.
 
+## v0.39: self-hosting — Axon's reader and evaluator, in Axon
+
+Motivation: the ultimate rewrite — the language reads and evaluates itself.
+
+- **`examples/self.axs`**: Axon's **S-expression reader** (tokenizer + parser, with `Sexp` =
+  `SNum | SSym | SList`) and a small **evaluator** (arithmetic, `if`, `min`/`max`), written in Axon
+  surface syntax. `run("(+ 1 (* 2 3))") == 7`. This is the `read`/`eval` heart of a self-hosted Axon:
+  the same code parses the language's own form.
+- **Transpiles to Rust** (`ok: true`) — the recursive `Sexp` type, exhaustive `match`, and the
+  reader all compile through the existing backend.
+- Honest scope: this is **read + eval** (the classic Lisp self-hosting core), not the type checker
+  or hasher — those remain a larger, separate effort.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
