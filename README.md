@@ -15,7 +15,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, benchmark |
-| [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon: loop, recursive and buggy versions) |
+| [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
 | [CASE_STUDY.md](./CASE_STUDY.md) | A legacy date/text module rewritten in Axon: check → test → prove → mutate → equivalence oracle, and what 5k lines would need |
 | [STUDY.md](./STUDY.md) | A synthetic 720-function / 5,000-line study: does the toolchain scale, and how many planted bugs each tier catches |
@@ -158,7 +158,13 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   fragment — a **symbolic prover** (`prove` proves unbounded-`Int` functions by Fourier–Motzkin over
   affine forms). A full SMT backend (non-linear arithmetic, Str/List theories) is the intended next
   step; see DESIGN.md §6 and §16.
-- Sum types exist, but without type parameters; functions may be generic (`fn f<T>(...)`, v0.33). There are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
+- Sum types and records (single-constructor types with named fields) exist, including **recursive and
+  mutually recursive** types (see `examples/json.axs`), but sum types have no type parameters;
+  functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
+  *values* — lambdas work only as the final argument of `map filter fold any all count position`.
+  Iteration uses a verified `loop` form; there is no mutation.
+- There is no `Float` type (integers only), so the JSON example models numbers as `Int`. This is the
+  main gap for a general-purpose JSON/numeric library.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - The md4c rewrite (`examples/md4c_text.axs`) is exact on its 83-construct corpus, but differential
   fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are
