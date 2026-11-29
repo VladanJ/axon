@@ -282,6 +282,27 @@ write `18446744073709551615` instead of `0xffffffffffffffff`).
   **0 mismatches over 500 random strings** against Python's `zlib.crc32`/`zlib.adler32`, and the
   published FNV vectors (`fnv1a("hello") == 0xa430d84680aabd0b`).
 
+## v0.44: base64
+
+Motivation: complete the encoding thread (checksum, SHA-256) with the last classic binary↔text codec.
+
+- **`examples/base64.axs`**: RFC 4648 base64 encode + decode. **0 mismatches over 300 random byte
+  strings** against Python's `base64`, plus the fixed vectors for `"hello"`/`"hi"`/the quick-brown-fox.
+
+## v0.45: polymorphic `+`, and bitwise fixes the rewrites surfaced
+
+Two real frictions came out of the crypto/encoding rewrites, both now fixed:
+
+- **`+` now concatenates lists** (as well as Ints and strings), matching Python's semantics. The
+  rewrites kept reaching for `xs + ys` and hitting `E_TYPE: expected Int, got (List Int)` — twice
+  (SHA-256's padding, base64's decode loop). Checker, interpreter, and Rust backend (`ax_cat`).
+- **Rust backend was missing `shl`/`shr`** — it handled `& | ^ << >>` but not the surface names,
+  so transpiling any module that used them crashed with `callee_params` → `None`. Added.
+- **Interpreter shifts now guard the shift count** (`0 <= shift < 64`, `E_REQUIRES`) instead of
+  leaking Python's `ValueError: negative shift count` out of `shr`/`shl`/`<<`/`>>`.
+- **`examples/resource.ax`**: its `cat` (file reader) collided with the `cat` builtin (v0.32);
+  renamed to `read-file` so it loads again.
+
 ## v0.43: SHA-256
 
 Motivation: continue the bitwise-rewrite thread with a real cryptographic hash.
