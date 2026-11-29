@@ -4,6 +4,306 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.46: md4c escaping fixes (found by differential fuzzing)
+
+The md4c rewrite was verified "83/83" on its construct corpus, but that corpus never exercised
+quotes, backslashes, or URL special characters. Fuzzing against the compiled `md2html` binary found
+real bugs, all now fixed (83/83 corpus still passes):
+
+- **Single quotes in text were not escaped** — `it's` rendered as `it's` instead of md4c's
+  `it&#x27;s`. This is the most damaging: it affected *every apostrophe* in rendered text.
+- **Backslashes were mishandled** — `a\b` lost the backslash (rendered `ab`); a backslash should
+  only escape ASCII punctuation and otherwise stay literal.
+- **URLs were HTML-escaped instead of percent-encoded** — link destinations like `a'b` rendered
+  `href="a'b"` instead of `href="a%27b"`; special characters now use `%XX` (and `&` → `&amp;`).
+- **Backslash-newline was not a hard break** — `\` at end of line now renders `<br>`.
+
+Remaining fuzz gaps (documented, not yet implemented) are deeper CommonMark rules: nested-paren
+link destinations, space-in-URL rejection, empty/nested code spans, and some list/emphasis
+edge cases.
+
+## v0.45: polymorphic `+`, and bitwise fixes the rewrites surfaced
+
+Two real frictions came out of the crypto/encoding rewrites, both now fixed:
+
+- **`+` now concatenates lists** (as well as Ints and strings), matching Python's semantics. The
+  rewrites kept reaching for `xs + ys` and hitting `E_TYPE: expected Int, got (List Int)` — twice
+  (SHA-256's padding, base64's decode loop). Checker, interpreter, and Rust backend (`ax_cat`).
+- **Rust backend was missing `shl`/`shr`** — it handled `& | ^ << >>` but not the surface names,
+  so transpiling any module that used them crashed with `callee_params` → `None`. Added.
+- **Interpreter shifts now guard the shift count** (`0 <= shift < 64`, `E_REQUIRES`) instead of
+  leaking Python's `ValueError: negative shift count` out of `shr`/`shl`/`<<`/`>>`.
+- **`examples/resource.ax`**: its `cat` (file reader) collided with the `cat` builtin (v0.32);
+  renamed to `read-file` so it loads again.
+
+## v0.44: base64
+
+Motivation: complete the encoding thread (checksum, SHA-256) with the last classic binary↔text codec.
+
+- **`examples/base64.axs`**: RFC 4648 base64 encode + decode. **0 mismatches over 300 random byte
+  strings** against Python's `base64`, plus the fixed vectors for `"hello"`/`"hi"`/the quick-brown-fox.
+
+## v0.43: SHA-256
+
+Motivation: continue the bitwise-rewrite thread with a real cryptographic hash.
+
+- **`examples/sha256.axs`**: SHA-256 (FIPS 180-4) — message padding, 64-word schedule, 64 rounds —
+  using the new bitwise operators and hex literals. **100/100 vs `hashlib.sha256`** (including
+  multi-block inputs), and the NIST vectors for `""`, `"abc"`, and the two-block case.
+
+## v0.42: hex literals + a checksum library (CRC-32, Adler-32, FNV-1a)
+
+Motivation: the stb_ds rewrite surfaced that bit-twiddling code needs **hex literals** (I had to
+write `18446744073709551615` instead of `0xffffffffffffffff`).
+
+- **Hex integer literals** (`0x…`, `0X…`) in both the core and surface lexers.
+- **`examples/checksum.axs`**: CRC-32 (reflected, poly `0xEDB88320`), Adler-32 (mod 65521), and
+  FNV-1a 64-bit — three real checksums, rewritten using the new bitwise operators and hex literals.
+  **0 mismatches over 500 random strings** against Python's `zlib.crc32`/`zlib.adler32`, and the
+  published FNV vectors (`fnv1a("hello") == 0xa430d84680aabd0b`).
+
+## v0.41: the stb_ds rewrite — bitwise operators + a real hash map
+
+Motivation: "find something interesting to rewrite." **stb_ds** (Sean Barrett's single-header data
+structure library) is the canonical *generic data-structure* library — exactly what the
+introspection said Axon lacked. Rewriting its hash map required one new language feature first.
+
+- **Bitwise operators** (`& | ^ ~` in surface, `shl`/`shr` plus core `<<`/`>>`), added across
+  checker, interpreter, surface, and Rust backend. `<<`/`>>` are `shl`/`shr` in the surface, because
+  `>>` collides with `List<List<Str>>` (nested generics) — the same C++ tokenization problem.
+- **`examples/stbds_hash.axs`** rewrites `stbds_hash_string` (FNV-rotate accumulation + Thomas
+  Wang's mix) with 64-bit wraparound: **500/500 bit-for-bit** against the compiled C.
+- **`examples/stbds.axs`** rewrites the **open-addressing hash map** — the same hash, linear
+  probing (the flattened form of stb_ds's stride probing), tombstones, grow-at-75% — as a
+  *persistent* `List<Slot>` map: **0 mismatches** over 50 randomized trials vs a Python `dict`.
+- The property tester caught the two edge cases that make a hash map *total* (an empty map and a
+  full map), each fixed with a bounded probe.
+
+## v0.40: the string-comparison theory + a deeper self-hoster
+
+Motivation: the two remaining asks — a string-content theory for `prove`, and a fuller self-hosted
+Axon.
+
+- **A decision procedure for the theory of equality + linear order** (`ordered_prove`): `prove`
+  now proves comparison contracts over `Str` (`max`/`min`/`clamp`-style `result >= a && result >= b`)
+  by enumerating every total preorder of the finite set of string terms. Sound and complete for the
+  order fragment — a wrong `max` is *not* proved. `examples/symbolic.axs` reports **11 proved**.
+- **The self-hosted evaluator grows `let` and variables**: `examples/self.axs` now has a `Binding`
+  environment (`lookup`), so `run("(let x 5 (+ x 1))") == 6` and nested `let` work — the evaluator
+  is a real environment-passing interpreter, not just an arithmetic fold. 7/7 tests, transpiles to
+  Rust.
+- **Honest limits.** Full string *content* (substrings, membership, word equations) is a genuine
+  string theory — Z3's own is incomplete — so `ordered_prove` deliberately covers only the
+  comparison/order fragment. Full self-hosting of the *checker and hasher* (not just read+eval) is
+  a separate, much larger effort.
+
+## v0.39: self-hosting — Axon's reader and evaluator, in Axon
+
+Motivation: the ultimate rewrite — the language reads and evaluates itself.
+
+- **`examples/self.axs`**: Axon's **S-expression reader** (tokenizer + parser, with `Sexp` =
+  `SNum | SSym | SList`) and a small **evaluator** (arithmetic, `if`, `min`/`max`), written in Axon
+  surface syntax. `run("(+ 1 (* 2 3))") == 7`. This is the `read`/`eval` heart of a self-hosted Axon:
+  the same code parses the language's own form.
+- **Transpiles to Rust** (`ok: true`) — the recursive `Sexp` type, exhaustive `match`, and the
+  reader all compile through the existing backend.
+- Honest scope: this is **read + eval** (the classic Lisp self-hosting core), not the type checker
+  or hasher — those remain a larger, separate effort.
+
+## v0.38: string-length abstraction (friction #4, third step)
+
+Motivation: the length abstraction covered lists; the same idea applies to strings.
+
+- **A `Str` parameter is represented by its length** in `prove`, alongside `List<Int>`: `len`,
+  string concatenation (`+`), and `slice` are affine length forms. `concat_len(s, t) = (s + t).len()`
+  with `ensures result == s.len() + t.len()` is now **proved for all inputs**.
+- `examples/symbolic.axs` reports **9 proved** (7 symbolic + 1 inductive + 1 string-length).
+- What remains of friction #4 is genuinely out of reach without a real solver: **string *content*
+  properties** (lexicographic comparison, substrings, membership) — that is a string *theory*, the
+  kind only a full SMT backend (Z3) provides.
+
+## v0.37: structural induction over list length (friction #4, second step)
+
+Motivation: the length abstraction (v0.36) proved *non-recursive* length properties; the stdlib's
+recursive `append` still needed induction.
+
+- **Structural induction** for the pattern `f(xs, ...) = if len(xs) == 0 then BASE else
+  STEP(f(xs.slice(1), ...))`: `prove` checks the base case directly and the step with the induction
+  hypothesis (the tail call's `ensures`) as a constraint, both by Fourier–Motzkin. Sound by
+  construction — a wrong step (`2 + …` instead of `1 + …`) is *not* proved.
+- **Fixed a latent soundness bug in the symbolic prover**: `==` was encoded as a *disjunction*
+  (`a ≤ b ∨ b ≤ a`) instead of a *conjunction* (`a ≤ b ∧ b ≤ a`). This made `result == …` contracts
+  trivially satisfiable; the fix is essential before any `==`-using proof is trusted.
+- `append_len_rec` (recursive) is now **proved by induction**; `examples/symbolic.axs` reports
+  **8 proved** (7 symbolic + 1 inductive). The remaining part of friction #4 is a **string theory**.
+
+## v0.36: list-length abstraction in the symbolic prover (friction #4, first step)
+
+Motivation: the remaining friction was Str/List domains, where `prove` falls back to sampling. This
+release narrows it for the *length* fragment of list reasoning.
+
+- **A `List<Int>` parameter is represented by its length** (a fresh symbolic Int) in `prove`.
+  `len`, `cons`/`push` (+1), `cat` (sum), `slice` (to−from), `[]`/`nil` are handled as affine
+  length forms; anything element-inspecting (`get`, `member`, comparison) yields "unknown".
+- **`double_len`, `append_len`, `cons_len`** are now **proved for all inputs** — e.g.
+  `append_len(a, b) = (cat a b).len()` with `ensures result == a.len() + b.len()`.
+- Still out of reach, honestly: **recursive list functions** (need induction) and **string
+  properties** (need a string theory). Those are the remaining part of friction #4 — a real SMT
+  solver's job.
+
+## v0.35: the unblocked rewrite — a larger generic stdlib
+
+Motivation: v0.31's findings said the 10k-line rewrite was blocked by no-generics and no-cons;
+both are now fixed, so this is the larger rewrite they unblocked.
+
+- **`examples/stdlib.axs` grows to 40 functions** across three libraries: 21 generic list
+  algorithms (`sort`, `merge`, `insert`, `is_sorted`, `flatten`, `last`/`init`, `replicate`,
+  `intersperse`, …), a string library (`contains`, `count_sub`, `replace`, `split_on`, `join`,
+  `is_palindrome`, …), and a numeric library (`gcd`, `lcm`, `factorial`, `is_prime`,
+  `primes_up_to`, `sum_range`, `collatz_steps`). 24/24 tests pass.
+- **The `Comparable` constraint now propagates transitively** through generic calls: `sort<T>`
+  calling `insert<T>` inherits the constraint, so `sort<Bool>` is rejected even though `sort` does
+  not compare directly.
+- **The property tester caught 3 real bugs** while writing the library (an empty-substring infinite
+  loop in `count_sub`, an unguarded `slice` in `split_on`, an off-by-one in `sum_range`) — each
+  fixed by stating the precondition the function already assumed.
+
+## v0.34: the Comparable constraint (friction #3 fixed)
+
+Motivation: generics (v0.33) unblocked the shape algorithms, but `max`/`min`/`is-sorted` still
+needed to compare their type parameter, which bare generics cannot express.
+
+- **An implicit `Comparable` constraint.** The checker records, while checking a generic function's
+  body and contracts, which type parameters appear as operands of `<`/`>`/`<=`/`>=`. A call site
+  that binds such a parameter to anything other than `Int` or `Str` is rejected
+  (`E_TYPE: "…compares its type parameter 'T' (Bool); only Int and Str are comparable"`).
+- **`examples/stdlib.axs` is now 14 generic functions** (down from 84): `max2`, `min2`, `clamp`,
+  `max`, `min`, `sorted` are generic too, with the comparison constraint enforced at call sites.
+
+## v0.33: generic functions (friction #1 fixed)
+
+Motivation: the scale rewrite found no generics meant every template × type was near-duplicate
+copy-paste. This release adds type parameters on functions.
+
+- **`fn f<T>(xs: List<T>) -> List<T>`** (surface) / `(type-params T)` (core): a type variable
+  `T` may appear in parameter and return types; at a call site the checker unifies the callee's
+  signature with the argument types (with an occurs-check) and substitutes into the result type.
+- **`examples/stdlib.axs` shrank from 84 to 20 functions**: the 8 shape algorithms (`reverse`,
+  `member`, `count`, `take`, `drop`, `append`, `remove`, `dedup`) are now **one generic function
+  each** instead of one per element type. Only the comparison algorithms stay monomorphic, pending
+  a `Comparable` constraint (friction #3).
+- Generic functions are skipped by property testing (tested through their concrete call sites).
+
+## v0.32: list `cons` and `cat` builtins (introspection → action)
+
+Motivation: the scale rewrite (v0.31) found "no list `cons`, only `push`" — forward list
+construction needed a `reverse`-wrapped helper, and `dedup` kept the *last* occurrence by accident.
+This is the first of the four frictions, now fixed.
+
+- **`(cons x xs)`** — prepend `x` to a list (persistent), and **`(cat a b)`** — concatenate two
+  lists. Added to the checker (generic element types), the interpreter, and the Rust backend
+  (`ax_cons`/`ax_cat`).
+- **`tools/gen_large.py`** now writes `append`/`dedup` as direct `cons`-recursions — no
+  `reverse`-wrapped helper — and `dedup` correctly keeps the *first* occurrence.
+
+## v0.31: the scale rewrite — introspection by doing
+
+Motivation: the user's principle — *the next rewrite gives you the reasons for the introspection.*
+This release attempts a large stdlib (`tools/gen_large.py` → `examples/stdlib.axs`, 84 functions,
+14 templates × 10 types) and records what writing it surfaced.
+
+- **Four frictions found** (see `INTROSPECTION.md`): (1) no generics → every template × type is
+  near-duplicate copy-paste; (2) no list `cons`, only `push`, so forward list construction
+  (`append`, `dedup`) needs a `reverse`-wrapped helper; (3) comparison isn't generic — `max`/`min`/
+  `is_sorted` can't instantiate over Bool/List; (4) `prove` at this scale reports **3 proved, 39
+  unbounded** — even trivially-correct `max2_str` can't be proved, because the symbolic prover
+  handles only Int.
+- **The conclusion it forces**: generics + `cons` must precede the real 10k-line rewrite, and the
+  SMT backend needs Str/List theories before `prove` can cover a stdlib.
+
+## v0.30: a symbolic prover for linear integer arithmetic (the first SMT step)
+
+Motivation: the module study made the proof gap concrete — `prove` reported 6 functions "unbounded"
+(Str/List), and even Int functions without a `(domain ...)` fell back to sampling.
+
+- **A sound decision procedure for the linear-integer-arithmetic fragment.** `prove` now, when a
+  function's Int parameters are unbounded (no `(domain ...)`), tries a symbolic check: it evaluates
+  the body over affine forms (`k + Σ cᵢ·xᵢ`), derives the `requires ⇒ ensures` counterexample
+  constraints, and decides them by **Fourier–Motzkin elimination**. Anything outside the fragment
+  (non-linear `*`, `rem`, `quot`, `Str`, `List`) yields "unknown", never a false "proved"; a
+  refutation is reported only with a concrete counterexample.
+- **`examples/symbolic.axs`**: `clamp`, `abs`, `sign`, `max2` — with no domains — are **proved for
+  all integers**. A planted wrong `ensures` (`result > 0` on `abs`) is **refuted** with `n = 0`.
+- **Soundness by construction**: "proved" only when every counterexample constraint is
+  unsatisfiable over the rational relaxation (which carries to integers); "refuted" only with a
+  concrete failing input. This is the deterministic precursor to a full SMT backend — and it
+  narrows the remaining gap to **non-linear arithmetic and Str/List theories**.
+
+## v0.29: a heterogeneous module study (structure, not scale)
+
+Motivation: the locality tools had only been exercised on a synthetic 720-function flat list.
+This release adds a module with a *real* dependency DAG and measures `context`/`impact`/`verify`/
+`prove` on it.
+
+- **`tools/gen_module.py` + `examples/toolkit.axs`**: a 57-function, 6-layer "text + number
+  toolkit" (strings → lists → number/date → parsing → formatting → pipeline), weak-but-important
+  contracts, and deliberately mixed bounded/unbounded domains.
+- **Findings** (see `MODULE_STUDY.md`): property testing caught 4 partial functions (empty-input
+  crashes); `prove` reports **9 proved, 6 unbounded** (the Str/List functions — the SMT gap made
+  concrete); `impact digit-val` shows a 3-dependent blast radius; and `verify` re-verified **exactly
+  4 functions** after a one-leaf edit.
+
+## v0.28: introspection — the named-argument rule becomes a warning
+
+Motivation: an honest review of where authoring time goes (see `INTROSPECTION.md`) showed the
+single largest token sink was `E_NAMED_REQUIRED`: every internal helper with an accumulator
+pattern triggered a fix → regenerate → re-check cycle.
+
+- **`E_NAMED_REQUIRED` → `W_NAMED_REQUIRED`.** A positional call to a callee with same-typed
+  parameters is now allowed but warned; the `fix` still carries the full named rewrite. The
+  rationale that made it an error — "the author may not have both ends in view" — does not hold
+  inside one module, where the author wrote the signature *and* every call site.
+- **Net win, not a loss:** in `buggy.ax`, the swapped-bounds bug that the rule used to block is now
+  caught by property testing as a concrete `clamp-score` counterexample — the value the call
+  actually produces — which is strictly more useful than a syntax error.
+
+## v0.27: reference links — the inline/block parser reaches the full common-case surface
+
+Motivation: the one remaining common construct was link reference definitions (`[label]: url`) and
+reference links (`[text][label]`, `[text][]`).
+
+- **Reference links**: `md_to_html` now does a two-pass parse — `collect_refs` scans the source for
+  `[label]: url` definitions (which `blocks` then skips, since they render nothing), and `link`
+  resolves `[text][label]` / `[text][]` against them. Definitions are case-sensitive and stored as
+  a plain list (linear `ref_url` lookup — there are never enough refs to justify a sorted map).
+- **Threading**: the reference table is threaded through every inline function as a `refs`
+  parameter, in place of the single-pass "decode then escape" of v0.23.
+- **Verified against compiled md4c: 6/6** on the reference corpus (full, collapsed, missing-target,
+  mid-sentence), and the construct corpus remains **83/83 exact**.
+
+Remaining CommonMark long tail (documented, not implemented): indented code blocks, block-level
+HTML, tables, and a few emphasis flanking edge cases.
+
+## v0.26: the inline parser, complete (emphasis, links, images, autolinks, breaks, lists)
+
+Motivation: the v0.25 inline parser handled the common cases; this release closes the remaining
+inline gaps and adds the last common block features, all verified against the compiled md4c.
+
+- **Images** `![alt](url)` → `<img src alt>`, **autolinks** `<http://x>` / `<mail@x>` → `<a href>`,
+  **hard line breaks** (two trailing spaces → `<br>`), and **intraword `_`** (`foo_bar_baz` stays
+  literal) — the four most common Markdown constructs missing from v0.25.
+- **Triple emphasis** `***x***` → `<em><strong>x</strong></em>`.
+- **Nested lists**: indented sub-items (`- a` / `  - b`) now nest recursively, driven by an
+  indentation-aware `list_level` + `skip_sub` walk rather than the flat single-level pass.
+- **Leading-whitespace stripping** on paragraph lines (spaces and tabs), matching CommonMark's
+  soft-break continuation.
+- **Verified 83/83 exact** against the compiled md4c on the construct corpus; every added construct
+  is also covered by a unit test (24 total).
+
+Remaining CommonMark long tail (documented, not yet implemented): link reference definitions and
+reference links, indented code blocks, block-level HTML, tables, and a few emphasis flanking edge
+cases.
+
 ## v0.25: the md4c rewrite, finished to the common-case surface
 
 Motivation: close the md4c rewrite — the inline parser was the last missing slice — and, while
@@ -28,288 +328,6 @@ writing it, remove the one remaining named-argument friction (recursive self-cal
 Still out of scope (CommonMark's long tail): link reference definitions, reference links,
 autolinks, hard line breaks, block-level HTML, nested/lazy lists, tables, images, and the full
 emphasis flanking rules (intraword `_`, `***`, etc.).
-
-## v0.26: the inline parser, complete (emphasis, links, images, autolinks, breaks, lists)
-
-Motivation: the v0.25 inline parser handled the common cases; this release closes the remaining
-inline gaps and adds the last common block features, all verified against the compiled md4c.
-
-- **Images** `![alt](url)` → `<img src alt>`, **autolinks** `<http://x>` / `<mail@x>` → `<a href>`,
-  **hard line breaks** (two trailing spaces → `<br>`), and **intraword `_`** (`foo_bar_baz` stays
-  literal) — the four most common Markdown constructs missing from v0.25.
-- **Triple emphasis** `***x***` → `<em><strong>x</strong></em>`.
-- **Nested lists**: indented sub-items (`- a` / `  - b`) now nest recursively, driven by an
-  indentation-aware `list_level` + `skip_sub` walk rather than the flat single-level pass.
-- **Leading-whitespace stripping** on paragraph lines (spaces and tabs), matching CommonMark's
-  soft-break continuation.
-- **Verified 83/83 exact** against the compiled md4c on the construct corpus; every added construct
-  is also covered by a unit test (24 total).
-
-Remaining CommonMark long tail (documented, not yet implemented): link reference definitions and
-reference links, indented code blocks, block-level HTML, tables, and a few emphasis flanking edge
-cases.
-
-## v0.27: reference links — the inline/block parser reaches the full common-case surface
-
-Motivation: the one remaining common construct was link reference definitions (`[label]: url`) and
-reference links (`[text][label]`, `[text][]`).
-
-- **Reference links**: `md_to_html` now does a two-pass parse — `collect_refs` scans the source for
-  `[label]: url` definitions (which `blocks` then skips, since they render nothing), and `link`
-  resolves `[text][label]` / `[text][]` against them. Definitions are case-sensitive and stored as
-  a plain list (linear `ref_url` lookup — there are never enough refs to justify a sorted map).
-- **Threading**: the reference table is threaded through every inline function as a `refs`
-  parameter, in place of the single-pass "decode then escape" of v0.23.
-- **Verified against compiled md4c: 6/6** on the reference corpus (full, collapsed, missing-target,
-  mid-sentence), and the construct corpus remains **83/83 exact**.
-
-Remaining CommonMark long tail (documented, not implemented): indented code blocks, block-level
-HTML, tables, and a few emphasis flanking edge cases.
-
-## v0.28: introspection — the named-argument rule becomes a warning
-
-Motivation: an honest review of where authoring time goes (see `INTROSPECTION.md`) showed the
-single largest token sink was `E_NAMED_REQUIRED`: every internal helper with an accumulator
-pattern triggered a fix → regenerate → re-check cycle.
-
-- **`E_NAMED_REQUIRED` → `W_NAMED_REQUIRED`.** A positional call to a callee with same-typed
-  parameters is now allowed but warned; the `fix` still carries the full named rewrite. The
-  rationale that made it an error — "the author may not have both ends in view" — does not hold
-  inside one module, where the author wrote the signature *and* every call site.
-- **Net win, not a loss:** in `buggy.ax`, the swapped-bounds bug that the rule used to block is now
-  caught by property testing as a concrete `clamp-score` counterexample — the value the call
-  actually produces — which is strictly more useful than a syntax error.
-
-## v0.29: a heterogeneous module study (structure, not scale)
-
-Motivation: the locality tools had only been exercised on a synthetic 720-function flat list.
-This release adds a module with a *real* dependency DAG and measures `context`/`impact`/`verify`/
-`prove` on it.
-
-- **`tools/gen_module.py` + `examples/toolkit.axs`**: a 57-function, 6-layer "text + number
-  toolkit" (strings → lists → number/date → parsing → formatting → pipeline), weak-but-important
-  contracts, and deliberately mixed bounded/unbounded domains.
-- **Findings** (see `MODULE_STUDY.md`): property testing caught 4 partial functions (empty-input
-  crashes); `prove` reports **9 proved, 6 unbounded** (the Str/List functions — the SMT gap made
-  concrete); `impact digit-val` shows a 3-dependent blast radius; and `verify` re-verified **exactly
-  4 functions** after a one-leaf edit.
-
-## v0.30: a symbolic prover for linear integer arithmetic (the first SMT step)
-
-Motivation: the module study made the proof gap concrete — `prove` reported 6 functions "unbounded"
-(Str/List), and even Int functions without a `(domain ...)` fell back to sampling.
-
-- **A sound decision procedure for the linear-integer-arithmetic fragment.** `prove` now, when a
-  function's Int parameters are unbounded (no `(domain ...)`), tries a symbolic check: it evaluates
-  the body over affine forms (`k + Σ cᵢ·xᵢ`), derives the `requires ⇒ ensures` counterexample
-  constraints, and decides them by **Fourier–Motzkin elimination**. Anything outside the fragment
-  (non-linear `*`, `rem`, `quot`, `Str`, `List`) yields "unknown", never a false "proved"; a
-  refutation is reported only with a concrete counterexample.
-- **`examples/symbolic.axs`**: `clamp`, `abs`, `sign`, `max2` — with no domains — are **proved for
-  all integers**. A planted wrong `ensures` (`result > 0` on `abs`) is **refuted** with `n = 0`.
-- **Soundness by construction**: "proved" only when every counterexample constraint is
-  unsatisfiable over the rational relaxation (which carries to integers); "refuted" only with a
-  concrete failing input. This is the deterministic precursor to a full SMT backend — and it
-  narrows the remaining gap to **non-linear arithmetic and Str/List theories**.
-
-## v0.31: the scale rewrite — introspection by doing
-
-Motivation: the user's principle — *the next rewrite gives you the reasons for the introspection.*
-This release attempts a large stdlib (`tools/gen_large.py` → `examples/stdlib.axs`, 84 functions,
-14 templates × 10 types) and records what writing it surfaced.
-
-- **Four frictions found** (see `INTROSPECTION.md`): (1) no generics → every template × type is
-  near-duplicate copy-paste; (2) no list `cons`, only `push`, so forward list construction
-  (`append`, `dedup`) needs a `reverse`-wrapped helper; (3) comparison isn't generic — `max`/`min`/
-  `is_sorted` can't instantiate over Bool/List; (4) `prove` at this scale reports **3 proved, 39
-  unbounded** — even trivially-correct `max2_str` can't be proved, because the symbolic prover
-  handles only Int.
-- **The conclusion it forces**: generics + `cons` must precede the real 10k-line rewrite, and the
-  SMT backend needs Str/List theories before `prove` can cover a stdlib.
-
-## v0.32: list `cons` and `cat` builtins (introspection → action)
-
-Motivation: the scale rewrite (v0.31) found "no list `cons`, only `push`" — forward list
-construction needed a `reverse`-wrapped helper, and `dedup` kept the *last* occurrence by accident.
-This is the first of the four frictions, now fixed.
-
-- **`(cons x xs)`** — prepend `x` to a list (persistent), and **`(cat a b)`** — concatenate two
-  lists. Added to the checker (generic element types), the interpreter, and the Rust backend
-  (`ax_cons`/`ax_cat`).
-- **`tools/gen_large.py`** now writes `append`/`dedup` as direct `cons`-recursions — no
-  `reverse`-wrapped helper — and `dedup` correctly keeps the *first* occurrence.
-
-## v0.33: generic functions (friction #1 fixed)
-
-Motivation: the scale rewrite found no generics meant every template × type was near-duplicate
-copy-paste. This release adds type parameters on functions.
-
-- **`fn f<T>(xs: List<T>) -> List<T>`** (surface) / `(type-params T)` (core): a type variable
-  `T` may appear in parameter and return types; at a call site the checker unifies the callee's
-  signature with the argument types (with an occurs-check) and substitutes into the result type.
-- **`examples/stdlib.axs` shrank from 84 to 20 functions**: the 8 shape algorithms (`reverse`,
-  `member`, `count`, `take`, `drop`, `append`, `remove`, `dedup`) are now **one generic function
-  each** instead of one per element type. Only the comparison algorithms stay monomorphic, pending
-  a `Comparable` constraint (friction #3).
-- Generic functions are skipped by property testing (tested through their concrete call sites).
-
-## v0.34: the Comparable constraint (friction #3 fixed)
-
-Motivation: generics (v0.33) unblocked the shape algorithms, but `max`/`min`/`is-sorted` still
-needed to compare their type parameter, which bare generics cannot express.
-
-- **An implicit `Comparable` constraint.** The checker records, while checking a generic function's
-  body and contracts, which type parameters appear as operands of `<`/`>`/`<=`/`>=`. A call site
-  that binds such a parameter to anything other than `Int` or `Str` is rejected
-  (`E_TYPE: "…compares its type parameter 'T' (Bool); only Int and Str are comparable"`).
-- **`examples/stdlib.axs` is now 14 generic functions** (down from 84): `max2`, `min2`, `clamp`,
-  `max`, `min`, `sorted` are generic too, with the comparison constraint enforced at call sites.
-
-## v0.35: the unblocked rewrite — a larger generic stdlib
-
-Motivation: v0.31's findings said the 10k-line rewrite was blocked by no-generics and no-cons;
-both are now fixed, so this is the larger rewrite they unblocked.
-
-- **`examples/stdlib.axs` grows to 40 functions** across three libraries: 21 generic list
-  algorithms (`sort`, `merge`, `insert`, `is_sorted`, `flatten`, `last`/`init`, `replicate`,
-  `intersperse`, …), a string library (`contains`, `count_sub`, `replace`, `split_on`, `join`,
-  `is_palindrome`, …), and a numeric library (`gcd`, `lcm`, `factorial`, `is_prime`,
-  `primes_up_to`, `sum_range`, `collatz_steps`). 24/24 tests pass.
-- **The `Comparable` constraint now propagates transitively** through generic calls: `sort<T>`
-  calling `insert<T>` inherits the constraint, so `sort<Bool>` is rejected even though `sort` does
-  not compare directly.
-- **The property tester caught 3 real bugs** while writing the library (an empty-substring infinite
-  loop in `count_sub`, an unguarded `slice` in `split_on`, an off-by-one in `sum_range`) — each
-  fixed by stating the precondition the function already assumed.
-
-## v0.36: list-length abstraction in the symbolic prover (friction #4, first step)
-
-Motivation: the remaining friction was Str/List domains, where `prove` falls back to sampling. This
-release narrows it for the *length* fragment of list reasoning.
-
-- **A `List<Int>` parameter is represented by its length** (a fresh symbolic Int) in `prove`.
-  `len`, `cons`/`push` (+1), `cat` (sum), `slice` (to−from), `[]`/`nil` are handled as affine
-  length forms; anything element-inspecting (`get`, `member`, comparison) yields "unknown".
-- **`double_len`, `append_len`, `cons_len`** are now **proved for all inputs** — e.g.
-  `append_len(a, b) = (cat a b).len()` with `ensures result == a.len() + b.len()`.
-- Still out of reach, honestly: **recursive list functions** (need induction) and **string
-  properties** (need a string theory). Those are the remaining part of friction #4 — a real SMT
-  solver's job.
-
-## v0.37: structural induction over list length (friction #4, second step)
-
-Motivation: the length abstraction (v0.36) proved *non-recursive* length properties; the stdlib's
-recursive `append` still needed induction.
-
-- **Structural induction** for the pattern `f(xs, ...) = if len(xs) == 0 then BASE else
-  STEP(f(xs.slice(1), ...))`: `prove` checks the base case directly and the step with the induction
-  hypothesis (the tail call's `ensures`) as a constraint, both by Fourier–Motzkin. Sound by
-  construction — a wrong step (`2 + …` instead of `1 + …`) is *not* proved.
-- **Fixed a latent soundness bug in the symbolic prover**: `==` was encoded as a *disjunction*
-  (`a ≤ b ∨ b ≤ a`) instead of a *conjunction* (`a ≤ b ∧ b ≤ a`). This made `result == …` contracts
-  trivially satisfiable; the fix is essential before any `==`-using proof is trusted.
-- `append_len_rec` (recursive) is now **proved by induction**; `examples/symbolic.axs` reports
-  **8 proved** (7 symbolic + 1 inductive). The remaining part of friction #4 is a **string theory**.
-
-## v0.38: string-length abstraction (friction #4, third step)
-
-Motivation: the length abstraction covered lists; the same idea applies to strings.
-
-- **A `Str` parameter is represented by its length** in `prove`, alongside `List<Int>`: `len`,
-  string concatenation (`+`), and `slice` are affine length forms. `concat_len(s, t) = (s + t).len()`
-  with `ensures result == s.len() + t.len()` is now **proved for all inputs**.
-- `examples/symbolic.axs` reports **9 proved** (7 symbolic + 1 inductive + 1 string-length).
-- What remains of friction #4 is genuinely out of reach without a real solver: **string *content*
-  properties** (lexicographic comparison, substrings, membership) — that is a string *theory*, the
-  kind only a full SMT backend (Z3) provides.
-
-## v0.39: self-hosting — Axon's reader and evaluator, in Axon
-
-Motivation: the ultimate rewrite — the language reads and evaluates itself.
-
-- **`examples/self.axs`**: Axon's **S-expression reader** (tokenizer + parser, with `Sexp` =
-  `SNum | SSym | SList`) and a small **evaluator** (arithmetic, `if`, `min`/`max`), written in Axon
-  surface syntax. `run("(+ 1 (* 2 3))") == 7`. This is the `read`/`eval` heart of a self-hosted Axon:
-  the same code parses the language's own form.
-- **Transpiles to Rust** (`ok: true`) — the recursive `Sexp` type, exhaustive `match`, and the
-  reader all compile through the existing backend.
-- Honest scope: this is **read + eval** (the classic Lisp self-hosting core), not the type checker
-  or hasher — those remain a larger, separate effort.
-
-## v0.40: the string-comparison theory + a deeper self-hoster
-
-Motivation: the two remaining asks — a string-content theory for `prove`, and a fuller self-hosted
-Axon.
-
-- **A decision procedure for the theory of equality + linear order** (`ordered_prove`): `prove`
-  now proves comparison contracts over `Str` (`max`/`min`/`clamp`-style `result >= a && result >= b`)
-  by enumerating every total preorder of the finite set of string terms. Sound and complete for the
-  order fragment — a wrong `max` is *not* proved. `examples/symbolic.axs` reports **11 proved**.
-- **The self-hosted evaluator grows `let` and variables**: `examples/self.axs` now has a `Binding`
-  environment (`lookup`), so `run("(let x 5 (+ x 1))") == 6` and nested `let` work — the evaluator
-  is a real environment-passing interpreter, not just an arithmetic fold. 7/7 tests, transpiles to
-  Rust.
-- **Honest limits.** Full string *content* (substrings, membership, word equations) is a genuine
-  string theory — Z3's own is incomplete — so `ordered_prove` deliberately covers only the
-  comparison/order fragment. Full self-hosting of the *checker and hasher* (not just read+eval) is
-  a separate, much larger effort.
-
-## v0.41: the stb_ds rewrite — bitwise operators + a real hash map
-
-Motivation: "find something interesting to rewrite." **stb_ds** (Sean Barrett's single-header data
-structure library) is the canonical *generic data-structure* library — exactly what the
-introspection said Axon lacked. Rewriting its hash map required one new language feature first.
-
-- **Bitwise operators** (`& | ^ ~` in surface, `shl`/`shr` plus core `<<`/`>>`), added across
-  checker, interpreter, surface, and Rust backend. `<<`/`>>` are `shl`/`shr` in the surface, because
-  `>>` collides with `List<List<Str>>` (nested generics) — the same C++ tokenization problem.
-- **`examples/stbds_hash.axs`** rewrites `stbds_hash_string` (FNV-rotate accumulation + Thomas
-  Wang's mix) with 64-bit wraparound: **500/500 bit-for-bit** against the compiled C.
-- **`examples/stbds.axs`** rewrites the **open-addressing hash map** — the same hash, linear
-  probing (the flattened form of stb_ds's stride probing), tombstones, grow-at-75% — as a
-  *persistent* `List<Slot>` map: **0 mismatches** over 50 randomized trials vs a Python `dict`.
-- The property tester caught the two edge cases that make a hash map *total* (an empty map and a
-  full map), each fixed with a bounded probe.
-
-## v0.42: hex literals + a checksum library (CRC-32, Adler-32, FNV-1a)
-
-Motivation: the stb_ds rewrite surfaced that bit-twiddling code needs **hex literals** (I had to
-write `18446744073709551615` instead of `0xffffffffffffffff`).
-
-- **Hex integer literals** (`0x…`, `0X…`) in both the core and surface lexers.
-- **`examples/checksum.axs`**: CRC-32 (reflected, poly `0xEDB88320`), Adler-32 (mod 65521), and
-  FNV-1a 64-bit — three real checksums, rewritten using the new bitwise operators and hex literals.
-  **0 mismatches over 500 random strings** against Python's `zlib.crc32`/`zlib.adler32`, and the
-  published FNV vectors (`fnv1a("hello") == 0xa430d84680aabd0b`).
-
-## v0.44: base64
-
-Motivation: complete the encoding thread (checksum, SHA-256) with the last classic binary↔text codec.
-
-- **`examples/base64.axs`**: RFC 4648 base64 encode + decode. **0 mismatches over 300 random byte
-  strings** against Python's `base64`, plus the fixed vectors for `"hello"`/`"hi"`/the quick-brown-fox.
-
-## v0.45: polymorphic `+`, and bitwise fixes the rewrites surfaced
-
-Two real frictions came out of the crypto/encoding rewrites, both now fixed:
-
-- **`+` now concatenates lists** (as well as Ints and strings), matching Python's semantics. The
-  rewrites kept reaching for `xs + ys` and hitting `E_TYPE: expected Int, got (List Int)` — twice
-  (SHA-256's padding, base64's decode loop). Checker, interpreter, and Rust backend (`ax_cat`).
-- **Rust backend was missing `shl`/`shr`** — it handled `& | ^ << >>` but not the surface names,
-  so transpiling any module that used them crashed with `callee_params` → `None`. Added.
-- **Interpreter shifts now guard the shift count** (`0 <= shift < 64`, `E_REQUIRES`) instead of
-  leaking Python's `ValueError: negative shift count` out of `shr`/`shl`/`<<`/`>>`.
-- **`examples/resource.ax`**: its `cat` (file reader) collided with the `cat` builtin (v0.32);
-  renamed to `read-file` so it loads again.
-
-## v0.43: SHA-256
-
-Motivation: continue the bitwise-rewrite thread with a real cryptographic hash.
-
-- **`examples/sha256.axs`**: SHA-256 (FIPS 180-4) — message padding, 64-word schedule, 64 rounds —
-  using the new bitwise operators and hex literals. **100/100 vs `hashlib.sha256`** (including
-  multi-block inputs), and the NIST vectors for `""`, `"abc"`, and the two-block case.
 
 ## v0.24: a persistent map + the md4c block parser
 

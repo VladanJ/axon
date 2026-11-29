@@ -101,6 +101,7 @@ fn escape_html(s: Str) -> Str {
         else if c == '<' { "&lt;" + rest }
         else if c == '>' { "&gt;" + rest }
         else if c == '"' { "&quot;" + rest }
+        else if c == "'" { "&#x27;" + rest }
         else { c + rest }
     }
 }
@@ -110,6 +111,7 @@ fn escape_char(c: Str) -> Str {
     else if c == '<' { "&lt;" }
     else if c == '>' { "&gt;" }
     else if c == '"' { "&quot;" }
+    else if c == "'" { "&#x27;" }
     else { c }
 }
 
@@ -161,7 +163,7 @@ fn link(s: Str, i: Int, refs: List<List<Str>>) -> Str {
         else {
             let text = s.slice(i + 1, close)
             let url = s.slice(close + 2, url_end)
-            "<a href=\\"" + escape_all(url) + "\\\">" + inline(text, refs) + "</a>" + inline_at(s, url_end + 1, refs)
+            "<a href=\\"" + escape_url(url) + "\\\">" + inline(text, refs) + "</a>" + inline_at(s, url_end + 1, refs)
         }
     }
     else if close + 1 < s.len() && s[close + 1] == "[" {
@@ -173,7 +175,7 @@ fn link(s: Str, i: Int, refs: List<List<Str>>) -> Str {
             let label = if label_raw == "" { text } else { label_raw }
             let url = ref_url(refs, label)
             if url == "" { escape_char('[') + inline_at(s, i + 1, refs) }
-            else { "<a href=\\"" + escape_all(url) + "\\\">" + inline(text, refs) + "</a>" + inline_at(s, label_end + 1, refs) }
+            else { "<a href=\\"" + escape_url(url) + "\\\">" + inline(text, refs) + "</a>" + inline_at(s, label_end + 1, refs) }
         }
     }
     else { escape_char('[') + inline_at(s, i + 1, refs) }
@@ -181,6 +183,35 @@ fn link(s: Str, i: Int, refs: List<List<Str>>) -> Str {
 
 fn is_alnum(c: Str) -> Bool {
     (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9")
+}
+
+fn is_punct(c: Str) -> Bool {
+    let cp = c.code()
+    (cp >= 33 && cp <= 47) || (cp >= 58 && cp <= 64) || (cp >= 91 && cp <= 96) || (cp >= 123 && cp <= 126)
+}
+
+fn hex_char(n: Int) -> Str { "0123456789ABCDEF"[n] }
+
+fn percent_encode(c: Str) -> Str {
+    let cp = c.code()
+    "%" + hex_char(shr(cp, 4)) + hex_char(cp & 15)
+}
+
+fn url_safe(c: Str) -> Bool {
+    is_alnum(c) || c == '~' || c == '-' || c == '_' || c == '.' || c == '+' || c == '!' || c == '*' ||
+    c == '(' || c == ')' || c == ',' || c == '%' || c == '#' || c == '@' || c == '?' || c == '=' ||
+    c == ';' || c == ':' || c == '/' || c == '$'
+}
+
+fn escape_url(s: Str) -> Str {
+    if s.len() == 0 { "" }
+    else {
+        let c = s[0]
+        let rest = escape_url(s.slice(1, s.len()))
+        if c == '&' { "&amp;" + rest }
+        else if url_safe(c) { c + rest }
+        else { percent_encode(c) + rest }
+    }
 }
 
 fn em_tag(n: Int) -> Str { if n == 1 { "em" } else { "strong" } }
@@ -238,7 +269,7 @@ fn autolink(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     let gt = find_char(s: s, c: ">", i: i + 1)
     let content = s.slice(i + 1, gt)
     let href = if contains_at(content) { "mailto:" + content } else { content }
-    "<a href=\\"" + escape_all(href) + "\\\">" + escape_all(content) + "</a>" + inline_at(s, gt + 1, refs)
+    "<a href=\\"" + escape_url(href) + "\\\">" + escape_all(content) + "</a>" + inline_at(s, gt + 1, refs)
 }
 
 fn image(s: Str, i: Int, refs: List<List<Str>>) -> Str {
@@ -250,7 +281,7 @@ fn image(s: Str, i: Int, refs: List<List<Str>>) -> Str {
         else {
             let alt = s.slice(i + 2, close)
             let url = s.slice(close + 2, url_end)
-            "<img src=\\"" + escape_all(url) + "\\\" alt=\\"" + escape_all(alt) + "\\\">" + inline_at(s, url_end + 1, refs)
+            "<img src=\\"" + escape_url(url) + "\\\" alt=\\"" + escape_all(alt) + "\\\">" + inline_at(s, url_end + 1, refs)
         }
     }
 }
@@ -259,7 +290,8 @@ fn inline_at(s: Str, i: Int, refs: List<List<Str>>) -> Str {
     if i >= s.len() { "" }
     else {
         let c = s[i]
-        if c.code() == 92 && i + 1 < s.len() { escape_char(s[i + 1]) + inline_at(s, i + 2, refs) }
+        if c.code() == 92 && i + 1 < s.len() && s[i + 1].code() == 10 { "<br>\\n" + inline_at(s, i + 2, refs) }
+        else if c.code() == 92 && i + 1 < s.len() && is_punct(s[i + 1]) { escape_char(s[i + 1]) + inline_at(s, i + 2, refs) }
         else if c == '`' { code_span(s, i, refs) }
         else if c == '!' && i + 1 < s.len() && s[i + 1] == '[' { image(s, i, refs) }
         else if c == '<' && is_autolink(s, i) { autolink(s, i, refs) }
@@ -543,6 +575,7 @@ test decode_unknown: decode_entities("&nope;") == "&nope;"
 test decode_no_semi: decode_entities("&amp") == "&amp"
 test escape: escape_html("<b>&x</b>") == "&lt;b&gt;&amp;x&lt;/b&gt;"
 test escape_quote: escape_html('"') == "&quot;"
+test escape_apostrophe: escape_html("'") == "&#x27;"
 '''
 
 def extract_entities(path):
