@@ -80,6 +80,20 @@ pattern triggered a fix → regenerate → re-check cycle.
   caught by property testing as a concrete `clamp-score` counterexample — the value the call
   actually produces — which is strictly more useful than a syntax error.
 
+## v0.29: a heterogeneous module study (structure, not scale)
+
+Motivation: the locality tools had only been exercised on a synthetic 720-function flat list.
+This release adds a module with a *real* dependency DAG and measures `context`/`impact`/`verify`/
+`prove` on it.
+
+- **`tools/gen_module.py` + `examples/toolkit.axs`**: a 57-function, 6-layer "text + number
+  toolkit" (strings → lists → number/date → parsing → formatting → pipeline), weak-but-important
+  contracts, and deliberately mixed bounded/unbounded domains.
+- **Findings** (see `MODULE_STUDY.md`): property testing caught 4 partial functions (empty-input
+  crashes); `prove` reports **9 proved, 6 unbounded** (the Str/List functions — the SMT gap made
+  concrete); `impact digit-val` shows a 3-dependent blast radius; and `verify` re-verified **exactly
+  4 functions** after a one-leaf edit.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
