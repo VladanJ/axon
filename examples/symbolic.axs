@@ -18,3 +18,17 @@ ensures result >= -1 && result <= 1
 fn max2(a: Int, b: Int) -> Int
 ensures result >= a && result >= b
 { if a > b { a } else { b } }
+
+// Length abstraction (v0.36): a List<Int> parameter is represented by its *length*, so length
+// properties of list functions are proved symbolically for all inputs.
+fn double_len(xs: List<Int>) -> Int
+ensures result == 2 * xs.len()
+{ cat(xs, xs).len() }
+
+fn append_len(a: List<Int>, b: List<Int>) -> Int
+ensures result == a.len() + b.len()
+{ cat(a, b).len() }
+
+fn cons_len(xs: List<Int>) -> Int
+ensures result == xs.len() + 1
+{ cons(7, xs).len() }

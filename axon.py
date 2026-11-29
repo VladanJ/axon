@@ -1950,8 +1950,10 @@ def verify(mod, src_path, names=None):
 # outside the fragment (non-linear *, rem, quot, Str, List) yields "unknown", never a false "proved".
 # This is the deterministic precursor to a full SMT backend.
 
-def _aff(e, varset):
-    """Linear Int expression -> (const, {var: coeff}), or None if not linear in `varset`."""
+def _aff(e, varset, lenvars=None):
+    """Linear Int expression -> (const, {var: coeff}), or None if not linear in `varset`.
+    `lenvars` maps List<Int> parameter names to their symbolic-length variable."""
+    lenvars = lenvars or {}
     if isinstance(e, int):
         return (e, {})
     if isinstance(e, Sym):
@@ -1959,32 +1961,61 @@ def _aff(e, varset):
     if not isinstance(e, list) or not e:
         return None
     h = e[0]
+    if h == "len":
+        return _aff_len(e[1], varset, lenvars)
     if h == "+":
         c, cs = 0, {}
         for x in e[1:]:
-            a = _aff(x, varset)
+            a = _aff(x, varset, lenvars)
             if a is None: return None
             c += a[0]
             for v, k in a[1].items(): cs[v] = cs.get(v, 0) + k
         return (c, {v: k for v, k in cs.items() if k})
     if h == "-":
         if len(e) == 2:
-            a = _aff(e[1], varset)
+            a = _aff(e[1], varset, lenvars)
             return None if a is None else (-a[0], {v: -k for v, k in a[1].items()})
         if len(e) == 3:
-            a, b = _aff(e[1], varset), _aff(e[2], varset)
+            a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
             if a is None or b is None: return None
             cs = dict(a[1])
             for v, k in b[1].items(): cs[v] = cs.get(v, 0) - k
             return (a[0] - b[0], {v: k for v, k in cs.items() if k})
     if h == "*":
-        a, b = _aff(e[1], varset), _aff(e[2], varset)
+        a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
         if a is None or b is None: return None
         if not a[1]:
             return (a[0] * b[0], {v: a[0] * k for v, k in b[1].items()})
         if not b[1]:
             return (a[0] * b[0], {v: b[0] * k for v, k in a[1].items()})
         return None
+    return None
+
+
+def _aff_len(e, varset, lenvars):
+    """Length of a list expression as an affine Int form, or None if outside the length fragment."""
+    if isinstance(e, Sym) and e in lenvars:
+        return (0, {lenvars[e]: 1})
+    if not isinstance(e, list) or not e:
+        return None
+    h = e[0]
+    if h in ("cons", "push"):
+        a = _aff_len(e[2] if h == "cons" else e[1], varset, lenvars)
+        return None if a is None else (a[0] + 1, a[1])
+    if h == "cat":
+        a, b = _aff_len(e[1], varset, lenvars), _aff_len(e[2], varset, lenvars)
+        if a is None or b is None: return None
+        cs = dict(a[1])
+        for v, k in b[1].items(): cs[v] = cs.get(v, 0) + k
+        return (a[0] + b[0], {v: k for v, k in cs.items() if k})
+    if h == "slice":
+        f, t = _aff(e[2], varset, lenvars), _aff(e[3], varset, lenvars)
+        if f is None or t is None: return None
+        cs = dict(t[1])
+        for v, k in f[1].items(): cs[v] = cs.get(v, 0) - k
+        return (t[0] - f[0], {v: k for v, k in cs.items() if k})
+    if h == "nil": return (0, {})
+    if h == "list": return (len(e) - 1, {})
     return None
 
 
@@ -1999,29 +2030,30 @@ def _sub_aff(a, b):
     return ({v: k for v, k in cs.items() if k}, b[0] - a[0])
 
 
-def _lin_lits(e, varset):
+def _lin_lits(e, varset, lenvars=None):
     """Boolean expr over linear comparisons -> DNF (list of conjunctions of (coeffs, bound) <=).
     Returns None if anything is non-linear."""
+    lenvars = lenvars or {}
     if isinstance(e, bool):
         return [[( {}, 0 )]] if e else None
     if not isinstance(e, list) or not e:
         return None
     h = e[0]
     if h == "and":
-        parts = [_lin_lits(x, varset) for x in e[1:]]
+        parts = [_lin_lits(x, varset, lenvars) for x in e[1:]]
         if any(p is None for p in parts): return None
         out = [[]]
         for p in parts:
             out = [a + b for a in out for b in p]
         return out
     if h == "or":
-        parts = [_lin_lits(x, varset) for x in e[1:]]
+        parts = [_lin_lits(x, varset, lenvars) for x in e[1:]]
         if any(p is None for p in parts): return None
         return sum(parts, [])
     if h == "not":
-        return _neg(_lin_lits(e[1], varset))
+        return _neg(_lin_lits(e[1], varset, lenvars))
     if h in ("<", "<=", ">", ">=", "=", "!="):
-        a, b = _aff(e[1], varset), _aff(e[2], varset)
+        a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
         if a is None or b is None: return None
         cs, c = _sub_aff(a, b)  # a - b <= c
         if h == "<": return [[(cs, c - 1)]]
@@ -2102,19 +2134,20 @@ def _subst_result(e, aff):
     return go(e)
 
 
-def _body_paths(body, varset):
+def _body_paths(body, varset, lenvars=None):
     """Enumerate (path_condition_DNF, result_aff) leaves of a linear `if/else` body."""
+    lenvars = lenvars or {}
     out = []
     def walk(e, cond):
         if isinstance(e, list) and e and e[0] == "if":
             c, a, b = e[1], e[2], e[3]
-            clit = _lin_lits(c, varset)
+            clit = _lin_lits(c, varset, lenvars)
             if clit is None:
                 out.append((None, None)); return
             walk(a, _dnf_and(cond, clit))
             walk(b, _dnf_and(cond, _neg(clit)))
         else:
-            out.append((cond, _aff(e, varset)))
+            out.append((cond, _aff(e, varset, lenvars)))
     walk(body, [[]])
     return out if all(c is not None and r is not None for c, r in out) else None
 
@@ -2122,6 +2155,8 @@ def _body_paths(body, varset):
 def _find_cex(fn, mod, window=64):
     """Concrete integer counterexample search (a sound witness), or None."""
     from itertools import product
+    if any(t == ("List", "Int") for _, t in fn.params):
+        return None  # length abstraction: no concrete list counterexample search yet
     int_params = [n for n, t in fn.params if t == "Int"]
     dom = getattr(fn, "domain", {})
     ranges = []
@@ -2140,19 +2175,24 @@ def _find_cex(fn, mod, window=64):
 
 
 def symbolic_prove(fn, mod):
-    """Prove `requires => ensures` for *all* unbounded Int inputs. Returns ("proved", None),
+    """Prove `requires => ensures` for *all* unbounded inputs, symbolically. Returns ("proved", None),
     ("refuted", cex) with a concrete counterexample, or ("unknown", None). Sound by construction:
     "proved" only when every counterexample constraint is unsatisfiable (Fourier-Motzkin over the
-    linear fragment); "refuted" only with a concrete failing input."""
-    if any(t != "Int" for _, t in fn.params) or not fn.ensures:
+    linear fragment); "refuted" only with a concrete failing input. Int params are symbolic; a
+    List<Int> param is represented by its *length* (a fresh Int), and only length properties are
+    provable — anything element-inspecting yields "unknown"."""
+    if not fn.ensures or fn.ret != "Int":
         return ("unknown", None)
-    varset = set(n for n, t in fn.params if t == "Int")
+    if any(t not in ("Int", ("List", "Int")) for _, t in fn.params):
+        return ("unknown", None)
+    lenvars = {n: Sym(f"$len${n}") for n, t in fn.params if t == ("List", "Int")}
+    varset = set(n for n, t in fn.params if t == "Int") | set(lenvars.values())
     if not varset:
         return ("unknown", None)
-    req = _lin_lits(_and_(fn.requires), varset)
+    req = _lin_lits(_and_(fn.requires), varset, lenvars)
     if req is None:
         return ("unknown", None)
-    paths = _body_paths(fn.body, varset)
+    paths = _body_paths(fn.body, varset, lenvars)
     if paths is None:
         return ("unknown", None)
     conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
@@ -2160,7 +2200,7 @@ def symbolic_prove(fn, mod):
     for path_cond, result_aff in paths:
         for en in conj:
             en2 = _subst_result(en, result_aff)
-            en2lit = _lin_lits(en2, varset)
+            en2lit = _lin_lits(en2, varset, lenvars)
             if en2lit is None:
                 return ("unknown", None)
             neg = _neg(en2lit)

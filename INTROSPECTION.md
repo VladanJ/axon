@@ -68,8 +68,12 @@ shape algorithms are one `T`-generic function each).
 
 **Resolution (v0.34):** friction #3 is now fixed — an **implicit `Comparable` constraint**: the
 checker records which type parameters are compared, and a call site binding one to a non-Int/Str
-type is rejected. The stdlib is now **14 generic functions** (down from 84). The only remaining
-blocker is **friction #4** (Str/List SMT theories for `prove`).
+type is rejected. The stdlib is now **14 generic functions** (down from 84).
+
+**Resolution (v0.36):** friction #4 is *partially* addressed — **list-length abstraction**: `prove`
+represents a `List<Int>` parameter by its length and proves length properties (`double_len`,
+`append_len`, `cons_len`) for all inputs. What genuinely remains is **recursive list induction**
+and **string theory** — a real SMT solver's job, not a bounded increment.
 
 ## What this says about the language's ergonomics
 

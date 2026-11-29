@@ -182,6 +182,20 @@ both are now fixed, so this is the larger rewrite they unblocked.
   loop in `count_sub`, an unguarded `slice` in `split_on`, an off-by-one in `sum_range`) — each
   fixed by stating the precondition the function already assumed.
 
+## v0.36: list-length abstraction in the symbolic prover (friction #4, first step)
+
+Motivation: the remaining friction was Str/List domains, where `prove` falls back to sampling. This
+release narrows it for the *length* fragment of list reasoning.
+
+- **A `List<Int>` parameter is represented by its length** (a fresh symbolic Int) in `prove`.
+  `len`, `cons`/`push` (+1), `cat` (sum), `slice` (to−from), `[]`/`nil` are handled as affine
+  length forms; anything element-inspecting (`get`, `member`, comparison) yields "unknown".
+- **`double_len`, `append_len`, `cons_len`** are now **proved for all inputs** — e.g.
+  `append_len(a, b) = (cat a b).len()` with `ensures result == a.len() + b.len()`.
+- Still out of reach, honestly: **recursive list functions** (need induction) and **string
+  properties** (need a string theory). Those are the remaining part of friction #4 — a real SMT
+  solver's job.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
