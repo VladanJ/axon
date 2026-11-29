@@ -235,7 +235,7 @@ mandatory termination (now usually inferred), content hashing.
 
 ## 16. Intended evolution
 
-1. SMT-backed `verify` command, with proof results cached by hash.
+1. ~~SMT-backed `verify` command~~ — first step done (v0.30): a **symbolic prover over linear integer arithmetic** (Fourier–Motzkin), used by `prove` for unbounded Int. Next: non-linear arithmetic and Str/List theories, then a full SMT backend with results cached by hash.
 2. Type parameters for sum types; typed failure `(effects (fail NotFound ParseError))`.
 3. A content-addressed store replacing files; edits as structural operations (`replace path`, `rename`, `add-param` with automatic call-site updates).
 4. `render` targets: Python-like, TypeScript-like and prose, so a human audits **intent and contracts**.

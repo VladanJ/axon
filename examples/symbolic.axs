@@ -1,0 +1,20 @@
+// A symbolic-proof demo: these functions have *no* (domain ...), so bounded-exhaustive `prove`
+// would report "unbounded". The linear-arithmetic symbolic prover proves them for *all* integers.
+module symbolic
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+requires lo <= hi
+ensures result >= lo && result <= hi
+{ if x < lo { lo } else if x > hi { hi } else { x } }
+
+fn abs(n: Int) -> Int
+ensures result >= 0
+{ if n < 0 { -n } else { n } }
+
+fn sign(n: Int) -> Int
+ensures result >= -1 && result <= 1
+{ if n < 0 { -1 } else if n > 0 { 1 } else { 0 } }
+
+fn max2(a: Int, b: Int) -> Int
+ensures result >= a && result >= b
+{ if a > b { a } else { b } }

@@ -1857,6 +1857,238 @@ def verify(mod, src_path, names=None):
     return out
 
 
+# ---------------------------------------------------------------- symbolic proof (linear arithmetic)
+# A sound decision procedure for the linear-integer-arithmetic fragment: prove `requires => ensures`
+# for *unbounded* Int parameters by checking symbolically that no counterexample exists. Anything
+# outside the fragment (non-linear *, rem, quot, Str, List) yields "unknown", never a false "proved".
+# This is the deterministic precursor to a full SMT backend.
+
+def _aff(e, varset):
+    """Linear Int expression -> (const, {var: coeff}), or None if not linear in `varset`."""
+    if isinstance(e, int):
+        return (e, {})
+    if isinstance(e, Sym):
+        return (0, {e: 1}) if e in varset else None
+    if not isinstance(e, list) or not e:
+        return None
+    h = e[0]
+    if h == "+":
+        c, cs = 0, {}
+        for x in e[1:]:
+            a = _aff(x, varset)
+            if a is None: return None
+            c += a[0]
+            for v, k in a[1].items(): cs[v] = cs.get(v, 0) + k
+        return (c, {v: k for v, k in cs.items() if k})
+    if h == "-":
+        if len(e) == 2:
+            a = _aff(e[1], varset)
+            return None if a is None else (-a[0], {v: -k for v, k in a[1].items()})
+        if len(e) == 3:
+            a, b = _aff(e[1], varset), _aff(e[2], varset)
+            if a is None or b is None: return None
+            cs = dict(a[1])
+            for v, k in b[1].items(): cs[v] = cs.get(v, 0) - k
+            return (a[0] - b[0], {v: k for v, k in cs.items() if k})
+    if h == "*":
+        a, b = _aff(e[1], varset), _aff(e[2], varset)
+        if a is None or b is None: return None
+        if not a[1]:
+            return (a[0] * b[0], {v: a[0] * k for v, k in b[1].items()})
+        if not b[1]:
+            return (a[0] * b[0], {v: b[0] * k for v, k in a[1].items()})
+        return None
+    return None
+
+
+def _scale(cs, k):
+    return {v: x * k for v, x in cs.items()}
+
+
+def _sub_aff(a, b):
+    """a - b as (coeffs, bound): a <= b  <=>  sum(coeffs*var) <= bound."""
+    cs = dict(a[1])
+    for v, k in b[1].items(): cs[v] = cs.get(v, 0) - k
+    return ({v: k for v, k in cs.items() if k}, b[0] - a[0])
+
+
+def _lin_lits(e, varset):
+    """Boolean expr over linear comparisons -> DNF (list of conjunctions of (coeffs, bound) <=).
+    Returns None if anything is non-linear."""
+    if isinstance(e, bool):
+        return [[( {}, 0 )]] if e else None
+    if not isinstance(e, list) or not e:
+        return None
+    h = e[0]
+    if h == "and":
+        parts = [_lin_lits(x, varset) for x in e[1:]]
+        if any(p is None for p in parts): return None
+        out = [[]]
+        for p in parts:
+            out = [a + b for a in out for b in p]
+        return out
+    if h == "or":
+        parts = [_lin_lits(x, varset) for x in e[1:]]
+        if any(p is None for p in parts): return None
+        return sum(parts, [])
+    if h == "not":
+        return _neg(_lin_lits(e[1], varset))
+    if h in ("<", "<=", ">", ">=", "=", "!="):
+        a, b = _aff(e[1], varset), _aff(e[2], varset)
+        if a is None or b is None: return None
+        cs, c = _sub_aff(a, b)  # a - b <= c
+        if h == "<": return [[(cs, c - 1)]]
+        if h == "<=": return [[(cs, c)]]
+        if h == ">": return [[(_scale(cs, -1), -c - 1)]]
+        if h == ">=": return [[(_scale(cs, -1), -c)]]
+        if h == "=": return [[(cs, c)], [(_scale(cs, -1), -c)]]
+        if h == "!=": return [[(cs, c - 1)], [(_scale(cs, -1), -c - 1)]]
+    return None
+
+
+def _neg_lit(lit):
+    cs, bound = lit
+    return (_scale(cs, -1), -bound - 1)
+
+
+def _neg(conjs):
+    """Negate a DNF (list of conjunctions) -> DNF of the negation."""
+    if conjs is None: return None
+    out = [[]]
+    for conj in conjs:
+        out = [a + [_neg_lit(lit)] for a in out for lit in conj]
+    return out
+
+
+def _fm_unsat(constraints):
+    """Fourier-Motzkin: is a conjunction of linear (<=) constraints unsatisfiable?
+    Each constraint is (coeffs: {var: int}, bound: int): sum(coeff*var) <= bound.
+    Sound for the rational relaxation, hence for integers too (UNSAT carries over)."""
+    cs = [({v: k for v, k in c.items() if k}, b) for c, b in constraints]
+    vs = set()
+    for c, _ in cs: vs |= set(c)
+    for var in sorted(vs):
+        up = [(c, b) for c, b in cs if c.get(var, 0) > 0]
+        lo = [(c, b) for c, b in cs if c.get(var, 0) < 0]
+        rest = [(c, b) for c, b in cs if c.get(var, 0) == 0]
+        new = list(rest)
+        for cu, bu in up:
+            for cl, bl in lo:
+                ku, m = cu[var], -cl[var]  # both > 0
+                cnew, bnew = {}, ku * bl + m * bu
+                for v, x in cl.items():
+                    if v != var: cnew[v] = cnew.get(v, 0) + ku * x
+                for v, x in cu.items():
+                    if v != var: cnew[v] = cnew.get(v, 0) + m * x
+                new.append(({v: x for v, x in cnew.items() if x}, bnew))
+        cs = new
+    return any(not c and b < 0 for c, b in cs)
+
+
+def _and_(exprs):
+    if not exprs: return True
+    if len(exprs) == 1: return exprs[0]
+    return ["and"] + exprs
+
+
+def _dnf_and(a, b):
+    return [x + y for x in a for y in b]
+
+
+def _aff_to_expr(aff):
+    const, cs = aff
+    terms = [const] if const else []
+    for v, k in sorted(cs.items()):
+        terms.append(Sym(v) if k == 1 else ["*", k, Sym(v)])
+    if not terms: return 0
+    if len(terms) == 1: return terms[0]
+    return ["+"] + terms
+
+
+def _subst_result(e, aff):
+    def go(x):
+        if isinstance(x, Sym) and x == "result":
+            return _aff_to_expr(aff)
+        if isinstance(x, list):
+            return [go(y) for y in x]
+        return x
+    return go(e)
+
+
+def _body_paths(body, varset):
+    """Enumerate (path_condition_DNF, result_aff) leaves of a linear `if/else` body."""
+    out = []
+    def walk(e, cond):
+        if isinstance(e, list) and e and e[0] == "if":
+            c, a, b = e[1], e[2], e[3]
+            clit = _lin_lits(c, varset)
+            if clit is None:
+                out.append((None, None)); return
+            walk(a, _dnf_and(cond, clit))
+            walk(b, _dnf_and(cond, _neg(clit)))
+        else:
+            out.append((cond, _aff(e, varset)))
+    walk(body, [[]])
+    return out if all(c is not None and r is not None for c, r in out) else None
+
+
+def _find_cex(fn, mod, window=64):
+    """Concrete integer counterexample search (a sound witness), or None."""
+    from itertools import product
+    int_params = [n for n, t in fn.params if t == "Int"]
+    dom = getattr(fn, "domain", {})
+    ranges = []
+    for n in int_params:
+        d = dom.get(n)
+        ranges.append(range(d[0], d[1] + 1) if d else range(-window, window + 1))
+    for args in product(*ranges):
+        env = {p: v for (p, _), v in zip(fn.params, args)}
+        it = Interp(mod)
+        try:
+            if not all(it.ev(r, env, "") for r in fn.requires): continue
+            it.call(fn.name, args)
+        except (AxError, AxFail):
+            return {p: dshow(v) for p, v in env.items()}
+    return None
+
+
+def symbolic_prove(fn, mod):
+    """Prove `requires => ensures` for *all* unbounded Int inputs. Returns ("proved", None),
+    ("refuted", cex) with a concrete counterexample, or ("unknown", None). Sound by construction:
+    "proved" only when every counterexample constraint is unsatisfiable (Fourier-Motzkin over the
+    linear fragment); "refuted" only with a concrete failing input."""
+    if any(t != "Int" for _, t in fn.params) or not fn.ensures:
+        return ("unknown", None)
+    varset = set(n for n, t in fn.params if t == "Int")
+    if not varset:
+        return ("unknown", None)
+    req = _lin_lits(_and_(fn.requires), varset)
+    if req is None:
+        return ("unknown", None)
+    paths = _body_paths(fn.body, varset)
+    if paths is None:
+        return ("unknown", None)
+    conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
+            and fn.ensures[0][0] == "and" else fn.ensures)
+    for path_cond, result_aff in paths:
+        for en in conj:
+            en2 = _subst_result(en, result_aff)
+            en2lit = _lin_lits(en2, varset)
+            if en2lit is None:
+                return ("unknown", None)
+            neg = _neg(en2lit)
+            if neg is None:
+                return ("unknown", None)
+            for ralt in req:
+                for palt in path_cond:
+                    for nalt in neg:
+                        if not _fm_unsat(ralt + palt + nalt):
+                            cex = _find_cex(fn, mod)
+                            return ("refuted", cex) if cex is not None else ("unknown", None)
+    return ("proved", None)
+
+
+
 # ---------------------------------------------------------------- proof (bounded exhaustive)
 
 
@@ -1909,8 +2141,15 @@ def prove(mod, names, budget=200_000):
             continue
         bounds = _domain_bounds(fn)
         if bounds is None:
-            results.append({"fn": name, "status": "unbounded",
-                            "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"})
+            status, cex = symbolic_prove(fn, mod)
+            if status == "proved":
+                results.append({"fn": name, "status": "proved", "symbolic": True,
+                                "cases": "all integers"})
+            elif status == "refuted":
+                results.append({"fn": name, "status": "refuted", "symbolic": True, **cex})
+            else:
+                results.append({"fn": name, "status": "unbounded",
+                                "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"})
             continue
         total = 1
         for b in bounds: total *= len(b)

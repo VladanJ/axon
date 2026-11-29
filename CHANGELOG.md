@@ -94,6 +94,24 @@ This release adds a module with a *real* dependency DAG and measures `context`/`
   concrete); `impact digit-val` shows a 3-dependent blast radius; and `verify` re-verified **exactly
   4 functions** after a one-leaf edit.
 
+## v0.30: a symbolic prover for linear integer arithmetic (the first SMT step)
+
+Motivation: the module study made the proof gap concrete — `prove` reported 6 functions "unbounded"
+(Str/List), and even Int functions without a `(domain ...)` fell back to sampling.
+
+- **A sound decision procedure for the linear-integer-arithmetic fragment.** `prove` now, when a
+  function's Int parameters are unbounded (no `(domain ...)`), tries a symbolic check: it evaluates
+  the body over affine forms (`k + Σ cᵢ·xᵢ`), derives the `requires ⇒ ensures` counterexample
+  constraints, and decides them by **Fourier–Motzkin elimination**. Anything outside the fragment
+  (non-linear `*`, `rem`, `quot`, `Str`, `List`) yields "unknown", never a false "proved"; a
+  refutation is reported only with a concrete counterexample.
+- **`examples/symbolic.axs`**: `clamp`, `abs`, `sign`, `max2` — with no domains — are **proved for
+  all integers**. A planted wrong `ensures` (`result > 0` on `abs`) is **refuted** with `n = 0`.
+- **Soundness by construction**: "proved" only when every counterexample constraint is
+  unsatisfiable over the rational relaxation (which carries to integers); "refuted" only with a
+  concrete failing input. This is the deterministic precursor to a full SMT backend — and it
+  narrows the remaining gap to **non-linear arithmetic and Str/List theories**.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

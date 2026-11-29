@@ -154,7 +154,10 @@ Content hashing (`dedup.ax`): `max-of(a,b)` and `bigger(left,right)` have the sa
 This prototype demonstrates the *shape* of the idea, not a production language. The main deliberate shortcuts:
 
 - The Rust backend maps `Int` to `i64` (overflow panics), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
-- Contracts are verified by **property testing plus runtime checks**, not proofs. The intended design uses an SMT solver; see DESIGN.md §6.
+- Contracts are verified by **property testing plus runtime checks**, and — for the linear-integer
+  fragment — a **symbolic prover** (`prove` proves unbounded-`Int` functions by Fourier–Motzkin over
+  affine forms). A full SMT backend (non-linear arithmetic, Str/List theories) is the intended next
+  step; see DESIGN.md §6 and §16.
 - Sum types exist, but without type parameters; there are no records or higher-order functions yet. Iteration uses a verified `loop` form; there is no mutation.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
