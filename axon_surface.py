@@ -73,9 +73,14 @@ def lex(src):
                           fix='use "..." for strings')
             toks.append(("STR", s, line)); i = j + 1
         elif c.isdigit():
-            j = i
-            while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
-            toks.append(("NUM", int(src[i:j].replace("_", "")), line)); i = j
+            if src.startswith("0x", i) or src.startswith("0X", i):
+                j = i + 2
+                while j < len(src) and (src[j] in "0123456789abcdefABCDEF" or src[j] == "_"): j += 1
+                toks.append(("NUM", int(src[i:j].replace("_", ""), 16), line)); i = j
+            else:
+                j = i
+                while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
+                toks.append(("NUM", int(src[i:j].replace("_", "")), line)); i = j
         elif c.isalpha() or c == "_":
             j = i
             while j < len(src) and (src[j].isalnum() or src[j] == "_"): j += 1

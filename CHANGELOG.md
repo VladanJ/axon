@@ -271,6 +271,17 @@ introspection said Axon lacked. Rewriting its hash map required one new language
 - The property tester caught the two edge cases that make a hash map *total* (an empty map and a
   full map), each fixed with a bounded probe.
 
+## v0.42: hex literals + a checksum library (CRC-32, Adler-32, FNV-1a)
+
+Motivation: the stb_ds rewrite surfaced that bit-twiddling code needs **hex literals** (I had to
+write `18446744073709551615` instead of `0xffffffffffffffff`).
+
+- **Hex integer literals** (`0x…`, `0X…`) in both the core and surface lexers.
+- **`examples/checksum.axs`**: CRC-32 (reflected, poly `0xEDB88320`), Adler-32 (mod 65521), and
+  FNV-1a 64-bit — three real checksums, rewritten using the new bitwise operators and hex literals.
+  **0 mismatches over 500 random strings** against Python's `zlib.crc32`/`zlib.adler32`, and the
+  published FNV vectors (`fnv1a("hello") == 0xa430d84680aabd0b`).
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of

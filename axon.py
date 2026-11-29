@@ -30,7 +30,8 @@ class AxFail(Exception):
 def _atom(w):
     if w == "true": return True
     if w == "false": return False
-    try: return int(w)
+    try:
+        return int(w, 16) if (w.startswith("0x") or w.startswith("0X")) else int(w)
     except ValueError: return Sym(w)
 
 
