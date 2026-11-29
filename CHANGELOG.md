@@ -4,6 +4,16 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.50: a JSON serializer over a recursive sum type
+
+Demonstrates that Axon's sum types are (mutually) recursive and can model self-referential data.
+
+- **`examples/json.axs`**: a `Json` type (`JNull/JBool/JInt/JStr/JList/JObj`) with a `Pair` helper —
+  mutually recursive, both type-check — and `json_serialize` (correct `\"`/`\\`/`\n`/`\t`/`\r`/
+  `\u00xx` escaping). **0 mismatches** against Python's `json.dumps` (compact separators,
+  `ensure_ascii=False`) over 300 random nested values, and it transpiles to Rust (42 differential
+  cases, 0 mismatches).
+
 ## v0.49: a CSV (RFC 4180) parser + serializer
 
 A fourth real rewrite, verified against Python's `csv` module.
