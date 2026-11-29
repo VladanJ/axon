@@ -28,6 +28,36 @@ spend tokens without producing output, and what is a *structural* fix rather tha
 4. **No one-shot rebuild.** The regenerate → `check` → `test` → differential sequence was retyped
    each time. **Fix:** `tools/rebuild_md4c.sh` (added) runs it in one command.
 
+---
+
+## Update (v0.31): the scale rewrite — what the *next* rewrite taught
+
+`tools/gen_large.py` + `examples/stdlib.axs` instantiate 14 generic algorithm templates over 10
+concrete types (84 functions). This is a *small* preview of the 10k-line rewrite, and it is already
+enough to show why the 10k-line rewrite is blocked. Four concrete frictions, in order:
+
+1. **No generics → every template × type is copy-paste.** `reverse`/`member`/`count`/`append`/
+   `dedup`/`take`/`drop` are each written once *per element type* (Int, Str, Bool, List<Int>, …):
+   9 templates × 8 types = ~72 near-duplicate functions where one `reverse<T>` would do. This is the
+   single largest reason the 10k-line stdlib is unmaintainable as-is — it is *the* argument for type
+   parameters (Tier 2).
+2. **No list `cons`, only `push` (append).** Forward list construction is impossible without a
+   `reverse`-wrapped helper: `append` and `dedup` each need a `_rev` helper and a final `reverse`,
+   and `dedup` still ends up keeping the *last* occurrence rather than the first (a direct
+   consequence of building backward). A `cons`/`++` builtin would delete this whole class of code.
+3. **Comparison is not generic.** `is_sorted`/`max`/`min`/`clamp` need `>`/`<`, which only exist for
+   Int and Str, so those templates can only be instantiated over 2 of the 10 types. A generics story
+   needs an `Ord`-style constraint, not just type parameters.
+4. **The SMT gap, now measured at scale.** `prove` on the stdlib reports **3 proved, 39 unbounded,
+   42 skipped**. The 39 unbounded include `max2_str` — a trivially-correct function that cannot be
+   *proved* because the symbolic prover (v0.30) handles only Int, and there is no Str/List theory.
+   This is the remaining SMT backlog, made concrete rather than asserted.
+
+**Conclusion:** the next 10k-line rewrite cannot be written as intended until generics (1, 3) and
+list `cons`/`++` (2) exist; without them it degenerates into unmaintainable copy-paste. The order
+of work is therefore forced: **generics + `cons` before the big rewrite**, and the SMT backend's
+Str/List theories before `prove` can cover a stdlib.
+
 ## What this says about the language's ergonomics
 
 The named-arg rule is the instructive case. It was added to prevent a real class of bug (swapped

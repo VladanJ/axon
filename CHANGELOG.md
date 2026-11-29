@@ -112,6 +112,21 @@ Motivation: the module study made the proof gap concrete — `prove` reported 6 
   concrete failing input. This is the deterministic precursor to a full SMT backend — and it
   narrows the remaining gap to **non-linear arithmetic and Str/List theories**.
 
+## v0.31: the scale rewrite — introspection by doing
+
+Motivation: the user's principle — *the next rewrite gives you the reasons for the introspection.*
+This release attempts a large stdlib (`tools/gen_large.py` → `examples/stdlib.axs`, 84 functions,
+14 templates × 10 types) and records what writing it surfaced.
+
+- **Four frictions found** (see `INTROSPECTION.md`): (1) no generics → every template × type is
+  near-duplicate copy-paste; (2) no list `cons`, only `push`, so forward list construction
+  (`append`, `dedup`) needs a `reverse`-wrapped helper; (3) comparison isn't generic — `max`/`min`/
+  `is_sorted` can't instantiate over Bool/List; (4) `prove` at this scale reports **3 proved, 39
+  unbounded** — even trivially-correct `max2_str` can't be proved, because the symbolic prover
+  handles only Int.
+- **The conclusion it forces**: generics + `cons` must precede the real 10k-line rewrite, and the
+  SMT backend needs Str/List theories before `prove` can cover a stdlib.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
