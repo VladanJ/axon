@@ -986,7 +986,9 @@ class Checker:
                 compared = getattr(self.mod.fns[h], "compared", set()) if h in self.mod.fns else set()
                 for v in compared:
                     b = sub.get(v)
-                    if b is not None and b not in ("Int", "Str"):
+                    if b is None:
+                        self.compared.add(v)  # still unbound: the current function compares v too
+                    elif b not in ("Int", "Str"):
                         raise AxError("E_TYPE", f"'{h}' compares its type parameter '{v}' ({tstr(b)}); "
                                                 "only Int and Str are comparable", path)
             return ret, U(effs, {k: path for k in ceffs})

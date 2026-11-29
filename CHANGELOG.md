@@ -165,6 +165,23 @@ needed to compare their type parameter, which bare generics cannot express.
 - **`examples/stdlib.axs` is now 14 generic functions** (down from 84): `max2`, `min2`, `clamp`,
   `max`, `min`, `sorted` are generic too, with the comparison constraint enforced at call sites.
 
+## v0.35: the unblocked rewrite — a larger generic stdlib
+
+Motivation: v0.31's findings said the 10k-line rewrite was blocked by no-generics and no-cons;
+both are now fixed, so this is the larger rewrite they unblocked.
+
+- **`examples/stdlib.axs` grows to 40 functions** across three libraries: 21 generic list
+  algorithms (`sort`, `merge`, `insert`, `is_sorted`, `flatten`, `last`/`init`, `replicate`,
+  `intersperse`, …), a string library (`contains`, `count_sub`, `replace`, `split_on`, `join`,
+  `is_palindrome`, …), and a numeric library (`gcd`, `lcm`, `factorial`, `is_prime`,
+  `primes_up_to`, `sum_range`, `collatz_steps`). 24/24 tests pass.
+- **The `Comparable` constraint now propagates transitively** through generic calls: `sort<T>`
+  calling `insert<T>` inherits the constraint, so `sort<Bool>` is rejected even though `sort` does
+  not compare directly.
+- **The property tester caught 3 real bugs** while writing the library (an empty-substring infinite
+  loop in `count_sub`, an unguarded `slice` in `split_on`, an off-by-one in `sum_range`) — each
+  fixed by stating the precondition the function already assumed.
+
 ## v0.24: a persistent map + the md4c block parser
 
 Motivation: the md4c rewrite needed a map (the entity table is 2,000+ entries), and the next slice of
