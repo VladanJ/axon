@@ -107,6 +107,7 @@ def show(e):
 
 
 def vshow(v, limit=None):
+    if isinstance(v, Rope): v = v._flatten()
     if v is None: return "unit"
     if isinstance(v, bool): return "true" if v else "false"
     if isinstance(v, str): return ax_quote(v)
@@ -151,6 +152,59 @@ class FileHandle:
     __slots__ = ("f",)
 
     def __init__(self, f): self.f = f
+
+
+class Rope:
+    """A lazily-concatenated string: `+` and `concat` build this in O(1), so a renderer that appends
+    in a loop is O(n) instead of O(n²). It materializes to a Python str on demand — via the str
+    dunders (len / [] / + / == / < / str / iter / hash) or any `_flat` boundary."""
+    __slots__ = ("_l", "_r", "_n", "_flat")
+
+    def __init__(self, left, right):
+        self._l, self._r, self._flat = left, right, None
+        self._n = len(left) + len(right)
+
+    def _flatten(self):
+        if self._flat is None:
+            out = []
+            _collect(self, out)
+            self._flat = "".join(out)
+            self._l = self._r = None
+        return self._flat
+
+    def __len__(self): return self._n
+    def __getitem__(self, i): return self._flatten()[i]
+    def __add__(self, o): return Rope(self, o)
+    def __radd__(self, o): return Rope(o, self)
+    def __eq__(self, o): return self._flatten() == (o._flatten() if isinstance(o, Rope) else o)
+    def __ne__(self, o): return not self.__eq__(o)
+    def __lt__(self, o): return self._flatten() < (o._flatten() if isinstance(o, Rope) else o)
+    def __le__(self, o): return self._flatten() <= (o._flatten() if isinstance(o, Rope) else o)
+    def __gt__(self, o): return self._flatten() > (o._flatten() if isinstance(o, Rope) else o)
+    def __ge__(self, o): return self._flatten() >= (o._flatten() if isinstance(o, Rope) else o)
+    def __str__(self): return self._flatten()
+    def __repr__(self): return repr(self._flatten())
+    def __hash__(self): return hash(self._flatten())
+    def __iter__(self): return iter(self._flatten())
+
+
+def _collect(r, out):
+    """Flatten a rope into `out` in order."""
+    if isinstance(r, Rope):
+        if r._flat is not None:
+            out.append(r._flat)
+        else:
+            _collect(r._l, out)
+            _collect(r._r, out)
+    else:
+        out.append(r)
+
+
+def _flat(v):
+    """Materialize a rope (and any rope nested in a list) to plain str; everything else unchanged."""
+    if isinstance(v, Rope): return v._flatten()
+    if isinstance(v, list): return [_flat(x) for x in v]
+    return v
 
 
 def parse_type(t, path, tparams=()):
@@ -1266,6 +1320,7 @@ class Interp:
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
         if h in LIB:
+            a = [_flat(x) for x in a]
             if h in ("contains", "find"):
                 if isinstance(a[0], str): i = a[0].find(a[1])
                 else: i = next((k for k, x in enumerate(a[0]) if x == a[1]), -1)
@@ -1292,7 +1347,10 @@ class Interp:
             if h == "unwrap_or": return a[0].fields[0] if a[0].ctor == "Some" else a[1]
             if h == "is_some": return a[0].ctor == "Some"
             if h == "is_none": return a[0].ctor == "None"
-        if h in ARITH: return functools.reduce(ARITH[h], a)
+        if h in ARITH:
+            if h == "+" and a and isinstance(a[0], (str, Rope)):
+                return functools.reduce(lambda x, y: Rope(x, y), a)
+            return functools.reduce(ARITH[h], a)
         if h in PARTIAL_T:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
@@ -1311,6 +1369,7 @@ class Interp:
         if h == "max": return max(a)
         if h in STR_BUILTINS:
             _, _, pre, impl = STR_BUILTINS[h]
+            a = [_flat(x) for x in a]
             if pre:
                 ok, why = pre(*a)
                 if not ok:
@@ -1345,7 +1404,7 @@ class Interp:
             return (a[0] << a[1]) if h in ("<<", "shl") else (a[0] >> a[1])
         if h == "~": return ~a[0]
         if h == "=": return a[0] == a[1]
-        if h == "concat": return a[0] + a[1]
+        if h == "concat": return Rope(a[0], a[1])
         if h == "show": return a[0] if isinstance(a[0], str) else vshow(a[0])
         if h == "open":
             try: return FileHandle(open(a[0]))

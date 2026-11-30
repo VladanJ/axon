@@ -4,6 +4,19 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.56: a rope for string building (O(n²) → O(n))
+
+The friction flagged since the very first md4c rewrite: immutable strings turned renderers' in-place
+buffer writes into concatenation, and `acc + x` in a loop is quadratic.
+
+- **A `Rope`** (lazy string concatenation) in the interpreter: `+` and `concat` now build an O(1)
+  tree node instead of copying, and it materializes to a plain `str` on demand (len / indexing /
+  comparison / `show` / `codes` / any LIB or string builtin). The recursive renderer pattern —
+  `piece + rest` in `md4c_text`, `json`, `csv`, `huffman` — is now **O(n)**. Measured **319×** faster
+  than forced-copy `str + str` at 40,000 pieces.
+- Scope note: this is the *interpreter*; the Rust backend still emits `ax_concat` (`format!`), which
+  copies per concat, so compiled string building remains quadratic — a separate, larger change.
+
 ## v0.55: a backtracking regex engine + a surface lexer fix
 
 - **`examples/regex.axs`**: a Kernighan–Pike-style backtracking matcher — literals, `.`, `*`/`+`/`?`

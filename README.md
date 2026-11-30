@@ -170,9 +170,9 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are
   now fixed; ~26/400 fuzz inputs still diverge on deeper CommonMark rules (nested-paren URLs,
   empty/nested code spans, block-level HTML, tables, some list/emphasis edge cases). See REWRITE.md.
-- Strings are immutable and concatenation (`s1 + s2`) copies, so a renderer that appends in a loop
-  is O(n²). There is no rope or string-builder yet — the one friction flagged from the very first
-  rewrite and still open.
+- Strings are immutable, but concatenation (`s1 + s2`) now builds a **rope** in the interpreter (v0.56),
+  so renderers that append in a loop are O(n), not O(n²). The Rust backend still copies per `concat`,
+  so compiled string building remains quadratic.
 - The string↔code-point bridge (`codes`/`text`) is not a builtin; three example modules hand-roll
   the same helper. It is a candidate for a future builtin, not yet added.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
