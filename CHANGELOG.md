@@ -4,6 +4,17 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.55: a backtracking regex engine + a surface lexer fix
+
+- **`examples/regex.axs`**: a Kernighan–Pike-style backtracking matcher — literals, `.`, `*`/`+`/`?`
+  quantifiers (also after `[...]` classes), `[...]` with ranges and `^` negation, `^`/`$` anchors —
+  full-match like `re.fullmatch`. **0 mismatches** vs Python's `re` over 500 random pattern/string
+  pairs, and it transpiles to Rust (66 differential cases, 0 mismatches).
+- **Lexer fix (surfaced by the port):** the surface lexer's newline rule checked the last token's
+  *value* against `CONTINUE_AFTER`, so a char literal `'^'` (value `"^"`) was mistaken for the `^`
+  operator and a following line was glued to the statement. It now only treats *operator* tokens as
+  line continuations.
+
 ## v0.54: Huffman coding + a binary min-heap priority queue
 
 The port that forces a new data structure: Huffman needs a priority queue, which Axon lacked.

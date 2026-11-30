@@ -45,7 +45,7 @@ def lex(src):
     while i < len(src):
         c = src[i]
         if c == "\n":
-            if depth == 0 and toks and toks[-1][1] not in CONTINUE_AFTER and toks[-1][0] != "NL":
+            if depth == 0 and toks and toks[-1][0] != "NL" and not (toks[-1][0] == "OP" and toks[-1][1] in CONTINUE_AFTER):
                 j = i + 1
                 while j < len(src) and src[j] in " \t\r": j += 1
                 if not src.startswith(".", j) or src.startswith("..", j):  # a line starting with '.' continues
