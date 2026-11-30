@@ -4,6 +4,20 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.54: Huffman coding + a binary min-heap priority queue
+
+The port that forces a new data structure: Huffman needs a priority queue, which Axon lacked.
+
+- **`examples/huffman.axs`**: a **binary min-heap** over `List<HNode>` (`sift_up`/`sift_down` via
+  persistent `set`/`cons`/`slice` — immutable, no mutation), then **Huffman** (`build_tree` merges
+  the two least-frequent nodes, `codes` assigns `0`/`1` prefixes). **0 violations** vs a Python
+  `heapq` reference over 300 random frequency tables: the encoded length is always optimal, the
+  codes are prefix-free, and every symbol is covered exactly once. Transpiles to Rust — including
+  the recursive `HNode` type and the heap — 96 differential cases, 0 mismatches.
+- **Finding:** the natural encoding of `[symbol, count]` as `List<List<Int>>` was type-unsafe (the
+  property tester generated `[[]]` and it crashed); a `Freq(sym, count)` record fixed it. Records
+  exist for exactly this.
+
 ## v0.53: a `Float` type, and the first floating-point port
 
 The one gap a statistics/math port would hit was "no `Float`" — so the port and the type landed together.
