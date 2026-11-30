@@ -14,7 +14,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
 | [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
-| [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, benchmark |
+| [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
 | [CASE_STUDY.md](./CASE_STUDY.md) | A legacy date/text module rewritten in Axon: check → test → prove → mutate → equivalence oracle, and what 5k lines would need |

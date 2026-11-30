@@ -4,6 +4,22 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.52: an adversarial test suite for the prover
+
+The v0.51 soundness holes existed because the prover was only ever checked in one direction — that
+it *proves true things* — and never that it *refuses to prove false things*. This closes that gap
+permanently.
+
+- **`examples/prove_soundness.axs`** expanded from 5 to 12 wrong contracts, one per soundness hole
+  (order theory, induction, length fragment, counterexample search), each of which `test` refutes;
+  `prove` must report **0 proved** on this file.
+- **`tools/adversarial.py`** — an automated soundness oracle. For every function a *symbolic* prover
+  (`symbolic`/`inductive`/`ordered`) reports as "proved" — i.e. claims to hold for *all* inputs
+  without running them — it independently hunts for a counterexample with the property tester and
+  flags any "proved"-plus-counterexample pair. Files named `*soundness*`/`*adversarial*` must have
+  zero proved functions. The bounded/exhaustive prover is skipped: it runs every input through the
+  interpreter, which enforces `requires`/`ensures`, so it is sound by construction.
+
 ## v0.51: prover soundness fixes
 
 A review found that `prove` reported **"proved" for false contracts** that `test` immediately
