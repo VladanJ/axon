@@ -30,9 +30,13 @@ class AxFail(Exception):
 def _atom(w):
     if w == "true": return True
     if w == "false": return False
-    try:
-        return int(w, 16) if (w.startswith("0x") or w.startswith("0X")) else int(w)
-    except ValueError: return Sym(w)
+    if w.startswith("0x") or w.startswith("0X"):
+        try: return int(w, 16)
+        except ValueError: return Sym(w)
+    try: return int(w)
+    except ValueError:
+        try: return float(w)
+        except ValueError: return Sym(w)
 
 
 def tokenize(src):
@@ -124,7 +128,7 @@ def dshow(v):
 
 # ---------------------------------------------------------------- types & module
 
-BASE = {"Int", "Bool", "Str", "Unit"}
+BASE = {"Int", "Bool", "Str", "Unit", "Float"}
 EFFECTS = {"io", "fail", "ffi"}
 DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use surface syntax
 
@@ -272,7 +276,7 @@ CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
            "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
-         "min", "max", "pop", "last", "slice", "quot", "rem", "code", "cond", "else",
+         "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "code", "cond", "else",
          "open", "read", "close", "cons", "cat", "&", "|", "^", "<<", ">>", "~", "shl", "shr"}
 
 # String builtins work on Unicode code points, never bytes:
@@ -718,6 +722,7 @@ class Checker:
     def tc(self, e, env, path):
         if isinstance(e, bool): return "Bool", {}
         if isinstance(e, int): return "Int", {}
+        if isinstance(e, float): return "Float", {}
         if isinstance(e, Str): return "Str", {}
         if isinstance(e, Sym):
             if e == "unit": return "Unit", {}
@@ -1018,9 +1023,16 @@ class Checker:
             if h in ("and", "or"): want = "Bool"
             elif h == "+" and ts[0] == "Str": want = "Str"  # string concatenation
             elif h == "+" and isinstance(ts[0], tuple) and ts[0][0] == "List": want = ts[0]  # list concatenation
+            elif ts[0] == "Float": want = "Float"  # float arithmetic (+ and *)
             for i, t in enumerate(ts): self.want(t, want, P(i + 1), f"argument {i + 1} of '{h}'")
             return want, effs
-        if h in ARITH or h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
+        if h in ARITH:  # binary `-`; `+` and `*` are variadic above
+            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
+        if h == "fdiv":  # surface `/`: truncating for Int, real division for Float
+            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
+        if h == "to_float": return sig(["Int"], "Float")
+        if h == "neg": return sig(["Float"], "Float") if ts[0] == "Float" else sig(["Int"], "Int")
+        if h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
         if h in CMP:
             arity(2)
             if ts[0] == "Str": return sig(["Str", "Str"], "Bool")  # code-point order
@@ -1028,6 +1040,7 @@ class Checker:
                 self.compared |= _vars_of(ts[0]) | _vars_of(ts[1])
                 self.want(ts[1], ts[0], P(2), f"both operands of '{h}'")
                 return "Bool", effs
+            if ts[0] == "Float": return sig(["Float", "Float"], "Bool")
             return sig(["Int", "Int"], "Bool")
         if h in ("&", "|", "^", "<<", ">>", "shl", "shr"): return sig(["Int", "Int"], "Int")
         if h == "~": return sig(["Int"], "Int")
@@ -1063,7 +1076,8 @@ class Checker:
                 raise AxError("E_TYPE", f"'=' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
             return "Bool", effs
         if h == "range": return sig(["Int"] * max(1, min(2, len(args))), ("List", "Int"))
-        if h in ("min", "max"): return sig(["Int", "Int"], "Int")
+        if h in ("min", "max"):
+            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
         if h in STR_BUILTINS: return sig(STR_BUILTINS[h][0], STR_BUILTINS[h][1])
         if h == "len": arity(1); self.seq(ts[0], P(1), "len"); return "Int", effs
         if h == "get":
@@ -1179,7 +1193,7 @@ class Interp:
     def __init__(self, mod, out=sys.stdout): self.mod, self.depth, self.out, self.stack = mod, 0, out, []
 
     def ev(self, e, env, path):
-        if isinstance(e, bool) or isinstance(e, int): return e
+        if isinstance(e, bool) or isinstance(e, int) or isinstance(e, float): return e
         if isinstance(e, Str): return str(e)
         if isinstance(e, Sym): return None if e == "unit" else env[e]
         h = e[0]
@@ -1307,6 +1321,13 @@ class Interp:
             if len(a) == 1 and a[0] < 0:
                 raise AxError("E_REQUIRES", "precondition of builtin 'range' violated: n >= 0", path, args=[dshow(a[0])])
             return list(range(*a))
+        if h == "fdiv":
+            if a[1] == 0:
+                raise AxError("E_REQUIRES", "precondition of builtin 'fdiv' violated: divisor != 0", path,
+                              args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
+            return a[0] / a[1] if isinstance(a[0], float) else _trunc_div(a[0], a[1])
+        if h == "to_float": return float(a[0])
+        if h == "neg": return -a[0]
         if h in PARTIAL:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
@@ -1449,6 +1470,7 @@ class Hasher:
     def c(self, e, sc, me):
         if isinstance(e, bool): return ["b", e]
         if isinstance(e, int): return ["i", e]
+        if isinstance(e, float): return ["f", repr(e)]
         if isinstance(e, Str): return ["s", str(e)]
         if isinstance(e, Sym): return sc.get(e, str(e))
         h = e[0]
@@ -1505,6 +1527,7 @@ class Hasher:
 def gen(t, rnd, depth=0):
     if t == "File": return None  # io functions are skipped by property testing
     if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
+    if t == "Float": return rnd.choice([0.0, 1.0, -1.0, 0.5, -0.5, rnd.uniform(-10, 10), rnd.uniform(-1000, 1000)])
     if t == "Bool": return rnd.random() < 0.5
     if t == "Str":
         return rnd.choice(["", "a", "ab", "Hello", "héllo", 'a"b\\c', "x\ty", "-12", "007",
@@ -2003,6 +2026,9 @@ def _aff(e, varset, lenvars=None, obl=None):
             cs = dict(a[1])
             for v, k in b[1].items(): cs[v] = cs.get(v, 0) - k
             return (a[0] - b[0], {v: k for v, k in cs.items() if k})
+    if h == "neg" and len(e) == 2:
+        a = _aff(e[1], varset, lenvars, obl)
+        return None if a is None else (-a[0], {v: -k for v, k in a[1].items()})
     if h == "*" and len(e) == 3:
         a, b = _aff(e[1], varset, lenvars, obl), _aff(e[2], varset, lenvars, obl)
         if a is None or b is None: return None

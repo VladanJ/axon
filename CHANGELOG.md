@@ -4,6 +4,22 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.53: a `Float` type, and the first floating-point port
+
+The one gap a statistics/math port would hit was "no `Float`" — so the port and the type landed together.
+
+- **`Float`** type across the checker, interpreter, surface lexer, Rust backend (`f64`), property-test
+  generator, and content hasher. Float literals (`3.14`, `1e-5`, `2.5e-3`) in both lexers.
+- **Arithmetic is polymorphic**: `+ - *` and `< <= > >=` and `min`/`max` work on Int and Float.
+- **`/` is now `fdiv`** (truncating for Int — unchanged behaviour — and real division for Float), and
+  **`to_float`** (Int → Float) and **`neg`** (unary minus, polymorphic) were added. `neg` fixes a real
+  friction: the surface previously lowered `-x` to `(- 0 x)`, which type-errored once `x` was a Float.
+- **`examples/math_stats.axs`**: `sqrt` (Newton's method), `mean`, `variance` (population),
+  `stddev`, `abs_f`. **0 mismatches** vs Python's `math.sqrt` / `statistics.pvariance` / `pstdev`
+  over 200 random inputs each, and it transpiles to Rust (64 differential cases, 0 mismatches).
+  Float contracts report "unbounded" from `prove` (the prover is still integer-only) rather than
+  crashing or falsely proving.
+
 ## v0.52: an adversarial test suite for the prover
 
 The v0.51 soundness holes existed because the prover was only ever checked in one direction — that

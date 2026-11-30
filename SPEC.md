@@ -35,7 +35,7 @@
 
 ## 3. Types
 
-`Int | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Float | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float in compiled code, arbitrary precision via Python in the interpreter. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -77,15 +77,18 @@
 
 | Name | Signature | Precondition | Effect |
 |---|---|---|---|
-| `+` | Int Int Int... → Int; Str Str... → Str; (List T) (List T)... → (List T) | | Variadic (2+): adds Ints, concatenates strings, concatenates lists |
-| `*` | Int Int Int... → Int | | Variadic (2 or more) |
-| `-` | Int Int → Int | | |
+| `+` | Int Int Int... → Int; Float Float... → Float; Str Str... → Str; (List T) (List T)... → (List T) | | Variadic (2+): adds Ints/Floats, concatenates strings/lists |
+| `*` | Int Int Int... → Int; Float Float... → Float | | Variadic (2 or more) |
+| `-` | Int Int → Int; Float Float → Float | | |
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
 | `quot rem` | Int Int → Int (truncating, like C/Rust) | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
+| `fdiv` | Int Int → Int (truncating); Float Float → Float (real division) | divisor ≠ 0 | Surface `/`; `(fdiv 7 2)` = 3, `(fdiv 7.0 2.0)` = 3.5 |
+| `to_float` | Int → Float | | `(to_float 3)` = 3.0 |
+| `neg` | Int → Int; Float → Float | | Unary minus; surface `-x` |
 | `& \| ^ << >>` | Int Int → Int | | Bitwise and / or / xor / shift-left / shift-right. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
 | `~` | Int → Int | | Bitwise not |
 | `shl shr` | Int Int → Int | 0 ≤ shift < 64 | Surface names for `<<`/`>>` |
-| `< <= > >=` | Int Int → Bool | | |
+| `< <= > >=` | Int Int → Bool; Float Float → Bool; Str Str → Bool | | |
 | `=` | T T → Bool | | |
 | `and`, `or` | Bool Bool Bool... → Bool | | Variadic (2 or more), short-circuit |
 | `not` | Bool → Bool | | |

@@ -163,8 +163,8 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
   *values* — lambdas work only as the final argument of `map filter fold any all count position`.
   Iteration uses a verified `loop` form; there is no mutation.
-- There is no `Float` type (integers only), so the JSON example models numbers as `Int`. This is the
-  main gap for a general-purpose JSON/numeric library.
+- A `Float` type (v0.53, 64-bit in compiled code) with polymorphic arithmetic and `to_float`; `prove` is
+  still integer-only, so float contracts report "unbounded" rather than being verified.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - The md4c rewrite (`examples/md4c_text.axs`) is exact on its 83-construct corpus, but differential
   fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are

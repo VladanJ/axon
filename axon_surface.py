@@ -80,7 +80,20 @@ def lex(src):
             else:
                 j = i
                 while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
-                toks.append(("NUM", int(src[i:j].replace("_", "")), line)); i = j
+                is_float = False
+                if j < len(src) and src[j] == "." and j + 1 < len(src) and src[j + 1].isdigit():
+                    is_float = True
+                    j += 1
+                    while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
+                if j < len(src) and src[j] in "eE":
+                    k = j + 1
+                    if k < len(src) and src[k] in "+-": k += 1
+                    if k < len(src) and src[k].isdigit():
+                        is_float = True
+                        j = k
+                        while j < len(src) and src[j].isdigit(): j += 1
+                val = src[i:j].replace("_", "")
+                toks.append(("NUM", float(val) if is_float else int(val), line)); i = j
         elif c.isalpha() or c == "_":
             j = i
             while j < len(src) and (src[j].isalnum() or src[j] == "_"): j += 1
@@ -428,7 +441,7 @@ class Parser:
 
 # ------------------------------------------------------------------ translation to core
 
-BINOP = {"+": "+", "-": "-", "*": "*", "/": "quot", "%": "rem", "==": "=", "<": "<", "<=": "<=", ">": ">",
+BINOP = {"+": "+", "-": "-", "*": "*", "/": "fdiv", "%": "rem", "==": "=", "<": "<", "<=": "<=", ">": ">",
          ">=": ">=", "&&": "and", "||": "or", "&": "&", "|": "|", "^": "^"}
 
 
@@ -642,7 +655,7 @@ class Translator:
             op, a, b = e[1], self.E(e[2], env), self.E(e[3], env)
             if op == "!=": return [S("not"), [S("="), a, b]]
             return [S(BINOP[op]), a, b]
-        if k == "neg": return [S("-"), 0, self.E(e[1], env)]
+        if k == "neg": return [S("neg"), self.E(e[1], env)]
         if k == "not": return [S("not"), self.E(e[1], env)]
         if k == "bitnot": return [S("~"), self.E(e[1], env)]
         if k == "index": return [S("get"), self.E(e[1], env), self.E(e[2], env)]

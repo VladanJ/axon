@@ -40,6 +40,7 @@ pub trait AxShow {{
 }}
 impl AxShow for i64 {{ fn show_v(&self) -> String {{ self.to_string() }} }}
 impl AxShow for bool {{ fn show_v(&self) -> String {{ self.to_string() }} }}
+impl AxShow for f64 {{ fn show_v(&self) -> String {{ ax_show_float(*self) }} }}
 impl AxShow for () {{ fn show_v(&self) -> String {{ "unit".to_string() }} }}
 impl AxShow for str {{
     fn show_v(&self) -> String {{  // same quoting as the Axon lexer: only \\ \" \n \t are escaped
@@ -68,6 +69,24 @@ impl<T: AxShow> AxShow for Option<T> {{
 }}
 
 pub fn ax_show<T: AxShow + ?Sized>(x: &T) -> Rc<str> {{ Rc::from(x.show_top()) }}
+pub fn ax_show_float(f: f64) -> String {{
+    // Match Python's str(float): shortest round-trippable decimal, exponent with a sign and at
+    // least two digits (1e-05 not 1e-5, 1e+20 not 1e20). Rust's Debug gives the same shortest
+    // decimal but a different exponent shape, so normalize it.
+    if f.is_nan() {{ return "nan".to_string() }}
+    if f.is_infinite() {{ return if f > 0.0 {{ "inf".to_string() }} else {{ "-inf".to_string() }} }}
+    let s = format!("{{:?}}", f);
+    match s.find('e') {{
+        Some(i) => {{
+            let mant = &s[..i];
+            let exp = &s[i + 1..];
+            let (sign, digits) = if let Some(d) = exp.strip_prefix('-') {{ ("-", d) }} else {{ ("+", exp) }};
+            if digits.len() == 1 {{ format!("{{}}e{{}}0{{}}", mant, sign, digits) }}
+            else {{ format!("{{}}e{{}}{{}}", mant, sign, digits) }}
+        }}
+        None => s,
+    }}
+}}
 pub fn ax_concat(a: &str, b: &str) -> Rc<str> {{ Rc::from(format!("{{}}{{}}", a, b)) }}
 // Hot helpers are inlined; their failure paths live in a cold function so they don't block
 // optimization. A negative i64 cast to usize is huge, so one comparison checks both bounds.
@@ -283,6 +302,7 @@ def ident(n):
 
 def rty(t):
     if t == "Int": return "i64"
+    if t == "Float": return "f64"
     if t == "Bool": return "bool"
     if t == "Str": return "Rc<str>"
     if t == "Unit": return "()"
@@ -405,6 +425,7 @@ class RustGen:
             if not -2**63 <= e < 2**63:
                 raise AxError("E_RUST_RANGE", f"integer literal {e} does not fit in i64")
             return f"{e}i64", "Int"
+        if isinstance(e, float): return f"{repr(e)}f64", "Float"
         if isinstance(e, Str): return f"Rc::<str>::from({rstr(e)})", "Str"
         if isinstance(e, Sym):
             if e == "unit": return "()", "Unit"
@@ -470,8 +491,18 @@ class RustGen:
                 acc = self.ref(e[1], env, mv)[0]
                 for x in e[2:]: acc = f"&ax_concat({acc}, {self.ref(x, env, mv)[0]})"
                 return acc[1:], "Str"
-        if h in ARITH: return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", "Int"
+        if h in ARITH:
+            t = E(e[1])[1]
+            return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", t
         if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
+        if h == "fdiv":
+            (a, t), (b, _) = E(e[1]), E(e[2])
+            if t == "Float": return f"({a} / {b})", "Float"
+            return f"ax_quot({a}, {b})", "Int"
+        if h == "to_float": return f"({E(e[1])[0]} as f64)", "Float"
+        if h == "neg":
+            (c, t) = E(e[1])
+            return f"(-{c})", t
         if h == "last":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
             return f"ax_last({xs})", t[1]
@@ -522,7 +553,10 @@ class RustGen:
             return f"ax_cat({a}, {b})", t
         if h == "range" and len(e) == 3: return f"ax_range2({E(e[1])[0]}, {E(e[2])[0]})", ("List", "Int")
         if h == "range": return f"ax_range({E(e[1])[0]})", ("List", "Int")
-        if h in ("min", "max"): return f"std::cmp::{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
+        if h in ("min", "max"):
+            (a, t), (b, _) = E(e[1]), E(e[2])
+            if t == "Float": return f"({a}).{h}({b})", "Float"
+            return f"std::cmp::{h}({a}, {b})", "Int"
         if h in STR_BUILTINS:
             argt, ret = STR_BUILTINS[h][0], STR_BUILTINS[h][1]
             args = [self.ref(x, env, mv, slice_ok=True)[0] if t != "Int" else E(x)[0] for x, t in zip(e[1:], argt)]

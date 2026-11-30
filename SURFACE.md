@@ -40,7 +40,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
 
-Types: `Int` (64-bit in compiled code; overflow is an error), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
+Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit, e.g. `3.14`, `1e-5`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
 `Option<T>`, and declared types. Comments: `// ...`.
 
 ## Statements (inside `{ }`, one per line or separated by `;`)
@@ -92,8 +92,8 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 
 | Syntax | Meaning |
 |---|---|
-| `+ - *` | Integer arithmetic; `+` also concatenates strings and lists |
-| `/ %` | Integer division and remainder **truncating toward zero**, like Rust/C. Floor versions: `div(a, b)`, `mod(a, b)` |
+| `+ - *` | Int or Float arithmetic; `+` also concatenates strings and lists |
+| `/ %` | Division and remainder **truncating toward zero** for Int (like Rust/C); `/` is real division for Float. Floor versions: `div(a, b)`, `mod(a, b)`. Int→Float: `to_float(n)` |
 | `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63) |
 | `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
 | `&& \|\| !` | Boolean logic (short-circuit) |
