@@ -4,6 +4,27 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.51: prover soundness fixes
+
+A review found that `prove` reported **"proved" for false contracts** that `test` immediately
+refutes. All of these came from the v0.36–v0.40 proof extensions; each is fixed, and the cases are
+kept in `examples/prove_soundness.axs` (every contract there is wrong; `prove` must not prove any).
+
+- **Order theory** (`ordered_prove`): a sub-expression outside the fragment evaluated to `None`, and
+  `not None` is `True`, so `if`-branches were skipped and unevaluable preconditions made every case
+  vacuous. Evaluation is now strictly three-valued: anything undecidable fails the proof.
+- **Induction** (`inductive_prove`): the hypothesis assumed the contract for the *caller's* values of
+  the non-inducted parameters (`acc(tail, n + 1)` was treated as `acc(tail, n)`), and the recursive
+  call's `requires` was never checked. The hypothesis is now the contract instantiated at the call's
+  actual arguments, assumed only after proving they satisfy `requires`.
+- **Partial operations**: the length fragment ignored `slice` bounds (proving functions that fail at
+  runtime) and never evaluated `cons`/`push`/`list` elements. Slice bounds are now proof obligations
+  discharged under the path condition, and untracked elements must be inert (literals or names).
+- **Variadic `+`**: string/list length counted only the first two operands of `(+ a b c ...)`.
+- **Counterexample search** built partial environments for non-`Int` parameters and crashed `prove`
+  with `E_INTERNAL`; it now runs only for all-`Int` signatures, within a fixed budget.
+- Symbolic lengths are now known to be `>= 0`, so a few more true length contracts are proved.
+
 ## v0.50: a JSON serializer + parser over a recursive sum type
 
 Demonstrates that Axon's sum types are (mutually) recursive and can model self-referential data.

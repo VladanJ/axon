@@ -1968,10 +1968,14 @@ def verify(mod, src_path, names=None):
 # outside the fragment (non-linear *, rem, quot, Str, List) yields "unknown", never a false "proved".
 # This is the deterministic precursor to a full SMT backend.
 
-def _aff(e, varset, lenvars=None):
+def _aff(e, varset, lenvars=None, obl=None):
     """Linear Int expression -> (const, {var: coeff}), or None if not linear in `varset`.
-    `lenvars` maps List<Int> parameter names to their symbolic-length variable."""
+    `lenvars` maps List<Int> parameter names to their symbolic-length variable. If `obl` is a list,
+    the runtime preconditions of partial operations (slice bounds) are appended to it as boolean
+    expressions; a caller claiming "proved" must discharge them."""
     lenvars = lenvars or {}
+    if isinstance(e, bool):
+        return None
     if isinstance(e, int):
         return (e, {})
     if isinstance(e, Sym):
@@ -1979,28 +1983,28 @@ def _aff(e, varset, lenvars=None):
     if not isinstance(e, list) or not e:
         return None
     h = e[0]
-    if h == "len":
-        return _aff_len(e[1], varset, lenvars)
+    if h == "len" and len(e) == 2:
+        return _aff_len(e[1], varset, lenvars, obl)
     if h == "+":
         c, cs = 0, {}
         for x in e[1:]:
-            a = _aff(x, varset, lenvars)
+            a = _aff(x, varset, lenvars, obl)
             if a is None: return None
             c += a[0]
             for v, k in a[1].items(): cs[v] = cs.get(v, 0) + k
         return (c, {v: k for v, k in cs.items() if k})
     if h == "-":
         if len(e) == 2:
-            a = _aff(e[1], varset, lenvars)
+            a = _aff(e[1], varset, lenvars, obl)
             return None if a is None else (-a[0], {v: -k for v, k in a[1].items()})
         if len(e) == 3:
-            a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
+            a, b = _aff(e[1], varset, lenvars, obl), _aff(e[2], varset, lenvars, obl)
             if a is None or b is None: return None
             cs = dict(a[1])
             for v, k in b[1].items(): cs[v] = cs.get(v, 0) - k
             return (a[0] - b[0], {v: k for v, k in cs.items() if k})
-    if h == "*":
-        a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
+    if h == "*" and len(e) == 3:
+        a, b = _aff(e[1], varset, lenvars, obl), _aff(e[2], varset, lenvars, obl)
         if a is None or b is None: return None
         if not a[1]:
             return (a[0] * b[0], {v: a[0] * k for v, k in b[1].items()})
@@ -2010,38 +2014,47 @@ def _aff(e, varset, lenvars=None):
     return None
 
 
-def _aff_len(e, varset, lenvars):
+def _inert(x):
+    """An expression whose evaluation cannot fail and whose value the length fragment ignores."""
+    return isinstance(x, (int, Str, Sym))
+
+
+def _aff_len(e, varset, lenvars, obl=None):
     """Length of a list or string expression as an affine Int form, or None if outside the length
-    fragment."""
+    fragment. Slice bounds are appended to `obl` (see `_aff`); elements whose value is not tracked
+    (cons/push/list) must be inert, so evaluating them cannot fail unnoticed."""
     if isinstance(e, Str): return (len(str(e)), {})
     if isinstance(e, Sym) and e in lenvars:
         return (0, {lenvars[e]: 1})
     if not isinstance(e, list) or not e:
         return None
     h = e[0]
-    if h == "+":  # string concatenation
-        a, b = _aff_len(e[1], varset, lenvars), _aff_len(e[2], varset, lenvars)
-        if a is None or b is None: return None
-        cs = dict(a[1])
-        for v, k in b[1].items(): cs[v] = cs.get(v, 0) + k
-        return (a[0] + b[0], {v: k for v, k in cs.items() if k})
-    if h in ("cons", "push"):
-        a = _aff_len(e[2] if h == "cons" else e[1], varset, lenvars)
+    if h in ("+", "cat"):  # string / list concatenation; `+` is variadic
+        if len(e) < 3: return None
+        c, cs = 0, {}
+        for x in e[1:]:
+            a = _aff_len(x, varset, lenvars, obl)
+            if a is None: return None
+            c += a[0]
+            for v, k in a[1].items(): cs[v] = cs.get(v, 0) + k
+        return (c, {v: k for v, k in cs.items() if k})
+    if h in ("cons", "push") and len(e) == 3:
+        elem, lst = (e[1], e[2]) if h == "cons" else (e[2], e[1])
+        if not _inert(elem): return None
+        a = _aff_len(lst, varset, lenvars, obl)
         return None if a is None else (a[0] + 1, a[1])
-    if h == "cat":
-        a, b = _aff_len(e[1], varset, lenvars), _aff_len(e[2], varset, lenvars)
-        if a is None or b is None: return None
-        cs = dict(a[1])
-        for v, k in b[1].items(): cs[v] = cs.get(v, 0) + k
-        return (a[0] + b[0], {v: k for v, k in cs.items() if k})
-    if h == "slice":
-        f, t = _aff(e[2], varset, lenvars), _aff(e[3], varset, lenvars)
-        if f is None or t is None: return None
+    if h == "slice" and len(e) == 4:
+        base = _aff_len(e[1], varset, lenvars, obl)
+        f, t = _aff(e[2], varset, lenvars, obl), _aff(e[3], varset, lenvars, obl)
+        if base is None or f is None or t is None: return None
+        if obl is not None:  # builtin precondition: 0 <= from <= to <= len
+            obl += [["<=", 0, e[2]], ["<=", e[2], e[3]], ["<=", e[3], ["len", e[1]]]]
         cs = dict(t[1])
         for v, k in f[1].items(): cs[v] = cs.get(v, 0) - k
         return (t[0] - f[0], {v: k for v, k in cs.items() if k})
     if h == "nil": return (0, {})
-    if h == "list": return (len(e) - 1, {})
+    if h == "list":
+        return (len(e) - 1, {}) if all(_inert(x) for x in e[1:]) else None
     return None
 
 
@@ -2056,9 +2069,10 @@ def _sub_aff(a, b):
     return ({v: k for v, k in cs.items() if k}, b[0] - a[0])
 
 
-def _lin_lits(e, varset, lenvars=None):
+def _lin_lits(e, varset, lenvars=None, obl=None):
     """Boolean expr over linear comparisons -> DNF (list of conjunctions of (coeffs, bound) <=).
-    Returns None if anything is non-linear."""
+    Returns None if anything is non-linear. Slice obligations go to `obl` (see `_aff`); they are
+    collected unconditionally, ignoring and/or short-circuiting, which is conservative."""
     lenvars = lenvars or {}
     if isinstance(e, bool):
         return [[( {}, 0 )]] if e else None
@@ -2066,20 +2080,20 @@ def _lin_lits(e, varset, lenvars=None):
         return None
     h = e[0]
     if h == "and":
-        parts = [_lin_lits(x, varset, lenvars) for x in e[1:]]
+        parts = [_lin_lits(x, varset, lenvars, obl) for x in e[1:]]
         if any(p is None for p in parts): return None
         out = [[]]
         for p in parts:
             out = [a + b for a in out for b in p]
         return out
     if h == "or":
-        parts = [_lin_lits(x, varset, lenvars) for x in e[1:]]
+        parts = [_lin_lits(x, varset, lenvars, obl) for x in e[1:]]
         if any(p is None for p in parts): return None
         return sum(parts, [])
     if h == "not":
-        return _neg(_lin_lits(e[1], varset, lenvars))
+        return _neg(_lin_lits(e[1], varset, lenvars, obl))
     if h in ("<", "<=", ">", ">=", "=", "!="):
-        a, b = _aff(e[1], varset, lenvars), _aff(e[2], varset, lenvars)
+        a, b = _aff(e[1], varset, lenvars, obl), _aff(e[2], varset, lenvars, obl)
         if a is None or b is None: return None
         cs, c = _sub_aff(a, b)  # a - b <= c
         if h == "<": return [[(cs, c - 1)]]
@@ -2160,31 +2174,65 @@ def _subst_result(e, aff):
     return go(e)
 
 
-def _body_paths(body, varset, lenvars=None):
-    """Enumerate (path_condition_DNF, result_aff) leaves of a linear `if/else` body."""
+def _body_paths(body, varset, lenvars=None, obls=None):
+    """Enumerate (path_condition_DNF, result_aff) leaves of a linear `if/else` body. Partial-operation
+    preconditions are appended to `obls` as (path_condition_DNF, [boolean exprs])."""
     lenvars = lenvars or {}
     out = []
+    if obls is None: obls = []
     def walk(e, cond):
         if isinstance(e, list) and e and e[0] == "if":
+            if len(e) != 4:
+                out.append((None, None)); return
             c, a, b = e[1], e[2], e[3]
-            clit = _lin_lits(c, varset, lenvars)
+            o = []
+            clit = _lin_lits(c, varset, lenvars, o)
             if clit is None:
                 out.append((None, None)); return
+            obls.append((cond, o))
             walk(a, _dnf_and(cond, clit))
             walk(b, _dnf_and(cond, _neg(clit)))
         else:
-            out.append((cond, _aff(e, varset, lenvars)))
+            o = []
+            out.append((cond, _aff(e, varset, lenvars, o)))
+            obls.append((cond, o))
     walk(body, [[]])
     return out if all(c is not None and r is not None for c, r in out) else None
 
 
-def _find_cex(fn, mod, window=64):
-    """Concrete integer counterexample search (a sound witness), or None."""
+def _len_nonneg(lenvars):
+    """DNF stating every symbolic length is >= 0 (a fact of the abstraction, always sound to assume)."""
+    return [[({lv: -1}, 0) for lv in lenvars.values()]]
+
+
+def _implies(hyp, goal, varset, lenvars):
+    """Does the DNF `hyp` entail the boolean expression `goal`? False when outside the fragment."""
+    g = _lin_lits(goal, varset, lenvars)
+    neg = _neg(g)
+    if neg is None:
+        return False
+    return all(_fm_unsat(h + n) for h in hyp for n in neg)
+
+
+def _obligations_hold(hyp, obls, varset, lenvars):
+    """Every collected partial-operation precondition holds under `hyp` and its path condition."""
+    return all(_implies(_dnf_and(hyp, cond), goal, varset, lenvars) for cond, goals in obls for goal in goals)
+
+
+def _find_cex(fn, mod, window=64, budget=50_000):
+    """Concrete integer counterexample search (a sound witness), or None. Only for all-Int
+    signatures: other parameter types have no concrete enumeration here."""
     from itertools import product
-    if any(t == ("List", "Int") for _, t in fn.params):
-        return None  # length abstraction: no concrete list counterexample search yet
-    int_params = [n for n, t in fn.params if t == "Int"]
+    if any(t != "Int" for _, t in fn.params):
+        return None
+    int_params = [n for n, t in fn.params]
     dom = getattr(fn, "domain", {})
+    free = sum(1 for n in int_params if n not in dom)
+    if free:  # shrink the window so the search stays within budget
+        fixed = 1
+        for n in int_params:
+            if n in dom: fixed *= dom[n][1] - dom[n][0] + 1
+        while window > 0 and fixed * (2 * window + 1) ** free > budget: window //= 2
     ranges = []
     for n in int_params:
         d = dom.get(n)
@@ -2215,19 +2263,23 @@ def symbolic_prove(fn, mod):
     varset = set(n for n, t in fn.params if t == "Int") | set(lenvars.values())
     if not varset:
         return ("unknown", None)
-    req = _lin_lits(_and_(fn.requires), varset, lenvars)
-    if req is None:
+    req_obl = []
+    req = _lin_lits(_and_(fn.requires), varset, lenvars, req_obl)
+    if req is None or not _obligations_hold(_len_nonneg(lenvars), [([[]], req_obl)], varset, lenvars):
         return ("unknown", None)
-    paths = _body_paths(fn.body, varset, lenvars)
-    if paths is None:
+    req = _dnf_and(req, _len_nonneg(lenvars))
+    obls = []
+    paths = _body_paths(fn.body, varset, lenvars, obls)
+    if paths is None or not _obligations_hold(req, obls, varset, lenvars):
         return ("unknown", None)
     conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
             and fn.ensures[0][0] == "and" else fn.ensures)
     for path_cond, result_aff in paths:
         for en in conj:
             en2 = _subst_result(en, result_aff)
-            en2lit = _lin_lits(en2, varset, lenvars)
-            if en2lit is None:
+            en_obl = []
+            en2lit = _lin_lits(en2, varset, lenvars, en_obl)
+            if en2lit is None or not _obligations_hold(req, [(path_cond, en_obl)], varset, lenvars):
                 return ("unknown", None)
             neg = _neg(en2lit)
             if neg is None:
@@ -2242,33 +2294,34 @@ def symbolic_prove(fn, mod):
 
 
 
-def _subst_expr(e, var, repl):
-    """Replace Sym(var) with `repl` everywhere in expression e."""
-    if isinstance(e, Sym):
-        return repl if e == var else e
-    if isinstance(e, list):
-        return [_subst_expr(x, var, repl) for x in e]
+def _self_calls(e, fname, out):
+    """Collect every call node `(fname ...)` in e, including calls nested in arguments."""
+    if isinstance(e, list) and e:
+        if e[0] == fname: out.append(e)
+        for x in e: _self_calls(x, fname, out)
+    return out
+
+
+def _replace_node(e, node, repl):
+    """Replace the (identity-matched) subexpression `node` with `repl`."""
+    if e is node: return repl
+    if isinstance(e, list): return [_replace_node(x, node, repl) for x in e]
     return e
 
 
-def _replace_tail_call(e, fname, xs, tail, ih):
-    """Replace the single self-call f(tail, ...) with `ih`; return (expr, count)."""
-    if isinstance(e, list) and e and e[0] == fname and len(e) >= 2 and e[1] == tail:
-        return ih, 1
-    if isinstance(e, list):
-        total, parts = 0, []
-        for x in e:
-            y, n = _replace_tail_call(x, fname, xs, tail, ih)
-            total += n; parts.append(y)
-        return parts, total
-    return e, 0
+def _subst_many(e, mapping):
+    """Simultaneously replace parameter symbols by expressions."""
+    if isinstance(e, Sym): return mapping.get(e, e)
+    if isinstance(e, list): return [_subst_many(x, mapping) for x in e]
+    return e
 
 
 def inductive_prove(fn, mod):
     """Structural induction over a single List<Int> parameter, for the length fragment. Handles the
-    exact pattern `f(xs, ...) = if len(xs) == 0 then BASE else STEP(f(xs.slice(1), ...))` and proves
-    length properties via base case + induction hypothesis. Returns ("proved", None) or
-    ("unknown", None); never a false "proved"."""
+    pattern `f(xs, ...) = if len(xs) == 0 then BASE else STEP(f(xs.slice(1, len(xs)), a1, ...))`
+    with exactly one self-call. The induction hypothesis is the contract instantiated at the
+    recursive call's *actual* arguments, and is only assumed after proving the call satisfies
+    `requires`. Returns ("proved", None) or ("unknown", None); never a false "proved"."""
     if fn.ret != "Int" or not fn.ensures:
         return ("unknown", None)
     if any(t not in ("Int", ("List", "Int")) for _, t in fn.params):
@@ -2278,40 +2331,71 @@ def inductive_prove(fn, mod):
     if not (isinstance(body, list) and len(body) == 4 and body[0] == "if"):
         return ("unknown", None)
     cond, base, step = body[1], body[2], body[3]
-    # detect the inducted list parameter from the base condition `len(xs) == 0`
     xs = None
-    if (isinstance(cond, list) and cond[0] == "=" and cond[2] == 0 and isinstance(cond[1], list)
+    if (isinstance(cond, list) and len(cond) == 3 and cond[0] == "=" and cond[2] == 0
+            and not isinstance(cond[2], bool) and isinstance(cond[1], list) and len(cond[1]) == 2
             and cond[1][0] == "len" and isinstance(cond[1][1], Sym) and cond[1][1] in list_params):
         xs = cond[1][1]
-    if xs is None:
+    if xs is None or _self_calls(cond, fn.name, []) or _self_calls(base, fn.name, []):
         return ("unknown", None)
-    tail = ["slice", Sym(xs), 1, ["len", Sym(xs)]]
+    calls = _self_calls(step, fn.name, [])
+    if len(calls) != 1:
+        return ("unknown", None)
+    call = calls[0]
+    args = call[1:]
+    if len(args) != len(fn.params) or any(is_kw(a) for a in args):
+        return ("unknown", None)
+    xi = [n for n, _ in fn.params].index(xs)
+    if args[xi] != ["slice", Sym(xs), 1, ["len", Sym(xs)]]:
+        return ("unknown", None)
+    actual = {Sym(n): a for (n, _), a in zip(fn.params, args)}
     ih = Sym("$ih$")
-    replaced, n_calls = _replace_tail_call(step, fn.name, xs, tail, ih)
-    if n_calls != 1:
-        return ("unknown", None)
+    replaced = _replace_node(step, call, ih)
     lenvars = {n: Sym(f"$len${n}") for n in list_params}
     varset = set(n for n, t in fn.params if t == "Int") | set(lenvars.values()) | {ih}
-    req = _lin_lits(_and_(fn.requires), varset, lenvars)
-    if req is None:
+    nonneg = _len_nonneg(lenvars)
+    req_obl = []
+    req = _lin_lits(_and_(fn.requires), varset, lenvars, req_obl)
+    if req is None or not _obligations_hold(nonneg, [([[]], req_obl)], varset, lenvars):
         return ("unknown", None)
+    req = _dnf_and(req, nonneg)
     conj = (fn.ensures[0][1:] if len(fn.ensures) == 1 and isinstance(fn.ensures[0], list)
             and fn.ensures[0][0] == "and" else fn.ensures)
+
+    def contract_ok(hyp, result_aff):
+        for en in conj:
+            o = []
+            if _lin_lits(_subst_result(en, result_aff), varset, lenvars, o) is None: return False
+            if not _obligations_hold(hyp, [([[]], o)], varset, lenvars): return False
+        return _check_contract(hyp, [[]], conj, result_aff, varset, lenvars)
+
     # base case: len(xs) == 0
-    base_aff = _aff(base, varset, lenvars)
-    if base_aff is None:
+    zero = _dnf_and(req, _lin_lits(["=", ["len", Sym(xs)], 0], varset, lenvars))
+    base_obl = []
+    base_aff = _aff(base, varset, lenvars, base_obl)
+    if (base_aff is None or not _obligations_hold(zero, [([[]], base_obl)], varset, lenvars)
+            or not contract_ok(zero, base_aff)):
         return ("unknown", None)
-    zero = _lin_lits(["=", ["len", Sym(xs)], 0], varset, lenvars)
-    if not _check_contract(req, zero, conj, base_aff, varset, lenvars):
+    # step case: len(xs) >= 1; the recursive call's arguments must be in the fragment and satisfy
+    # `requires`, then the hypothesis is ensures[params := actual arguments, result := ih]
+    pos = _dnf_and(req, _lin_lits([">=", ["len", Sym(xs)], 1], varset, lenvars))
+    arg_obl = []
+    for (n, t), a in zip(fn.params, args):
+        ok = _aff(a, varset, lenvars, arg_obl) if t == "Int" else _aff_len(a, varset, lenvars, arg_obl)
+        if ok is None: return ("unknown", None)
+    if not _obligations_hold(pos, [([[]], arg_obl)], varset, lenvars):
         return ("unknown", None)
-    # step case: len(xs) >= 1, induction hypothesis for the tail call
-    step_aff = _aff(replaced, varset, lenvars)
-    if step_aff is None:
+    if not all(_implies(pos, _subst_many(r, actual), varset, lenvars) for r in fn.requires):
         return ("unknown", None)
-    pos = _lin_lits([">=", ["len", Sym(xs)], 1], varset, lenvars)
-    ih_ensures = [_subst_result(_subst_expr(en, Sym(xs), tail), (0, {ih: 1})) for en in fn.ensures]
+    ih_ensures = [_subst_result(_subst_many(en, actual), (0, {ih: 1})) for en in fn.ensures]
     ih_lit = _lin_lits(_and_(ih_ensures), varset, lenvars)
-    if ih_lit is None or not _check_contract(req + pos, ih_lit, conj, step_aff, varset, lenvars):
+    if ih_lit is None:
+        return ("unknown", None)
+    hyp = _dnf_and(pos, ih_lit)
+    step_obl = []
+    step_aff = _aff(replaced, varset, lenvars, step_obl)
+    if (step_aff is None or not _obligations_hold(hyp, [([[]], step_obl)], varset, lenvars)
+            or not contract_ok(hyp, step_aff)):
         return ("unknown", None)
     return ("proved", None)
 
@@ -2348,14 +2432,17 @@ def _atom_true(atom, rank):
 
 
 def _bool_true(e, rank):
-    """Evaluate a boolean expression over comparison atoms under a rank assignment."""
+    """Evaluate a boolean expression over comparison atoms under a rank assignment. Returns None
+    when any part is outside the order fragment; None propagates (never treated as True/False)."""
     if isinstance(e, bool): return e
     if not isinstance(e, list) or not e: return None
     h = e[0]
-    if h == "not": return not _bool_true(e[1], rank)
-    if h == "and": return all(_bool_true(x, rank) for x in e[1:])
-    if h == "or": return any(_bool_true(x, rank) for x in e[1:])
-    if h in ("<", "<=", ">", ">=", "=", "!="): return _atom_true(e, rank)
+    if h in ("not", "and", "or"):
+        vals = [_bool_true(x, rank) for x in e[1:]]
+        if any(v is None for v in vals) or (h == "not" and len(vals) != 1): return None
+        if h == "not": return not vals[0]
+        return all(vals) if h == "and" else any(vals)
+    if h in ("<", "<=", ">", ">=", "=", "!=") and len(e) == 3: return _atom_true(e, rank)
     return None
 
 
@@ -2397,12 +2484,17 @@ def _check_ordered_body(body, req, conj, rank):
     """For every path through `if/else`, `requires => ensures` holds under this rank assignment."""
     def walk(e, cond):
         if isinstance(e, list) and e and e[0] == "if":
+            if len(e) != 4: return False
             c, a, b = e[1], e[2], e[3]
             return walk(a, cond + [c]) and walk(b, cond + [["not", c]])
-        # leaf: e is the result term
-        if _bool_true(req, rank) is not True:
+        # leaf: e is the result term; anything not decidable here makes the proof fail
+        r = _bool_true(req, rank)
+        if r is None: return False
+        if r is False:
             return True  # precondition false: contract holds vacuously
-        if not all(_bool_true(x, rank) for x in cond):
+        cv = [_bool_true(x, rank) for x in cond]
+        if any(v is None for v in cv): return False
+        if not all(cv):
             return True  # path not taken under this assignment
         for en in conj:
             en2 = _subst_term(en, Sym("result"), e)
