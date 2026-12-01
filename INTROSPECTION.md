@@ -83,6 +83,13 @@ abstraction** proves `concat_len` (and the list/string length fragment generally
 string *content* (comparison, substrings, membership): a full string *theory*, which is a real SMT
 solver's job — the one piece of friction #4 that a bounded increment cannot honestly provide.
 
+**Resolution (v0.63):** friction #4 is now closed — the **SMT backend** (`z3-solver`, optional)
+proves the Int/Bool/Str/List/U64/Float fragment, recursion with proved termination, and loops with
+`invariant`/`decreases`; every "refuted" is certified by an interpreter replay, and the
+hand-written provers may never be the only reason for "proved" (ToDo P0-1, DESIGN.md §16). The
+completeness suite proves 29 of its 30 true contracts; the must-not-prove suite stays at 0 proved
+over 42 wrong contracts.
+
 ## Update (v0.41–v0.45): the bitwise/crypto rewrites — a second round of findings
 
 Rewriting stb_ds's hash map, then CRC-32/Adler-32/FNV-1a, SHA-256, and base64 surfaced a fresh

@@ -4,6 +4,43 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.63: the SMT backend (ToDo P0-1 complete)
+
+`prove` now has a second, *trusted* way to prove unbounded contracts: an SMT backend
+(`axon_smt.py`, the optional `z3-solver` package; a missing package yields `unknown`, never a
+crash). Contracts without a `(domain ...)` are decided by Z3; the hand-written symbolic provers
+remain only as a cross-check and may never be the only reason for "proved" (G6). DESIGN.md §16
+describes the trusted core and what is out of scope.
+
+- **Fragment:** `Int` (mathematical integers), `Bool`, `Str`, `List<Int>` (Z3 sequences), `U64`
+  (bit-vectors, wrapping), `Float` (IEEE-754 doubles; proofs assume non-NaN inputs, and -0.0 == +0.0
+  matches Python). Every partial operation is an obligation: `get`/`xs[i]`, `slice`, `pop`,
+  `quot`/`rem` (truncating) and `div`/`mod` (floor) with the exact Axon semantics, `fdiv` (`/`),
+  `to_float` (exact `|n| < 2**1024` overflow bound), `to_int` (U64 ≤ 2^63-1).
+- **Recursion:** structural induction with the contract as the hypothesis — `len(xs) == 0` base with
+  `slice(xs, 1, len(xs))` steps, or `n == 0` with `n - 1` (and an `n >= 1` termination proof); one
+  self-call per step path. Anything else is `unknown`.
+- **Loops:** `invariant`/`decreases` clauses — initiation, preservation, termination and exit, each
+  checked universally over an arbitrary iteration state. Loops without invariants can be refuted
+  but not proved.
+- **Every "refuted" carries a certified counterexample:** the solver model is replayed in the
+  interpreter and must actually fail; otherwise the assignment is blocked and the solver re-asked
+  (with a minimizing last resort). If no replayable counterexample is found, the result is honestly
+  downgraded to `unknown`. `tools/replay_refutations.py` now replays **39/39 (100%)**.
+- **Must-not-prove suite** (`examples/prove_soundness.axs`, now 42 wrong contracts, incl. a wrong
+  loop invariant and Float/U64/generic cases): `prove` → **0 proved** (39 refuted, 3 honest
+  `unknown`: ADT `match`, a call to another function, non-termination); `test` finds a
+  counterexample for every one of the 42.
+- **Completeness suite** (`examples/prove_complete.axs`, 30 true contracts): **29 proved**
+  (was 21) — `sum_loop` and `count_loop` now carry their invariants, `count_ones_rec`,
+  `u64_xor_twice` and `float_neg_twice` are proved; the old `float_avg` was replaced by
+  `float_scale_roundtrip` (a midpoint `(a + b) / 2.0` is provably *not* always in `[a, b]` in
+  binary64: `a = b = MAX_DOUBLE` overflows to `inf` — the SMT backend refutes exactly this).
+- The adversarial oracle cross-checks the SMT proofs too (45 proofs, 0 violations); the mutation
+  audit stays at 0 violations over 1,300 mutants.
+- Cost: `prove` over all 37 examples takes ~3 s (vs ~2.8 s hand-written-only), i.e. the trusted
+  backend is essentially free at this scale.
+
 ## v0.62: contract-mutation audit + counterexample replay (ToDo P0-1, parts 3–4)
 
 - **`tools/prove_mutants.py`**: for every function `prove` reports "proved", generate mutated

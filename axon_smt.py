@@ -1,0 +1,773 @@
+"""SMT backend for `prove` (ToDo P0-1), using the optional `z3-solver` package.
+
+A function is proved when, for every path through its body, `requires ∧ path ∧ ¬ensures` is UNSAT
+*and* every partial-operation obligation is implied by `requires ∧ path` (so `proved` means the
+function is total and satisfies its contract). Self-recursion is handled by structural induction
+(base case + step case with the contract as the induction hypothesis); `while`/`for` loops via
+their `invariant`/`decreases` clauses (initiation, preservation, termination, exit). Anything
+outside the supported fragment returns "unknown", never "proved" (soundness over completeness, G6).
+
+Every "refuted" result is certified by replaying its counterexample in the interpreter: if the
+replay does not actually fail, the result is downgraded to "unknown" (ToDo P0-1.2).
+
+Supported: Int (mathematical integers), Bool, Str, List<Int> (as Z3 sequences), U64 (bit-vectors),
+Float (IEEE-754 doubles, matching the interpreter's binary64 arithmetic); linear arithmetic,
+comparisons, `and`/`or`/`not`, `if`/`let`, `len`/`cat`/`cons`/`push`/`list`/`nil`,
+`slice`/`get`/`pop` (each with its precondition obligation), `abs`, `neg`, `to_float`/`to_u64`/`to_int`
+(with their exact preconditions), `quot`/`rem` (truncating) and `div`/`mod` (floor) with the exact
+Axon semantics, structural recursion over a List<Int> or a non-negative Int parameter, and loops
+with `invariant`/`decreases`.
+
+Not supported (-> "unknown"): `match`/sum types, non-structural recursion, calls to other
+functions, shifts, `code`/`text`/`split`, Str indexing builtins.
+"""
+import axon as A
+
+try:
+    import z3
+except ImportError:
+    z3 = None
+
+ARITH = {"+", "-", "*"}
+CMP = {"<", "<=", ">", ">=", "=", "!="}
+
+MAX_DOUBLE = 2**1024 - 2**971  # the largest finite IEEE-754 double, exactly
+
+
+class SMT:
+    def __init__(self, fn, mod):
+        self.fn, self.mod = fn, mod
+        self.inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
+        self.env = {}
+        self.obl = []
+        self.assume = []
+        self.unsupported = None
+        self.names = 0
+
+    def fresh(self, sort, tag):
+        self.names += 1
+        return z3.Const(f"$smt.{tag}.{self.names}", sort)
+
+    def sort(self, t):
+        t = A.subst(self.inst, t)
+        if t == "Int": return z3.IntSort()
+        if t == "Bool": return z3.BoolSort()
+        if t == "Str": return z3.StringSort()
+        if t == "U64": return z3.BitVecSort(64)
+        if t == "Float": return z3.Float64()
+        if isinstance(t, tuple) and t[0] == "List":
+            s = self.sort(t[1])
+            return z3.SeqSort(s) if s is not None else None
+        return None
+
+    def vars(self):
+        for n, t in self.fn.params:
+            s = self.sort(t)
+            if s is None:
+                self.unsupported = f"unsupported parameter type {A.show(t)}"
+                return None
+            self.env[n] = z3.Const(n, s)
+        # Float verification assumes non-NaN inputs: IEEE NaN breaks reflexivity of `==`, so no
+        # equality-based contract can hold for NaN. Documented scope limitation of Float proofs.
+        self.assume = [z3.Not(z3.fpIsNaN(self.env[n]))
+                       for n, t in self.fn.params if self.sort(t) == z3.Float64()]
+        return self.env
+
+    def _fpeq(self, a, b):
+        """Axon/Python Float equality: IEEE `==` except that -0.0 == +0.0 (Z3's solver-side fpEQ
+        compares bit patterns, so -0.0 != +0.0 there; NaN == NaN stays false in both)."""
+        return z3.Or(a == b, z3.And(z3.fpIsZero(a), z3.fpIsZero(b)))
+
+    def _cmp(self, h, a, b):
+        if z3.is_bv(a):
+            return {"<": z3.ULT(a, b), "<=": z3.ULE(a, b), ">": z3.UGT(a, b), ">=": z3.UGE(a, b)}[h]
+        if z3.is_fp(a):
+            if h == "<=": return z3.Or(a < b, self._fpeq(a, b))
+            if h == ">=": return z3.Or(a > b, self._fpeq(a, b))
+            return {"<": a < b, ">": a > b}[h]
+        return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[h]
+
+    def bool(self, e):
+        if isinstance(e, bool): return z3.BoolVal(e)
+        if isinstance(e, A.Sym): return self.env.get(str(e))
+        if not isinstance(e, list) or not e: return None
+        h = e[0]
+        if h == "and":
+            vs = [self.bool(x) for x in e[1:]]
+            return z3.And(*vs) if vs and all(v is not None for v in vs) else (None if any(v is None for v in vs) else z3.BoolVal(True))
+        if h == "or":
+            vs = [self.bool(x) for x in e[1:]]
+            return z3.Or(*vs) if vs and all(v is not None for v in vs) else (None if any(v is None for v in vs) else z3.BoolVal(False))
+        if h == "not" and len(e) == 2:
+            v = self.bool(e[1]); return z3.Not(v) if v is not None else None
+        if h in CMP and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            if a is None or b is None: return None
+            if h == "=":
+                return self._fpeq(a, b) if z3.is_fp(a) else a == b
+            if h == "!=":
+                return z3.Not(self._fpeq(a, b)) if z3.is_fp(a) else a != b
+            return self._cmp(h, a, b)
+        if h == "if" and len(e) == 4:
+            c = self.bool(e[1]); a = self.bool(e[2]); b = self.bool(e[3])
+            return z3.If(c, a, b) if c is not None and a is not None and b is not None else None
+        return None
+
+    def val(self, e):
+        if isinstance(e, bool): return z3.BoolVal(e)
+        if isinstance(e, int): return z3.IntVal(e)
+        if isinstance(e, float): return z3.FPVal(e, z3.Float64())
+        if isinstance(e, A.Str): return z3.StringVal(str(e))
+        if isinstance(e, A.U64): return z3.BitVecVal(int(e), 64)
+        if isinstance(e, A.Sym): return self.env.get(str(e))
+        if not isinstance(e, list) or not e: return None
+        h = e[0]
+        if h == "if" and len(e) == 4:
+            c = self.bool(e[1]); a = self.val(e[2]); b = self.val(e[3])
+            return z3.If(c, a, b) if c is not None and a is not None and b is not None else None
+        if h == "let" and len(e) == 4:
+            v = self.val(e[2])
+            if v is None: return None
+            saved = self.env.get(e[1]); self.env[e[1]] = v
+            r = self.val(e[3])
+            if saved is None: self.env.pop(e[1], None)
+            else: self.env[e[1]] = saved
+            return r
+        if h in CMP and len(e) == 3:
+            return self.bool(e)  # comparisons are Bool-valued (body-level `x == y`, `s == "x"`, ...)
+        if h == "+" and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            if a is None or b is None: return None
+            if z3.is_seq(a) or z3.is_string(a):  # Str/List concatenation
+                return z3.Concat(a, b)
+            if z3.is_fp(a):
+                return z3.fpAdd(z3.RNE(), a, b)
+            return a + b
+        if h in ("-", "*") and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            if a is None or b is None: return None
+            if z3.is_fp(a):
+                return z3.fpSub(z3.RNE(), a, b) if h == "-" else z3.fpMul(z3.RNE(), a, b)
+            return a - b if h == "-" else a * b
+        if h == "neg" and len(e) == 2:
+            a = self.val(e[1])
+            if a is None: return None
+            if z3.is_fp(a): return z3.fpNeg(a)
+            if z3.is_bv(a): return None  # the interpreter's `neg` on U64 yields a plain negative Int
+            return -a
+        if h == "abs" and len(e) == 2:
+            a = self.val(e[1])
+            if a is None: return None
+            if z3.is_fp(a): return z3.fpAbs(a)
+            return z3.If(a >= 0, a, -a)
+        if h == "len" and len(e) == 2:
+            a = self.val(e[1]); return z3.Length(a) if a is not None else None
+        if h == "cat" and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            return z3.Concat(a, b) if a is not None and b is not None else None
+        if h == "cons" and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            return z3.Concat(z3.Unit(a), b) if a is not None and b is not None else None
+        if h == "push" and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            return z3.Concat(a, z3.Unit(b)) if a is not None and b is not None else None
+        if h == "list":
+            if not e[1:]: return None
+            first = self.val(e[1])
+            if first is None: return None
+            acc = z3.Empty(z3.SeqSort(first.sort()))
+            for x in e[1:]:
+                v = self.val(x)
+                if v is None: return None
+                acc = z3.Concat(acc, z3.Unit(v))
+            return acc
+        if h == "nil" and len(e) == 2:
+            s = self.sort(e[1]); return z3.Empty(s) if s is not None else None
+        if h == "slice" and len(e) == 4:
+            a = self.val(e[1]); i = self.val(e[2]); j = self.val(e[3])
+            if a is None or i is None or j is None: return None
+            self.obl.append(z3.And(0 <= i, i <= j, j <= z3.Length(a)))
+            return z3.Extract(a, i, j - i)
+        if h == "get" and len(e) == 3:
+            a = self.val(e[1]); i = self.val(e[2])
+            if a is None or i is None: return None
+            self.obl.append(z3.And(0 <= i, i < z3.Length(a)))
+            return a[i]
+        if h == "pop" and len(e) == 2:
+            a = self.val(e[1])
+            if a is None: return None
+            self.obl.append(z3.Length(a) > 0)
+            return z3.Extract(a, 0, z3.Length(a) - 1)
+        if h in ("quot", "rem", "div", "mod") and len(e) == 3:
+            return self._divmod(h, e)
+        if h == "fdiv" and len(e) == 3:  # surface `/`: truncating Int, unsigned U64, real Float
+            a = self.val(e[1]); b = self.val(e[2])
+            if a is None or b is None: return None
+            if z3.is_fp(a):
+                self.obl.append(z3.Not(self._fpeq(b, z3.FPVal(0.0, z3.Float64()))))
+                return z3.fpDiv(z3.RNE(), a, b)
+            if z3.is_bv(a):
+                self.obl.append(b != 0); return z3.UDiv(a, b)
+            self.obl.append(b != 0)
+            return self._trunc(a, b)[0]
+        if h == "to_float" and len(e) == 2:
+            a = self.val(e[1])
+            if a is None: return None
+            # the interpreter raises E_REQUIRES exactly when float(n) overflows:
+            # |n| >= MAX_DOUBLE + 2**970 (RNE at the midpoint rounds up to 2**1024)
+            self.obl.append(z3.Abs(a) <= MAX_DOUBLE + 2**970 - 1)
+            return z3.fpToFP(z3.RNE(), z3.ToReal(a), z3.Float64())
+        if h == "to_u64" and len(e) == 2:
+            a = self.val(e[1])
+            return z3.Int2BV(64, a) if a is not None else None
+        if h == "to_int" and len(e) == 2:
+            a = self.val(e[1])
+            if a is None: return None
+            self.obl.append(z3.ULE(a, z3.BitVecVal(2**63 - 1, 64)))
+            return z3.BV2Int(a, is_signed=False)
+        if h in ("&", "|", "^") and len(e) == 3:
+            a = self.val(e[1]); b = self.val(e[2])
+            if a is None or b is None: return None
+            if z3.is_bv(a):
+                return {"&": a & b, "|": a | b, "^": a ^ b}[h]
+            return None
+        return None
+
+    def _trunc(self, a, b):
+        """Axon quot/rem: truncation toward zero. Returns (q, r)."""
+        d = z3.Abs(a) / z3.Abs(b)
+        q = z3.If(a * b < 0, -d, d)
+        return q, a - b * q
+
+    def _floor(self, a, b):
+        """Axon div/mod: Python-style floor. Returns (q, r)."""
+        e = a / b  # z3 Int division is euclidean; adjust when the divisor is negative
+        r = a - e * b
+        q = z3.If(z3.Or(r == 0, b > 0), e, e - 1)
+        return q, a - b * q
+
+    def _divmod(self, h, e):
+        a = self.val(e[1]); b = self.val(e[2])
+        if a is None or b is None: return None
+        self.obl.append(b != 0)
+        if z3.is_bv(a):
+            q, r = z3.UDiv(a, b), z3.URem(a, b)
+        elif h in ("quot", "rem"):
+            q, r = self._trunc(a, b)
+        else:
+            q, r = self._floor(a, b)
+        return q if h in ("quot", "div") else r
+
+    def _paths(self, e):
+        if isinstance(e, list) and e and e[0] == "if" and len(e) == 4:
+            for pc, r in self._paths(e[2]):
+                yield [e[1]] + pc, r
+            for pc, r in self._paths(e[3]):
+                yield [["not", e[1]]] + pc, r
+        else:
+            yield [], e
+
+
+def _fp_num(v):
+    """Exact Python float from a Z3 FPNumRef (an exact dyadic rational `(/ n d)` or integer)."""
+    from fractions import Fraction
+    if v.isNaN(): return float("nan")
+    inf = v.isInf()
+    if inf: return float("-inf") if inf == -1 else float("inf")
+    s = v.as_string()  # e.g. "FPVal((/ 3 2024022...), FPSort(11, 53))" or "FPVal(0, FPSort(11, 53))"
+    import re
+    m = re.search(r"\(/ (-?[0-9]+) (-?[0-9]+)\)", s)
+    if m:
+        return float(Fraction(int(m.group(1)), int(m.group(2))))
+    m = re.search(r"FPVal\((-?[0-9]+),", s)
+    if m:
+        return float(int(m.group(1)))
+    m = re.match(r"^(-?)([0-9.]+)(?:\*\(2\*\*([-0-9]+)\))?$", s)
+    if m:
+        sign = -1 if m.group(1) else 1
+        frac = Fraction(m.group(2))
+        exp = int(m.group(3) or 0)
+        return sign * float(frac * (2 ** exp) if exp >= 0 else Fraction(frac, 2 ** -exp))
+    return None
+
+
+def _model_val(smt, v):
+    if z3.is_int(v): return v.as_long()
+    if z3.is_bv(v): return A.U64(v.as_long())
+    if z3.is_bool(v): return z3.is_true(v)
+    if z3.is_string(v): return A.Str(v.as_string())
+    if z3.is_fp(v) and z3.is_fp_value(v):
+        return _fp_num(v)
+    if z3.is_seq(v):
+        L = z3.simplify(z3.Length(v)).as_long()
+        return [_model_val(smt, z3.simplify(v[i])) for i in range(L)]
+    return None
+
+
+def _cex(smt, model):
+    import struct
+    out = {}
+    for n, t in smt.fn.params:
+        try:
+            if smt.sort(t) == z3.Float64():
+                # evaluate the IEEE bit pattern: plain eval of an FP const can yield a
+                # non-numeral default (+0.0) that `_fp_num` cannot read back
+                bv = model.eval(z3.fpToIEEEBV(smt.env[n]), model_completion=True)
+                if not isinstance(bv, z3.BitVecNumRef):
+                    return None
+                av = struct.unpack("<d", struct.pack("<Q", bv.as_long()))[0]
+            else:
+                av = _model_val(smt, model.eval(smt.env[n], model_completion=True))
+        except Exception:
+            return None
+        if av is None: return None
+        out[n] = A.vshow(av)
+    return out
+
+
+# ------------------------------------------------------------ counterexample replay (P0-1.2)
+
+def _unquote(s):
+    """Inverse of `ax_quote` (only \\ \" \n \t are escapes)."""
+    if not (len(s) >= 2 and s[0] == '"' and s[-1] == '"'):
+        return s
+    out, i = [], 1
+    while i < len(s) - 1:
+        c = s[i]
+        if c == "\\" and i + 1 < len(s) - 1:
+            out.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\"}.get(s[i + 1], s[i + 1]))
+            i += 2
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+
+def _split_top(s):
+    parts, depth, cur = [], 0, []
+    for c in s:
+        if c == "(": depth += 1
+        elif c == ")": depth -= 1
+        if c.isspace() and depth == 0:
+            if cur: parts.append("".join(cur)); cur = []
+        else:
+            cur.append(c)
+    if cur: parts.append("".join(cur))
+    return parts
+
+
+def cex_val(s, t):
+    """Parse a `vshow`-rendered counterexample value back into an interpreter value."""
+    if s is None: return None
+    if t == "Int": return int(s)
+    if t == "U64": return A.U64(int(s))
+    if t == "Float": return float(s)
+    if t == "Bool": return s == "true"
+    if t == "Str": return _unquote(s)
+    if isinstance(t, tuple) and t[0] == "List":
+        s = s.strip()
+        if s == "(nil ?)": return []
+        if s.startswith("(list ") and s.endswith(")"):
+            return [cex_val(x, t[1]) for x in _split_top(s[len("(list "):-1])]
+        return None
+    return None
+
+
+def _replay_fails(fn, mod, cex):
+    """Soundness gate (ToDo P0-1.2): True iff the counterexample really fails in the interpreter.
+    Side-effecting functions are skipped (replaying them would run the effect)."""
+    if getattr(fn, "effects", None):
+        return False
+    inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
+    args = []
+    for (p, t) in fn.params:
+        v = cex_val(cex.get(p), A.subst(inst, t))
+        if v is None:
+            return False  # cannot replay -> do not claim "refuted"
+        args.append(v)
+    try:
+        it = A.Interp(mod)
+        env = {p: v for (p, _), v in zip(fn.params, args)}
+        if not all(it.ev(r, env, "") for r in fn.requires):
+            return False  # the cex does not even satisfy the requires: not a counterexample
+        it.call(fn.name, args)
+        return False
+    except A.AxError:
+        return True
+    except Exception:
+        return False
+
+
+def _gate(st, cex, fn, mod):
+    """Apply the replay gate to a `refuted` result; if the cex does not fail, honest "unknown"."""
+    if st != "refuted":
+        return st, cex
+    if _replay_fails(fn, mod, cex or {}):
+        return "refuted", cex
+    return "unknown", "counterexample did not fail on replay (spurious or unreachable state)"
+
+
+def _verify(smt, ctx, obls, ensures, timeout):
+    """ctx/obls/ensures: lists of z3 bools. Ensures have `result` already substituted."""
+    for o in obls:
+        r, cex = _solve_refute(smt, [*ctx, z3.Not(o)], timeout)
+        if r == "refuted": return "refuted", cex
+        if r == "unknown": return "unknown", cex or "solver timeout on an obligation"
+    for en in ensures:
+        r, cex = _solve_refute(smt, [*ctx, *obls, z3.Not(en)], timeout)
+        if r == "refuted": return "refuted", cex
+        if r == "unknown": return "unknown", cex or "solver timeout on an ensures"
+    return "proved", None
+
+
+def _solve_refute(smt, conds, timeout):
+    """Solve `conds` for a counterexample that *really* fails in the interpreter (ToDo P0-1.2):
+    the model is replayed and, if the replay passes, the parameter assignment is blocked and the
+    solver asked again, so a "refuted" always carries a real counterexample."""
+    s = z3.Solver(); s.set("timeout", timeout * 1000); s.add(*smt.assume, *conds)
+    r = s.check()
+    if r == z3.unsat: return "proved", None
+    if r == z3.unknown: return "unknown", None
+    for _ in range(3):
+        m = s.model()
+        # Z3 occasionally hands back a junk FP model that does not satisfy the constraints
+        # (e.g. x = +0.0 for `fpNeg(x) != x`); treat it like an unreplayable cex and re-solve.
+        cex = _cex(smt, m)
+        valid = False
+        try:
+            valid = z3.is_true(m.eval(z3.And(*conds), model_completion=True))
+        except Exception:
+            valid = False
+        if valid and cex and _replay_fails(smt.fn, smt.mod, cex):
+            return "refuted", cex
+        block = _block_clause(smt, m)
+        if not block:
+            return "unknown", "no replayable counterexample found"
+        s.add(z3.Not(z3.And(*block)))
+        r = s.check()
+        if r == z3.unsat: return "proved", None
+        if r == z3.unknown: return "unknown", None
+    # last resort: a *small* counterexample (minimize |params|) often replays when the solver's
+    # default model keeps landing in extreme regions where the contract happens to hold
+    try:
+        o = z3.Optimize(); o.set("timeout", timeout * 1000); o.add(*smt.assume, *conds)
+        for (p, _) in smt.fn.params:
+            v = smt.env[p]
+            if z3.is_int(v): o.minimize(z3.Abs(v))
+            elif z3.is_bv(v): o.minimize(z3.BV2Int(v, is_signed=False))
+        if o.check() == z3.sat:
+            cex = _cex(smt, o.model())
+            if cex and _replay_fails(smt.fn, smt.mod, cex):
+                return "refuted", cex
+    except Exception:
+        pass
+    return "unknown", "no replayable counterexample found"
+
+
+def _block_clause(smt, m):
+    """An equality clause per parameter describing the model's assignment; Float params are blocked
+    by their IEEE bit pattern (`fpToIEEEBV`), which also handles NaN (p == NaN blocks nothing)."""
+    terms = []
+    for (p, t) in smt.fn.params:
+        if smt.sort(t) == z3.Float64():
+            bv = m.eval(z3.fpToIEEEBV(smt.env[p]), model_completion=True)
+            if not isinstance(bv, z3.BitVecNumRef):
+                return []
+            terms.append(z3.fpToIEEEBV(smt.env[p]) == bv)
+        else:
+            terms.append(smt.env[p] == m.eval(smt.env[p], model_completion=True))
+    return terms
+
+
+def z3_prove(fn, mod, timeout=5):
+    """Return ("proved", None), ("refuted", cex dict), or ("unknown", reason)."""
+    if z3 is None:
+        return "unknown", "z3 not installed"
+    smt = SMT(fn, mod)
+    ret = A.subst(smt.inst, fn.ret)
+    if ret not in ("Int", "Bool", "Str", "U64", "Float") or not fn.ensures:
+        return "unknown", "unsupported return type or no ensures"
+    if smt.vars() is None:
+        return "unknown", smt.unsupported
+    if A._self_calls(fn.body, fn.name, []):
+        st, cex = _z3_induct(fn, mod, smt, timeout)
+    else:
+        st, cex = _z3_body(fn, mod, smt, timeout)
+    st, cex = _gate(st, cex, fn, mod)
+    if st == "proved" and getattr(fn, "type_params", []):
+        return "unknown", "generic: the Int instantiation is not a proof for all types"
+    return st, cex
+
+
+def _z3_body(fn, mod, smt, timeout):
+    obl0 = len(smt.obl)
+    req = [smt.bool(r) for r in fn.requires]
+    if any(r is None for r in req):
+        return "unknown", "unsupported requires"
+    if len(smt.obl) > obl0:
+        return "unknown", "partial operation in requires"
+    reqz = z3.And(*req) if req else z3.BoolVal(True)
+    for pc_exprs, res_expr in smt._paths(fn.body):
+        obl_pc = len(smt.obl)
+        pc = [smt.bool(c) for c in pc_exprs]
+        if any(c is None for c in pc):
+            return "unknown", "unsupported path condition"
+        pc_obls = smt.obl[obl_pc:]  # partial ops inside the path condition itself
+        # peel `let` bindings off the result expression (loops live under them)
+        lets, core = [], res_expr
+        while isinstance(core, list) and core and core[0] == "let" and len(core) == 4:
+            lets.append((core[1], core[2])); core = core[3]
+        if isinstance(core, list) and core and core[0] == "loop":
+            st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc])
+            if st != "proved":
+                return st, cex
+            continue
+        obl1 = len(smt.obl)
+        rv = smt.val(res_expr)
+        if rv is None:
+            return "unknown", "unsupported body expression"
+        obls = pc_obls + smt.obl[obl1:]
+        saved = smt.env.get("result"); smt.env["result"] = rv
+        ens = [smt.bool(en) for en in fn.ensures]
+        if saved is None: smt.env.pop("result", None)
+        else: smt.env["result"] = saved
+        if any(en is None for en in ens):
+            return "unknown", "unsupported ensures"
+        status, cex = _verify(smt, [reqz, *pc], obls, ens, timeout)
+        if status != "proved":
+            return status, cex
+    return "proved", None
+
+
+def _decrease(fn, cond, step):
+    """Structural-decrease parameter of a recursion: (name, is_int) or None."""
+    if not (isinstance(cond, list) and len(cond) == 3 and cond[0] == "=" and cond[2] == 0):
+        return None
+    tgt = cond[1]
+    if isinstance(tgt, list) and len(tgt) == 2 and tgt[0] == "len" and isinstance(tgt[1], A.Sym):
+        xs = str(tgt[1])
+        if xs in [n for n, t in fn.params if isinstance(t, tuple) and t[0] == "List"]:
+            return xs, False
+    if isinstance(tgt, A.Sym):
+        n = str(tgt)
+        if n in [name for name, t in fn.params if t == "Int"]:
+            return n, True
+    return None
+
+
+def _z3_loop(fn, mod, smt, timeout, lets, node, ctx):
+    """Verify a `(loop ...)` result expression under the path context `ctx` (list of z3 bools).
+
+    Every check is universal over an arbitrary iteration state V (fresh consts), so it covers all
+    reachable states: initiation (the interpreter checks invariants at iteration 0), the obligations
+    of the invariant/until/measure/next/result expressions, preservation, termination, and the exit
+    ensures. A loop without `invariant` clauses can still be refuted (exit check over all states)
+    but not proved, mirroring the interpreter's own guarantees."""
+    for n, e in lets:
+        v = smt.val(e)
+        if v is None:
+            return "unknown", "unsupported let binding before loop"
+        smt.env[n] = v
+    lvars, cl = A.loop_parts(node, "")
+    names = [n for n, _, _, _ in lvars]
+    invs = cl.get("invariant", (0, []))[1]
+    dec = cl["decreases"][1][0]
+    until = cl["until"][1][0]
+    ws = cl.get("with", (0, []))[1]
+    nexts = cl["next"][1]
+    res = cl["result"][1][0]
+
+    def set_vars(mapping):
+        saved = [(n, smt.env.get(n)) for n in names]
+        smt.env.update(mapping)
+        return saved
+
+    def restore(saved):
+        for n, v in saved:
+            if v is None: smt.env.pop(n, None)
+            else: smt.env[n] = v
+
+    # ---- initiation (the interpreter checks invariants at iteration 0) ----
+    obl0 = len(smt.obl)
+    inits = {}
+    for (n, t, init, _) in lvars:
+        iv = smt.val(init)
+        if iv is None:
+            return "unknown", "unsupported loop init"
+        inits[n] = iv
+    init_obls = smt.obl[obl0:]
+    saved0 = set_vars(inits)
+    inv0 = [smt.bool(x) for x in invs]
+    restore(saved0)
+    if any(x is None for x in inv0):
+        return "unknown", "unsupported invariant"
+    st, cex = _verify(smt, ctx, init_obls, inv0, timeout)
+    if st != "proved":
+        return st, cex
+    # ---- arbitrary iteration state V (fresh consts: "for all states") ----
+    vc = {n: smt.fresh(iv.sort(), "lv") for n, iv in inits.items()}
+    saved1 = set_vars(vc)
+    obl1 = len(smt.obl)
+    invV = [smt.bool(x) for x in invs]
+    obl_inv = smt.obl[obl1:]
+    if any(x is None for x in invV):
+        return "unknown", "unsupported invariant"
+    inv_ctx = [*ctx, *invV]
+    st, cex = _verify(smt, inv_ctx, obl_inv, [], timeout)
+    if st != "proved":
+        return st, cex
+    obl2 = len(smt.obl)
+    un = smt.bool(until)
+    obl_until = smt.obl[obl2:]
+    if un is None:
+        return "unknown", "unsupported until"
+    st, cex = _verify(smt, inv_ctx, obl_until, [], timeout)
+    if st != "proved":
+        return st, cex
+    pos = [*inv_ctx, z3.Not(un)]  # the loop continues
+    obl3 = len(smt.obl)
+    m = smt.val(dec)
+    obl_dec = smt.obl[obl3:]
+    if m is None:
+        return "unknown", "unsupported decreases"
+    st, cex = _verify(smt, pos, obl_dec, [], timeout)
+    if st != "proved":
+        return st, cex
+    for wn, wx in ws:  # `with` bindings are sequential
+        wv = smt.val(wx)
+        if wv is None:
+            return "unknown", "unsupported with"
+        smt.env[wn] = wv
+    obl4 = len(smt.obl)
+    vp = [smt.val(nx) for nx in nexts]
+    obl_next = smt.obl[obl4:]
+    restore(saved1)  # drop the V bindings; `with` names stay (the result cannot reference them)
+    if any(v is None for v in vp):
+        return "unknown", "unsupported next"
+    st, cex = _verify(smt, pos, obl_next, [], timeout)
+    if st != "proved":
+        return st, cex
+    # ---- preservation + termination at V' (their obligations duplicate the checks above) ----
+    saved2 = set_vars(dict(zip(names, vp)))
+    obl5 = len(smt.obl)
+    invP = [smt.bool(x) for x in invs]
+    mp = smt.val(dec)
+    del smt.obl[obl5:]
+    restore(saved2)
+    if any(x is None for x in invP) or mp is None:
+        return "unknown", "unsupported next state"
+    st, cex = _verify(smt, pos, [], [*invP, m >= 0, mp < m], timeout)
+    if st != "proved":
+        return st, cex
+    # ---- exit: inv ∧ until ==> ensures[result := res] ----
+    exit_ctx = [*inv_ctx, un]
+    saved3 = set_vars(vc)
+    obl6 = len(smt.obl)
+    rv = smt.val(res)
+    obl_res = smt.obl[obl6:]
+    restore(saved3)
+    if rv is None:
+        return "unknown", "unsupported loop result"
+    st, cex = _verify(smt, exit_ctx, obl_res, [], timeout)
+    if st != "proved":
+        return st, cex
+    saved = smt.env.get("result"); smt.env["result"] = rv
+    ens = [smt.bool(en) for en in fn.ensures]
+    if saved is None: smt.env.pop("result", None)
+    else: smt.env["result"] = saved
+    if any(en is None for en in ens):
+        return "unknown", "unsupported ensures"
+    return _verify(smt, exit_ctx, [], ens, timeout)
+def _z3_induct(fn, mod, smt, timeout):
+    if fn.ret != "Int":
+        return "unknown", "induction only for Int results"
+    body = fn.body
+    if not (isinstance(body, list) and len(body) == 4 and body[0] == "if"):
+        return "unknown", "induction needs a top-level if"
+    cond, base, step = body[1], body[2], body[3]
+    dec = _decrease(fn, cond, step)
+    if dec is None:
+        return "unknown", "no structural decrease (need a len(xs)==0 / n==0 base and slice / n-1 step)"
+    xs, is_int = dec
+    if A._self_calls(cond, fn.name, []) or A._self_calls(base, fn.name, []):
+        return "unknown", "self-call outside the step"
+    obl0 = len(smt.obl)
+    req = [smt.bool(r) for r in fn.requires]
+    if any(r is None for r in req) or len(smt.obl) > obl0:
+        return "unknown", "unsupported requires"
+    reqz = z3.And(*req) if req else z3.BoolVal(True)
+    c0 = smt.bool(cond)
+    if c0 is None:
+        return "unknown", "unsupported base condition"
+    # ---- base case: reqz ∧ cond ----
+    obl1 = len(smt.obl)
+    bv = smt.val(base)
+    if bv is None: return "unknown", "unsupported base"
+    base_obls = smt.obl[obl1:]
+    saved = smt.env.get("result"); smt.env["result"] = bv
+    base_ens = [smt.bool(en) for en in fn.ensures]
+    if saved is None: smt.env.pop("result", None)
+    else: smt.env["result"] = saved
+    if any(en is None for en in base_ens): return "unknown", "unsupported base ensures"
+    st, cex = _verify(smt, [reqz, c0], base_obls, base_ens, timeout)
+    if st != "proved": return st, cex
+    # ---- step case: reqz ∧ ¬cond, per path, at most one self-call each ----
+    pos0 = [reqz, z3.Length(smt.env[xs]) >= 1] if not is_int else [reqz, smt.env[xs] != 0]
+    if is_int:
+        # termination: an Int-decrease step must stay non-negative, or the recursion diverges
+        st, cex = _verify(smt, pos0, [], [smt.env[xs] >= 1], timeout)
+        if st != "proved": return st, cex
+    for pc_exprs, res_expr in smt._paths(step):
+        obl_pc = len(smt.obl)
+        pc = [smt.bool(c) for c in pc_exprs]
+        if any(c is None for c in pc):
+            return "unknown", "unsupported path condition"
+        pc_obls = smt.obl[obl_pc:]
+        st, cex = _verify(smt, pos0, pc_obls, [], timeout)
+        if st != "proved": return st, cex
+        calls = A._self_calls(res_expr, fn.name, [])
+        if len(calls) > 1:
+            return "unknown", "more than one self-call on a step path"
+        pos = [*pos0, *pc]
+        ihz, replaced = [], res_expr
+        if calls:
+            call = calls[0]
+            args = call[1:]
+            if len(args) != len(fn.params):
+                return "unknown", "self-call arity"
+            xi = [n for n, _ in fn.params].index(xs)
+            want = ["slice", A.Sym(xs), 1, ["len", A.Sym(xs)]] if not is_int else ["-", A.Sym(xs), 1]
+            if args[xi] != want:
+                return "unknown", "not a structural decrease"
+            actual = {A.Sym(n): a for (n, _), a in zip(fn.params, args)}
+            # the recursive call's requires must hold under pos
+            for r in fn.requires:
+                r2 = A._subst_many(r, actual)
+                rz = smt.bool(r2)
+                if rz is None: return "unknown", "unsupported recursive requires"
+                r_, cex = _solve_refute(smt, [*pos, z3.Not(rz)], timeout)
+                if r_ == "refuted": return "refuted", cex
+                if r_ == "unknown": return "unknown", cex or "timeout on recursive requires"
+            # the induction hypothesis: ensures[params := actual, result := ih]
+            ih = smt.fresh(z3.IntSort(), "ih")
+            smt.env[str(ih)] = ih
+            replaced = A._replace_node(res_expr, call, A.Sym(str(ih)))
+            for en in fn.ensures:
+                en2 = A._subst_many(en, actual)
+                saved = smt.env.get("result"); smt.env["result"] = ih
+                enz = smt.bool(en2)
+                if saved is None: smt.env.pop("result", None)
+                else: smt.env["result"] = saved
+                if enz is None: return "unknown", "unsupported induction hypothesis"
+                ihz.append(enz)
+        obl2 = len(smt.obl)
+        sv = smt.val(replaced)
+        if sv is None: return "unknown", "unsupported step"
+        step_obls = smt.obl[obl2:]
+        saved = smt.env.get("result"); smt.env["result"] = sv
+        step_ens = [smt.bool(en) for en in fn.ensures]
+        if saved is None: smt.env.pop("result", None)
+        else: smt.env["result"] = saved
+        if any(en is None for en in step_ens): return "unknown", "unsupported step ensures"
+        st, cex = _verify(smt, [*pos, *ihz], step_obls, step_ens, timeout)
+        if st != "proved": return st, cex
+    return "proved", None

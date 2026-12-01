@@ -8,17 +8,13 @@ usage: python3 tools/replay_refutations.py
 import json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import axon as A
+import axon_smt as S
 
 SUITES = ["examples/prove_soundness.axs", "examples/prove_complete.axs"]
 
 
 def to_val(s, t):
-    if t == "Int": return int(s)
-    if t == "U64": return int(s)
-    if t == "Float": return float(s)
-    if t == "Bool": return s == "true"
-    if t == "Str": return s
-    return None  # List/Option/ADT counters are not produced by the symbolic prover
+    return S.cex_val(s, t)  # Int/U64/Float/Bool/Str/List, from the vshow rendering
 
 
 def main():
@@ -32,7 +28,8 @@ def main():
             if r["status"] != "refuted":
                 continue
             fn = mod.fns[r["fn"]]
-            args = [to_val(r.get(p), t) for (p, t) in fn.params]
+            inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
+            args = [to_val(r.get(p), A.subst(inst, t)) for (p, t) in fn.params]
             if any(a is None for a in args):
                 continue  # cannot replay a structured counterexample here
             total += 1

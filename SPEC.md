@@ -271,7 +271,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 axon.py check   FILE              static checks -> {ok, errors, warnings, functions: {name: hash}}
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/test only what changed since the last verify
-axon.py prove   FILE [FN...]      bounded exhaustive verification over (domain ...): each contract proved / refuted / unbounded
+axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
 axon.py impact  FILE [FN]         what an edit to FN would break: transitive dependents, affected tests, contracts at risk (the whole call graph when FN is omitted)

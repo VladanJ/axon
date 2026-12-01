@@ -92,7 +92,9 @@ Prototype, in three layers:
 2. **Property testing:** `axon.py test` generates inputs for *every* function, filters them by `requires`, runs the function, and checks `ensures` and every callee/builtin precondition. Any violation returns a **minimal concrete counterexample**.
 3. **Runtime:** every call checks its contracts and reports structured errors.
 
-The full design adds a layer between 1 and 2: send the verification conditions to an SMT solver (Z3) and report each contract as *proved*, *refuted with a counterexample*, or *unknown → fall back to testing*. The syntax is already designed for this (pure, total, first-order contracts).
+The full design's middle layer exists since v0.63: `axon.py prove` sends the verification conditions
+to an SMT solver (**Z3**, optional) and reports each contract as *proved*, *refuted with a replayed
+counterexample*, or *unknown → fall back to testing*. See §16 for the trusted core and its scope.
 
 Note what this changes about review: a human (or another model) reviews the **contracts**, which are short, and the tools check that the body meets them.
 
@@ -235,11 +237,41 @@ mandatory termination (now usually inferred), content hashing.
 
 ## 16. Intended evolution
 
-1. ~~SMT-backed `verify` command~~ — first step done (v0.30): a **symbolic prover over linear integer arithmetic** (Fourier–Motzkin), used by `prove` for unbounded Int. Next: non-linear arithmetic and Str/List theories, then a full SMT backend with results cached by hash.
+1. ~~SMT backend for `prove`~~ — **done** (v0.63, ToDo P0-1): see "The trusted core" below. Still out of scope: `match`/sum types, calls to other functions (modular), `code`/`text`/`split`/shifts, Float proofs for NaN inputs.
 2. ~~Type parameters~~ — **functions done** (v0.33): `fn f<T>(xs: List<T>)` instantiates at call sites (unification + substitution). Sum-type parameters still planned. Typed failure `(effects (fail NotFound ParseError))`.
 3. A content-addressed store replacing files; edits as structural operations (`replace path`, `rename`, `add-param` with automatic call-site updates).
 4. `render` targets: Python-like, TypeScript-like and prose, so a human audits **intent and contracts**.
 5. ~~Transpile to Rust~~ (done, §13). Next: typed `fail` mapped to Rust error enums, affine resource types mapped to Rust ownership, and FFI to crates as an explicit effect.
+
+### The trusted core of `prove` (SMT backend, `axon_smt.py`)
+
+When `z3` is installed and a function has no `(domain ...)`, `prove` trusts only the SMT backend for
+"proved": the hand-written provers (`symbolic_prove`, `inductive_prove`, `ordered_prove`) are kept
+purely as a cross-check and **may never be the only reason for "proved"** (ground rule G6).
+
+The trusted core is small on purpose:
+
+- **Translation (~200 lines):** each AST node into Z3 terms, with the exact Axon semantics — `Int` as
+  mathematical integers, `U64` as 64-bit bit-vectors, `Float` as IEEE-754 doubles (with Python's
+  -0.0 == +0.0 and non-NaN assumption), `Str`/`List<Int>` as Z3 sequences, `quot`/`rem` truncating
+  and `div`/`mod` floor, and every partial operation (`get`, `slice`, `pop`, `/`, `to_float`,
+  `to_int`) contributing a precondition **obligation**.
+- **Verification conditions (~80 lines):** per path, `requires ∧ path ∧ ¬ensures` UNSAT plus all
+  obligations implied; structural induction for recursion (base + step with the contract as the
+  hypothesis, termination proved); loops via `invariant`/`decreases` (initiation, preservation,
+  termination, exit — all universal over an arbitrary iteration state).
+- **Counterexample certification (~70 lines):** every "refuted" model is replayed in the
+  interpreter and must actually fail; if not, the assignment is blocked and the solver re-asked
+  (with a minimizing last resort), otherwise the result is honestly downgraded to "unknown".
+
+**Soundness over completeness:** anything outside the fragment (`match`, calls to other functions,
+non-structural recursion, …) returns "unknown", never "proved". A per-obligation 5 s timeout also
+returns "unknown". The bounded-exhaustive `(domain ...)` prover is unchanged.
+
+**Deliberately out of scope:** user-defined sum types (Z3 datatypes would be exact but the match
+translation is not yet written), modular verification of calls to other functions, bit-exact
+verification for NaN inputs (IEEE NaN breaks `==`-reflexivity, so no equality contract can hold for
+NaN; proofs assume non-NaN Float inputs), and string indexing builtins.
 
 ## 17. The trade-offs I'm least sure about
 

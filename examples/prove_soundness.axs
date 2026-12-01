@@ -1,7 +1,10 @@
-// Prover soundness regressions (v0.51+). Every contract below is WRONG: property testing finds a
+// Prover soundness regressions (v0.51+, v0.63). Every contract below is WRONG: property testing finds a
 // counterexample for each, so `prove` must never report "proved" (expected: "unbounded", or "refuted"
-// when the bounded/counterexample search can name a concrete input). Each one was either falsely
-// "proved" before v0.51, or attacks the same soundness hole in a different shape.
+// when the counterexample search can name a concrete input). Each one was either falsely
+// "proved" before v0.51, or attacks the same soundness hole in a different shape. Since v0.63 the
+// SMT backend (z3) decides these: 0 proved, 39 refuted with certified counterexamples, 3 honest
+// "unknown" (an Option/sum-type match, a call to another function, and a recursion without
+// termination).
 //
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
@@ -175,6 +178,13 @@ fn bad_loop2(n: Int) -> Int
 requires n >= 0
 ensures result == 0
 { var i = 0; while i < n { i = i + 1 }; i }
+
+// A loop with a WRONG invariant: it holds at the start but not after the first iteration, so the
+// preservation check must fail (the interpreter raises E_INVARIANT on the second check).
+fn bad_loop_inv(n: Int) -> Int
+requires n >= 0
+ensures result == n
+{ var i = 0; while i < n invariant i == 0 { i = i + 1 }; i }
 
 // ---- arithmetic / builtins ----
 fn bad_min(x: Int, y: Int) -> Int

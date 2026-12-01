@@ -59,59 +59,56 @@ enforceable.
 
 ---
 
-## P0-1 — Proofs that can be trusted (SMT backend)
+## P0-1 — Proofs that can be trusted (SMT backend) — DONE (v0.63)
 
 **Why.** Contracts are Axon's main value for LLMs, and `prove` is how a contract becomes a guarantee.
-The current symbolic provers in `axon.py` (`symbolic_prove`, `inductive_prove`, `ordered_prove`,
-Fourier–Motzkin in `_fm_unsat`, length abstraction in `_aff`/`_aff_len`) are hand-written and have
-already produced false "proved" results five different ways (see CHANGELOG v0.51: undecidable
-conditions treated as true, the induction hypothesis using the caller's arguments, `slice` bounds
-ignored, only two operands of variadic `+` counted, crashes on `Str` parameters). A "proved" that is
-sometimes wrong is worse than no prover: an LLM will stop testing code it believes is proved.
+The hand-written symbolic provers in `axon.py` (`symbolic_prove`, `inductive_prove`, `ordered_prove`,
+Fourier–Motzkin in `_fm_unsat`, length abstraction in `_aff`/`_aff_len`) had already produced false
+"proved" results five different ways (see CHANGELOG v0.51). A "proved" that is sometimes wrong is
+worse than no prover.
 
-**What.**
-1. Add an SMT backend (recommended: the `z3-solver` Python package; keep it optional, so a missing
-   package yields `unknown`, never a crash). Translate each function into verification conditions:
-   for every path through the body, `requires ∧ path ∧ ¬ensures` must be UNSAT.
-   - `Int`: follow the semantics chosen in P0-2 (if Int becomes i64-with-overflow-error, every
-     arithmetic operation creates an overflow obligation; if it stays unbounded, use mathematical
-     integers). `U64`: 64-bit bit-vectors (wrapping). `Float`: either Z3 floating point or `unknown`.
-     `Str`: Z3 string theory (code points, not bytes). `List`: Z3 sequences.
-   - **Partial operations create obligations** that must also be proved under the path condition:
-     `get`/`xs[i]`, `slice`, `pop`/`last`, `quot`/`rem`/`fdiv`/`div`/`mod`, shifts, `to_int`,
-     `to_float`, `code`, `text`, `split`. "proved" requires *all* obligations proved.
-   - **Calls are modular:** at a call site, prove the callee's `requires`, then assume its `ensures`.
-   - **Recursion:** a self-call may assume the function's own contract **only if termination is
-     proved** (add an optional `decreases` clause to functions, or prove a structural decrease such
-     as `len(xs)` or a non-negative Int argument). Otherwise report `unknown` (partial correctness is
-     not "proved"). Document which one you implement.
-   - Loops: use the existing `invariant`/`decreases` clauses (initiation, preservation, termination).
-2. **Every `refuted` result must carry a concrete counterexample that is replayed in the interpreter
-   and actually fails** (`E_ENSURES`, `E_REQUIRES` of a builtin, …). If the replay does not fail,
-   report `unknown` and log it as a prover bug.
-3. Per-obligation timeout (e.g. 5 s) → `unknown`.
-4. Keep the bounded exhaustive prover (`domain`) as is. Delete the hand-written symbolic provers or
-   keep them only behind the SMT check (they may never be the only reason for "proved").
-5. Write a short design note in `DESIGN.md`: what is in the trusted core (translation + solver call),
-   its size in lines, and what is deliberately out of scope.
+**What was done (see `axon_smt.py`, DESIGN.md §16):**
 
-**Proof of done.**
-- **Must-not-prove suite:** extend `examples/prove_soundness.axs` (currently 12 wrong contracts) to
-  **≥ 40 wrong contracts**, at least one per feature: each partial operation, recursion without
-  termination, recursion with a wrong step, strings, lists, `U64` wraparound, `Float`, generics,
-  `Option`/sum-type `match`, loops with a wrong invariant. Required: `axon.py prove` → **0 proved**,
-  and `axon.py test` finds a counterexample for every one (this shows the contracts really are wrong).
-- **Contract-mutation audit:** add `tools/prove_mutants.py`. For every function that `prove` reports
-  as proved in any example, generate mutated contracts (flip `<`↔`<=`, `>`↔`>=`, `==`↔`!=`, constants
-  ±1, drop one `requires` conjunct, swap `&&`/`||`, replace `result` by a parameter). For each mutant
-  run the property tester; **if it finds a counterexample, `prove` must not report "proved".** Report
-  the number of mutants (target ≥ 500) and violations (required: 0).
-- **Completeness suite:** `examples/prove_complete.axs` with **≥ 30 true contracts** (including the 11
-  in `examples/symbolic.axs`, plus strings, lists, `U64`, recursion with termination, loops). Report
-  proved/total; every currently proved function must stay proved.
-- **Counterexample replay:** for every `refuted` in both suites, show the replayed failure (100%).
-- `tools/adversarial.py` stays green; add the mutation audit and both suites to the task-0 gate.
-- Report the total `prove` time over all examples before/after.
+1. **SMT backend** using the optional `z3-solver` package (a missing package yields `unknown`, never
+   a crash). Each function becomes verification conditions: for every path, `requires ∧ path ∧ ¬ensures`
+   must be UNSAT, and every partial-operation obligation must be implied (`proved` = total + contract).
+   - `Int` mathematical integers; `U64` 64-bit bit-vectors (wrapping); `Float` IEEE-754 doubles
+     (proofs assume non-NaN inputs — NaN breaks `==`-based contracts by construction; the -0.0/+0.0
+     equality matches Python semantics); `Str` Z3 strings (code points); `List<Int>` Z3 sequences.
+   - **Partial operations create obligations**: `get`/`xs[i]`, `slice`, `pop`, `quot`/`rem`
+     (truncating) and `div`/`mod` (floor) with the exact Axon semantics, `fdiv` (`/`), `to_float`
+     (exact overflow bound `|n| < 2^1024`), `to_int` (U64 → ≤ 2^63-1).
+   - **Recursion:** self-calls may assume the function's contract only under a proved structural
+     decrease — `len(xs) == 0` base with `slice(xs, 1, len(xs))` steps, or `n == 0` with `n - 1`
+     (plus `n >= 1` termination proof); otherwise `unknown`. One self-call per step path.
+   - **Loops:** `invariant`/`decreases` clauses — initiation, preservation, termination, exit; all
+     checks are universal over an arbitrary iteration state. Loops without invariants can be
+     refuted but not proved.
+2. **Every `refuted` result carries a concrete counterexample that is replayed in the interpreter
+   and must actually fail** (`E_ENSURES`/`E_REQUIRES`/`E_INVARIANT`/…). The solver model is
+   replayed, blocked and re-solved (with a minimizing last resort) until a replayable
+   counterexample is found; otherwise the result is honestly downgraded to `unknown`.
+3. Per-obligation timeout (5 s) → `unknown`.
+4. The bounded exhaustive prover (`domain`) is unchanged. The hand-written symbolic provers are
+   kept only behind the SMT check: **they may never be the only reason for "proved"** (G6).
+5. Design note: DESIGN.md §16 (trusted core, size, out of scope).
+
+**Proof of done (all in the task-0 gate, `tools/check_all.py`):**
+
+- **Must-not-prove suite** (`examples/prove_soundness.axs`, 42 wrong contracts — one per feature:
+  every partial operation, recursion without termination, recursion with a wrong step, a wrong
+  loop invariant, wrong loop postconditions, strings, lists, U64 wraparound, Float, generics,
+  Option/sum-type `match`): `axon.py prove` reports **0 proved** (39 refuted, 3 honest `unknown`:
+  the ADT `match`, a call to another function, and the non-terminating recursion), and `axon.py
+  test` finds a counterexample for **every one** of the 42.
+- **Contract-mutation audit** (`tools/prove_mutants.py`): 1300 mutants, 0 violations.
+- **Completeness suite** (`examples/prove_complete.axs`, 30 true contracts: the 11 from
+  `examples/symbolic.axs`, plus strings, lists, U64, recursion with termination, loops, Float):
+  **29 proved**, 1 unbounded (Option/sum-type `match`), every previously proved function still proved.
+- **Counterexample replay** (`tools/replay_refutations.py`): **39/39 = 100%** of the refuted
+  counterexamples fail when replayed in the interpreter.
+- `tools/adversarial.py` stays green and now cross-checks the SMT proofs too (45 proofs, 0 violations).
+- Total `prove` time over all examples: before (hand-written only) vs after (SMT) — see CHANGELOG v0.63.
 
 ---
 

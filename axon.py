@@ -2776,6 +2776,32 @@ def _domain_bounds(fn):
     return out
 
 
+def _smt_or_legacy(fn, mod):
+    """Primary: the SMT backend (`z3`). The hand-written symbolic/inductive/ordered provers are kept
+    only as a cross-check: they may refute (a concrete counterexample is a sound witness) but, when
+    the SMT is available, they may never be the only reason for "proved" (ToDo P0-1, G6). When z3 is
+    not installed the SMT yields "unknown", and the hand-written provers are the fallback."""
+    import axon_smt
+    if axon_smt.z3 is not None:
+        status, cex = axon_smt.z3_prove(fn, mod)
+        if status in ("proved", "refuted"):
+            return status, cex or {}, "smt"
+        for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
+                            (ordered_prove, "ordered")):
+            s, c = prover(fn, mod)
+            if s == "refuted":
+                return "refuted", c, how
+        return "unbounded", None, None
+    for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
+                        (ordered_prove, "ordered")):
+        s, c = prover(fn, mod)
+        if s == "proved":
+            return "proved", None, how
+        if s == "refuted":
+            return "refuted", c, how
+    return "unbounded", None, None
+
+
 def prove(mod, names, budget=200_000):
     """Exhaustively check every contract over its declared (domain ...): report each function as
     proved (all inputs checked), refuted (a counterexample), or unbounded (add (domain ...)).
@@ -2794,14 +2820,7 @@ def prove(mod, names, budget=200_000):
             continue
         bounds = _domain_bounds(fn)
         if bounds is None:
-            status, cex = symbolic_prove(fn, mod)
-            how = "symbolic"
-            if status == "unknown":
-                status, cex = inductive_prove(fn, mod)
-                how = "inductive"
-            if status == "unknown":
-                status, cex = ordered_prove(fn, mod)
-                how = "ordered"
+            status, cex, how = _smt_or_legacy(fn, mod)
             if status == "proved":
                 results.append({"fn": name, "status": "proved", how: True,
                                 "cases": "all inputs"})

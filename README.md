@@ -109,7 +109,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `context`: minimal headers for an edit | Reading whole files |
 | `impact`: what an edit breaks (transitive dependents, affected tests) | Not knowing the blast radius of a change |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
-| `prove`: bounded exhaustive verification over `(domain ...)` | Sampling instead of knowing a contract holds |
+| `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, recursion, loops) | Sampling instead of knowing a contract holds |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 
@@ -154,18 +154,21 @@ Content hashing (`dedup.ax`): `max-of(a,b)` and `bigger(left,right)` have the sa
 This prototype demonstrates the *shape* of the idea, not a production language. The main deliberate shortcuts:
 
 - The Rust backend maps `Int` to `i64` (overflow panics) and `U64` to `u64` (wrapping, for hashes and checksums), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
-- Contracts are verified by **property testing plus runtime checks**, and — for the linear-integer
-  fragment — a **symbolic prover** (`prove` proves unbounded-`Int` functions by Fourier–Motzkin over
-  affine forms). A full SMT backend (non-linear arithmetic, Str/List theories) is the intended next
-  step; see DESIGN.md §6 and §16.
+- Contracts are verified by **property testing plus runtime checks**, and by **`prove`** in two ways:
+  over an explicit `(domain ...)` by bounded exhaustive verification, and over unbounded inputs by
+  an **SMT backend** (`z3-solver`, optional) that proves contracts for the Int/Bool/Str/List/U64/Float
+  fragment, structural recursion (with termination), and `while` loops with `invariant`/`decreases`
+  clauses (ToDo P0-1, v0.63). Every SMT "refuted" carries a counterexample that is **replayed in the
+  interpreter** and must actually fail, and the hand-written symbolic provers are kept only as a
+  cross-check — they may never be the only reason for "proved". See DESIGN.md §6 and §16.
 - Sum types and records (single-constructor types with named fields) exist, including **recursive and
   mutually recursive** types (see `examples/json.axs`), but sum types have no type parameters;
   functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
   *values* — lambdas work only as the final argument of `map filter fold any all count position`.
   Iteration uses a verified `loop` form; there is no mutation.
 - A `Float` type (v0.53, 64-bit IEEE-754 in both the interpreter and compiled code) with polymorphic
-  arithmetic and `to_float`; `prove` is still integer-only, so float contracts report "unbounded"
-  rather than being verified.
+  arithmetic and `to_float`; the SMT backend verifies Float contracts over IEEE-754 doubles
+  (proofs assume non-NaN inputs; `match`/sum types and calls to other functions report "unbounded").
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - The md4c rewrite (`examples/md4c_text.axs`) is exact on its 83-construct corpus, but differential
   fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are

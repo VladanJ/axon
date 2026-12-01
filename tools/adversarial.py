@@ -23,7 +23,7 @@ import sys, os, glob, json, argparse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import axon as A
 
-SYMBOLIC_HOW = ("symbolic", "inductive", "ordered")
+SYMBOLIC_HOW = ("symbolic", "inductive", "ordered", "smt")
 
 
 def main(argv):

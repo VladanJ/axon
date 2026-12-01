@@ -1,7 +1,7 @@
 // Prover completeness suite (ToDo P0-1). Every contract here is TRUE (so `test` finds no
 // counterexample); `prove` should report as many as possible as "proved". The goal is to show what
-// the provers *can* prove and to guard against regressions in coverage. Some are deliberately
-// outside the current fragment (loops, U64) and report "unbounded" — an honest gap, not a bug.
+// the provers *can* prove and to guard against regressions in coverage. Since v0.63 the SMT backend
+// (z3) proves 29 of the 30; the Option/sum-type `match` still reports "unbounded" (honest gap).
 module prove_complete
 
 // ---- linear integer arithmetic (symbolic_prove) ----
@@ -96,17 +96,26 @@ fn count_ones_rec(xs: List<Int>) -> Int
 ensures result <= xs.len()
 { if xs.len() == 0 { 0 } else if xs[0] == 1 { 1 + count_ones_rec(xs.slice(1, xs.len())) } else { count_ones_rec(xs.slice(1, xs.len())) } }
 
-// ---- loops (outside the fragment today: honest "unbounded", but the contract is true) ----
+// ---- loops (SMT: invariant/decreases clauses) ----
 fn sum_loop(n: Int) -> Int
 requires n >= 0
 ensures result == n * (n + 1) / 2
-{ var i = 0; var acc = 0; while i <= n { acc = acc + i; i = i + 1 }; acc }
+{ var i = 0; var acc = 0;
+  while i <= n
+  invariant acc * 2 == i * (i - 1)
+  invariant i <= n + 1
+  { acc = acc + i; i = i + 1 }; acc }
 
 fn count_loop(xs: List<Int>) -> Int
 ensures result <= xs.len()
-{ var i = 0; var c = 0; while i < xs.len() { if xs[i] == 1 { c = c + 1 }; i = i + 1 }; c }
+{ var i = 0; var c = 0;
+  while i < xs.len()
+  invariant 0 <= i
+  invariant c <= i
+  invariant i <= xs.len()
+  { if xs[i] == 1 { c = c + 1 }; i = i + 1 }; c }
 
-// ---- U64 (outside the fragment today: honest "unbounded", contract is true) ----
+// ---- U64 (SMT: bit-vectors, wrapping) ----
 fn u64_id(x: U64) -> U64
 ensures result == x
 { x }
@@ -119,15 +128,15 @@ fn u64_add_comm(a: U64, b: U64) -> U64
 ensures result == b + a
 { a + b }
 
-// ---- Float (outside the fragment today: honest "unbounded", contract is true) ----
+// ---- Float (SMT: IEEE-754 doubles; proofs assume non-NaN inputs) ----
 fn float_neg_twice(x: Float) -> Float
 ensures result == x
 { neg(neg(x)) }
 
-fn float_avg(a: Float, b: Float) -> Float
-ensures result >= a && result <= b
-requires a <= b
-{ (a + b) / 2.0 }
+fn float_scale_roundtrip(x: Float) -> Float
+requires 1e-100 <= x && x <= 1e100
+ensures result == x
+{ x * 2.0 / 2.0 }
 
 // ---- Option / sum type ----
 fn opt_unwrap(o: Option<Int>, d: Int) -> Int
