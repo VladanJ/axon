@@ -4,6 +4,16 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.62: contract-mutation audit + counterexample replay (ToDo P0-1, parts 3–4)
+
+- **`tools/prove_mutants.py`**: for every function `prove` reports "proved", generate mutated
+  contracts (flip `<`/`<=`, `>`/`>=`, `==`/`!=`; constants ±1; swap `&&`/`||`; drop a `requires`
+  conjunct; replace `result` by a parameter). For each mutant the property tester refutes, `prove`
+  must not report "proved". Result: **1,282 mutants, 292 refutable, 0 violations**.
+- **`tools/replay_refutations.py`**: every `prove` "refuted" in the two suites is replayed in the
+  interpreter and must actually fail. Result: **4/4 (100%)**.
+- `tools/check_all.py` now runs both audits as gate steps.
+
 ## v0.61: prover completeness suite (ToDo P0-1, part 2)
 
 - **`examples/prove_complete.axs`**: **30 true contracts** — linear integer arithmetic, list length,

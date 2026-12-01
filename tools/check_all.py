@@ -131,6 +131,19 @@ def main(argv):
     if not pyo.get("ok", False):
         failures.append(f"pyoracle: {pyo.get('summary')}")
 
+    # 5b. contract-mutation audit (P0-1)
+    rc, pm = run(["python3", "tools/prove_mutants.py"])
+    report["steps"]["prove_mutants"] = {"summary": pm.get("summary"), "mutants": pm.get("mutants", 0),
+                                        "violations": pm.get("violations", 0)}
+    if pm.get("violations"):
+        failures.append(f"prove_mutants: {pm.get('summary')}")
+
+    # 5c. counterexample replay (P0-1)
+    rc, rp = run(["python3", "tools/replay_refutations.py"])
+    report["steps"]["replay_refutations"] = {"summary": rp.get("summary"), "ok": rp.get("ok", False)}
+    if not rp.get("ok", False):
+        failures.append(f"replay_refutations: {rp.get('summary')}")
+
     # 6+7. difftest + cargo test
     report["steps"]["difftest"] = {"per_file": {}, "mismatch_count": 0, "cases": 0}
     report["steps"]["cargo_test"] = {"per_file": {}, "failures": []}
@@ -182,6 +195,8 @@ def main(argv):
               + (f", UNEXPECTED: {', '.join(s['unexpected_failures'])}" if s["unexpected_failures"] else ""))
         print(f"  adversarial: {report['steps']['adversarial']['summary']}")
         print(f"  pyoracle:    {report['steps']['pyoracle']['summary']}")
+        print(f"  prove_mutants: {report['steps']['prove_mutants']['summary']}")
+        print(f"  replay:      {report['steps']['replay_refutations']['summary']}")
         d = report["steps"]["difftest"]
         if d["per_file"]:
             print(f"  difftest:    {len(d['per_file'])} files, {d['cases']} cases, {d['mismatch_count']} mismatches")
