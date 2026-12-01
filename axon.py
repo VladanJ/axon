@@ -29,6 +29,7 @@ class AxFail(Exception):
 
 # Float literal grammar, same as the surface lexer: digits with a fraction and/or an exponent. Python's
 # float() alone would also accept identifiers such as `inf`, `nan` or `Infinity`.
+_U64_RE = re.compile(r"(0[xX][0-9a-fA-F][0-9a-fA-F_]*|\d[\d_]*)u64")
 _FLOAT_RE = re.compile(r"[+-]?\d[\d_]*(\.\d[\d_]*([eE][+-]?\d+)?|[eE][+-]?\d+)")
 
 
@@ -41,9 +42,18 @@ def _float_literal(text, line=None):
     return v
 
 
+def u64_literal(digits, line=None, code="E_PARSE"):
+    """The value of a `...u64` literal (decimal or hex digits, without the suffix)."""
+    v = int(digits.replace("_", ""), 16 if digits[:2] in ("0x", "0X") else 10)
+    if v > _M64:
+        raise AxError(code, f"u64 literal {digits}u64 is out of range (max 18446744073709551615)", line=line)
+    return U64(v)
+
+
 def _atom(w, line=None):
     if w == "true": return True
     if w == "false": return False
+    if _U64_RE.fullmatch(w): return u64_literal(w[:-3], line)
     if w.startswith("0x") or w.startswith("0X"):
         try: return int(w, 16)
         except ValueError: return Sym(w)
@@ -115,6 +125,7 @@ def ax_quote(s):
 def show(e):
     if isinstance(e, list): return "(" + " ".join(show(x) for x in e) + ")"
     if isinstance(e, bool): return "true" if e else "false"
+    if isinstance(e, U64): return f"{int(e)}u64"
     if isinstance(e, Str): return ax_quote(e)
     return str(e)
 
@@ -142,7 +153,7 @@ def dshow(v):
 
 # ---------------------------------------------------------------- types & module
 
-BASE = {"Int", "Bool", "Str", "Unit", "Float"}
+BASE = {"Int", "Bool", "Str", "Unit", "Float", "U64"}
 EFFECTS = {"io", "fail", "ffi"}
 DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use surface syntax
 
@@ -165,6 +176,32 @@ class FileHandle:
     __slots__ = ("f",)
 
     def __init__(self, f): self.f = f
+
+
+_M64 = (1 << 64) - 1
+
+
+class U64(int):
+    """An unsigned 64-bit integer with C uint64_t / Rust wrapping-u64 semantics: + - * unary minus,
+    bitwise ops and left shifts wrap modulo 2^64; right shift is logical; / and % are unsigned.
+    Displayed in decimal (like Rust's to_string); as a literal it is written 123u64."""
+    __slots__ = ()
+    def __new__(cls, v): return int.__new__(cls, int(v) & _M64)
+    def __add__(self, o): return U64(int(self) + int(o))
+    def __sub__(self, o): return U64(int(self) - int(o))
+    def __mul__(self, o): return U64(int(self) * int(o))
+    def __and__(self, o): return U64(int(self) & int(o))
+    def __or__(self, o): return U64(int(self) | int(o))
+    def __xor__(self, o): return U64(int(self) ^ int(o))
+    def __invert__(self): return U64(~int(self))
+    def __neg__(self): return U64(-int(self))
+    def __lshift__(self, n): return U64(int(self) << int(n))
+    def __rshift__(self, n): return U64(int(self) >> int(n))
+    def __floordiv__(self, o): return U64(int(self) // int(o))
+    def __mod__(self, o): return U64(int(self) % int(o))
+    __radd__, __rmul__, __rand__, __ror__, __rxor__ = __add__, __mul__, __and__, __or__, __xor__
+    def __repr__(self): return f"{int(self)}u64"
+    def __str__(self): return str(int(self))
 
 
 class Rope:
@@ -349,7 +386,8 @@ CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
            "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
-         "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "code", "cond", "else",
+         "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "to_u64", "to_int",
+         "code", "cond", "else",
          "open", "read", "close", "cons", "cat", "&", "|", "^", "<<", ">>", "~", "shl", "shr"}
 
 # String builtins work on Unicode code points, never bytes:
@@ -739,22 +777,32 @@ def _vars_of(t):
     return set()
 
 
-def unify(a, b, sub=None):
-    """Unify two types; returns a substitution {var_name: type} or None. Handles "?" (unknown)."""
+def unify(a, b, sub=None, flex=None):
+    """Unify two types; returns a substitution {var_name: type} or None. Handles "?" (unknown).
+    Only variables named in `flex` may be bound (None: any). The others are rigid — inside a generic
+    function its own type parameters stand for an unknown type and match only themselves."""
     if sub is None: sub = {}
-    if isinstance(a, tuple) and a[0] == "Var": a = sub.get(a[1], a)
-    if isinstance(b, tuple) and b[0] == "Var": b = sub.get(b[1], b)
+    bindable = lambda t: isinstance(t, tuple) and t[0] == "Var" and (flex is None or t[1] in flex)
+    if bindable(a): a = sub.get(a[1], a)
+    if bindable(b): b = sub.get(b[1], b)
     if a == b or a == "?" or b == "?":
         return sub
-    if isinstance(a, tuple) and a[0] == "Var":
+    if bindable(a):
         if a[1] in _vars_of(b): return None  # occurs check
         sub[a[1]] = b; return sub
-    if isinstance(b, tuple) and b[0] == "Var":
+    if bindable(b):
         if b[1] in _vars_of(a): return None
         sub[b[1]] = a; return sub
     if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
-        return unify(a[1], b[1], sub)
+        return unify(a[1], b[1], sub, flex)
     return None
+
+
+def _close(t, flex):
+    """Replace type variables in `flex` (a callee's, left unbound by a call) with "?" (unknown)."""
+    if isinstance(t, tuple) and t[0] == "Var" and t[1] in flex: return "?"
+    if isinstance(t, tuple) and t[0] in ("List", "Option"): return (t[0], _close(t[1], flex))
+    return t
 
 
 def subst(sub, t):
@@ -794,6 +842,7 @@ class Checker:
 
     def tc(self, e, env, path):
         if isinstance(e, bool): return "Bool", {}
+        if isinstance(e, U64): return "U64", {}
         if isinstance(e, int): return "Int", {}
         if isinstance(e, float): return "Float", {}
         if isinstance(e, Str): return "Str", {}
@@ -823,7 +872,7 @@ class Checker:
                     ty = it_
                     if has_hole(ty) or ty == "Never": holes.append((n, vp))
                 else:
-                    ty = parse_type(t, vp)
+                    ty = parse_type(t, vp, self.tparams)
                     self.want(it_, ty, vp + "/2", f"initial value of '{n}'")
                 env2[n] = ty; effs = U(effs, ie)
             for n, vp in holes:  # e.g. `var out = []`: learn the element type from how the loop updates it
@@ -1059,21 +1108,28 @@ class Checker:
                     self.want(t, pt, xp, f"argument '{pn}' of '{h}'")
                 effs = U(effs, ef)
             if any(_has_var(pt) for _, pt in params) or _has_var(ret):
+                # The callee's type variables get fresh names ('@' cannot occur in a user type name),
+                # so they never clash with the caller's own type parameters, which stay rigid.
+                tvs = set(_vars_of(ret)).union(*(_vars_of(pt) for _, pt in params))
+                fresh = {v: ("Var", f"{v}@{h}") for v in tvs}
+                flex = {f[1] for f in fresh.values()}
                 sub = {}
                 for t, (pn, pt) in zip(arg_ts, params):
-                    s2 = unify(pt, t, dict(sub))
+                    s2 = unify(subst(fresh, pt), t, dict(sub), flex)
                     if s2 is None:
                         raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
                     sub = s2
-                ret = subst(sub, ret)
+                ret = _close(subst(sub, subst(fresh, ret)), flex)
                 compared = getattr(self.mod.fns[h], "compared", set()) if h in self.mod.fns else set()
                 for v in compared:
-                    b = sub.get(v)
+                    b = sub.get(fresh[v][1]) if v in fresh else None
                     if b is None:
-                        self.compared.add(v)  # still unbound: the current function compares v too
-                    elif b not in ("Int", "Float", "Str"):
+                        continue  # left unconstrained by this call (e.g. an empty list)
+                    if isinstance(b, tuple) and b[0] == "Var":
+                        self.compared.add(b[1])  # bound to our own type parameter: we compare it too
+                    elif b not in ("Int", "Float", "U64", "Str"):
                         raise AxError("E_TYPE", f"'{h}' compares its type parameter '{v}' ({tstr(b)}); "
-                                                "only Int, Float and Str are comparable", path)
+                                                "only Int, Float, U64 and Str are comparable", path)
             return ret, U(effs, {k: path for k in ceffs})
         for i, a in enumerate(args, 1):
             if is_kw(a):
@@ -1096,15 +1152,19 @@ class Checker:
             if h in ("and", "or"): want = "Bool"
             elif h == "+" and ts[0] == "Str": want = "Str"  # string concatenation
             elif h == "+" and isinstance(ts[0], tuple) and ts[0][0] == "List": want = ts[0]  # list concatenation
-            elif ts[0] == "Float": want = "Float"  # float arithmetic (+ and *)
+            elif ts[0] in ("Float", "U64"): want = ts[0]  # float / wrapping u64 arithmetic (+ and *)
             for i, t in enumerate(ts): self.want(t, want, P(i + 1), f"argument {i + 1} of '{h}'")
             return want, effs
+        num = ts[0] if ts and ts[0] in ("Float", "U64") else "Int"
         if h in ARITH:  # binary `-`; `+` and `*` are variadic above
-            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
-        if h == "fdiv":  # surface `/`: truncating for Int, real division for Float
-            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
+            return sig([num, num], num)
+        if h == "fdiv":  # surface `/`: truncating for Int, unsigned for U64, real division for Float
+            return sig([num, num], num)
         if h == "to_float": return sig(["Int"], "Float")
-        if h == "neg": return sig(["Float"], "Float") if ts[0] == "Float" else sig(["Int"], "Int")
+        if h == "to_u64": return sig(["Int"], "U64")
+        if h == "to_int": return sig(["U64"], "Int")
+        if h == "neg": return sig([num], num)
+        if h in PARTIAL_T and num == "U64": return sig(["U64", "U64"], "U64")
         if h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
         if h in CMP:
             arity(2)
@@ -1113,10 +1173,12 @@ class Checker:
                 self.compared |= _vars_of(ts[0]) | _vars_of(ts[1])
                 self.want(ts[1], ts[0], P(2), f"both operands of '{h}'")
                 return "Bool", effs
-            if ts[0] == "Float": return sig(["Float", "Float"], "Bool")
+            if ts[0] in ("Float", "U64"): return sig([ts[0], ts[0]], "Bool")
             return sig(["Int", "Int"], "Bool")
-        if h in ("&", "|", "^", "<<", ">>", "shl", "shr"): return sig(["Int", "Int"], "Int")
-        if h == "~": return sig(["Int"], "Int")
+        word = "U64" if ts and ts[0] == "U64" else "Int"
+        if h in ("&", "|", "^"): return sig([word, word], word)
+        if h in ("<<", ">>", "shl", "shr"): return sig([word, "Int"], word)  # the shift count is an Int
+        if h == "~": return sig([word], word)
         if h in LIB and h not in self.mod.fns:
             return self.lib_type(h, ts, effs, path, arity, sig)
         if h in ("pop", "last"):
@@ -1150,7 +1212,8 @@ class Checker:
             return "Bool", effs
         if h == "range": return sig(["Int"] * max(1, min(2, len(args))), ("List", "Int"))
         if h in ("min", "max"):
-            return sig(["Float", "Float"], "Float") if ts[0] == "Float" else sig(["Int", "Int"], "Int")
+            num = ts[0] if ts and ts[0] in ("Float", "U64") else "Int"
+            return sig([num, num], num)
         if h in STR_BUILTINS: return sig(STR_BUILTINS[h][0], STR_BUILTINS[h][1])
         if h == "len": arity(1); self.seq(ts[0], P(1), "len"); return "Int", effs
         if h == "get":
@@ -1212,6 +1275,7 @@ class Checker:
         p = f"fn:{fn.name}"
         env = dict(fn.params)
         self.cur_fn = fn.name
+        self.in_acquire = self.in_release = False  # an error inside with-resource must not leak
         self.tparams = getattr(fn, "type_params", []) or []
         self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
@@ -1232,6 +1296,21 @@ class Checker:
                                   "fix": f"remove it: (effects {' '.join(sorted(set(effs)))})"})
 
     def check(self):
+        # The Comparable constraint of a generic function depends on the generic functions it calls,
+        # so infer it to a fixpoint first; otherwise the result would depend on declaration order.
+        generic = [fn for fn in self.mod.fns.values() if getattr(fn, "type_params", None)]
+        for fn in generic: fn.compared = set()
+        saved, changed = (self.errors, self.warnings), True
+        while changed:
+            changed = False
+            for fn in generic:
+                before = set(fn.compared)
+                self.errors, self.warnings = [], []
+                try: self.check_fn(fn)
+                except AxError: pass
+                fn.compared = set(fn.compared) | before
+                changed |= fn.compared != before
+        self.errors, self.warnings = saved
         ok = set()
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
@@ -1376,6 +1455,7 @@ class Interp:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
                               args=[dshow(x) for x in a])
+            if isinstance(a[0], U64): return a[0] // a[1] if h == "quot" else a[0] % a[1]
             return PARTIAL_T[h](*a)
         if h in ("pop", "last"):
             if not a[0]:
@@ -1405,6 +1485,7 @@ class Interp:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", "precondition of builtin 'fdiv' violated: divisor != 0", path,
                               args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
+            if isinstance(a[0], U64): return a[0] // a[1]
             return a[0] / a[1] if isinstance(a[0], float) else _trunc_div(a[0], a[1])
         if h == "to_float":
             try: return float(a[0])
@@ -1412,6 +1493,12 @@ class Interp:
                 raise AxError("E_REQUIRES", "precondition of builtin 'to_float' violated: |n| < 2^1024", path,
                               args=[dshow(a[0])], fix="the Int is too large to be represented as a Float")
         if h == "neg": return -a[0]
+        if h == "to_u64": return U64(a[0])  # modulo 2^64, like C's (uint64_t) cast
+        if h == "to_int":
+            if a[0] > 2**63 - 1:
+                raise AxError("E_REQUIRES", "precondition of builtin 'to_int' violated: value <= 9223372036854775807",
+                              path, args=[dshow(a[0])], fix="reduce it first, e.g. with % or &")
+            return int(a[0])
         if h in PARTIAL:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
@@ -1534,23 +1621,31 @@ class Hasher:
 
     def __init__(self, mod):
         self.mod, self.memo, self.stack = mod, {}, []
-        self.tparams = ()
+        self.tparams, self.tvar = (), {}
+
+    def ty(self, t): return tstr(subst(self.tvar, t))
 
     def h(self, name):
         if name in self.memo: return self.memo[name]
         if name in self.stack: return None
         self.stack.append(name)
         fn = self.mod.fns[name]
+        outer = self.tparams, self.tvar
         self.tparams = getattr(fn, "type_params", []) or []
+        # type parameters are positional, like params: renaming T to U keeps the hash
+        self.tvar = {tp: ("Var", f"$t{i}") for i, tp in enumerate(self.tparams)}
         sc = {p: f"$p{i}" for i, (p, _) in enumerate(fn.params)}
         effs = sorted(fn.effects)
         ft = getattr(fn, "fail_type", None)
         if "fail" in fn.effects and ft and ft != "Str":
             effs = [e for e in effs if e != "fail"] + [f"fail:{tstr(ft)}"]
-        canon = ["fn", [tstr(t) for _, t in fn.params], tstr(fn.ret), effs,
-                 [self.c(r, sc, name) for r in fn.requires],
-                 [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
-                 self.c(fn.body, sc, name)]
+        try:
+            canon = ["fn", [self.ty(t) for _, t in fn.params], self.ty(fn.ret), effs,
+                     [self.c(r, sc, name) for r in fn.requires],
+                     [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
+                     self.c(fn.body, sc, name)]
+        finally:
+            self.tparams, self.tvar = outer  # hashing a callee must not leak its type parameters
         self.stack.pop()
         d = "#" + hashlib.sha256(json.dumps(canon).encode()).hexdigest()[:12]
         self.memo[name] = d
@@ -1558,6 +1653,7 @@ class Hasher:
 
     def c(self, e, sc, me):
         if isinstance(e, bool): return ["b", e]
+        if isinstance(e, U64): return ["u", int(e)]
         if isinstance(e, int): return ["i", e]
         if isinstance(e, float): return ["f", repr(e)]
         if isinstance(e, Str): return ["s", str(e)]
@@ -1573,7 +1669,7 @@ class Hasher:
         if h == "with-resource":
             sc2 = {**sc, e[1]: f"$l{len(sc)}"}
             return ["with-resource", self.c(e[2], sc, me), self.c(e[3], sc2, me), self.c(e[4], sc2, me)]
-        if h == "nil": return ["nil", tstr(parse_type(e[1], "", self.tparams))]
+        if h == "nil": return ["nil", self.ty(parse_type(e[1], "", self.tparams))]
         if h == "lambda":
             sc2 = dict(sc)
             for n in e[1]: sc2[n] = f"$l{len(sc2)}"
@@ -1585,7 +1681,7 @@ class Hasher:
         if h == "loop":
             lvars, cl = loop_parts(e, "")
             sc2 = dict(sc)
-            inits = [["_" if t == "_" else tstr(parse_type(t, "")), self.c(init, sc, me)] for _, t, init, _ in lvars]
+            inits = [["_" if t == "_" else self.ty(parse_type(t, "", self.tparams)), self.c(init, sc, me)] for _, t, init, _ in lvars]
             for n, _, _, _ in lvars: sc2[n] = f"$l{len(sc2)}"
             g = lambda k, scope: [self.c(x, scope, me) for x in cl.get(k, (0, []))[1]]
             sc3, withs = dict(sc2), []
@@ -1621,6 +1717,7 @@ class Hasher:
 def gen(t, rnd, depth=0):
     if t == "File": return None  # io functions are skipped by property testing
     if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
+    if t == "U64": return U64(rnd.choice([0, 1, 2, _M64, 2**63, rnd.randint(0, 1000), rnd.getrandbits(64)]))
     if t == "Float": return rnd.choice([0.0, 1.0, -1.0, 0.5, -0.5, rnd.uniform(-10, 10), rnd.uniform(-1000, 1000)])
     if t == "Bool": return rnd.random() < 0.5
     if t == "Str":
@@ -1690,6 +1787,8 @@ def _shrink_list(v):
 def shrink_value(t, v):
     """Structurally smaller candidates for a counterexample value of type t."""
     if t == "Int": yield from _shrink_int(v)
+    elif t == "U64":
+        if v: yield from (U64(0), U64(v // 2), U64(v - 1))
     elif t == "Bool": yield not v
     elif t == "Str": yield from _shrink_str(v)
     elif t == "Unit": return
@@ -2091,7 +2190,7 @@ def _aff(e, varset, lenvars=None, obl=None):
     the runtime preconditions of partial operations (slice bounds) are appended to it as boolean
     expressions; a caller claiming "proved" must discharge them."""
     lenvars = lenvars or {}
-    if isinstance(e, bool):
+    if isinstance(e, (bool, U64)):  # U64 arithmetic wraps: outside linear integer arithmetic
         return None
     if isinstance(e, int):
         return (e, {})
@@ -2852,6 +2951,7 @@ INFIX = {"+": "+", "-": "-", "*": "*", "div": "/", "mod": "%", "<": "<", "<=": "
 def rx(e):
     if isinstance(e, bool): return "true" if e else "false"
     if isinstance(e, Str): return ax_quote(e)
+    if isinstance(e, U64): return f"{int(e)}u64"
     if not isinstance(e, list): return str(e)
     h = e[0]
     if h in INFIX: return "(" + f" {INFIX[h]} ".join(rx(x) for x in e[1:]) + ")"
@@ -2859,7 +2959,7 @@ def rx(e):
     if h == "if": return f"({rx(e[2])} if {rx(e[1])} else {rx(e[3])})"
     if h == "let": return f"(let {e[1]} = {rx(e[2])} in {rx(e[3])})"
     if h == "list": return "[" + ", ".join(rx(x) for x in e[1:]) + "]"
-    if h == "nil": return f"[]: {tstr(parse_type(e[1], ''))}"
+    if h == "nil": return f"[]: {_type_text(e[1])}"
     if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
     if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
     if h == "lambda":
@@ -2897,7 +2997,7 @@ def rs(e, ind, tail, out):
         rs(e[-1], ind, tail, out)
     elif isinstance(e, list) and e and e[0] == "loop":
         lvars, cl = loop_parts(e, "")
-        out.append(f"{pad}loop " + ", ".join((f"{n} = " if t == "_" else f"{n}: {tstr(parse_type(t, ''))} = ") + strip(rx(i))
+        out.append(f"{pad}loop " + ", ".join((f"{n} = " if t == "_" else f"{n}: {_type_text(t)} = ") + strip(rx(i))
                                              for n, t, i, _ in lvars) + ":")
         for inv in cl.get("invariant", (0, []))[1]: out.append(f"{pad}    invariant {strip(rx(inv))}")
         out.append(f"{pad}    decreases {strip(rx(cl['decreases'][1][0]))}")
@@ -2914,6 +3014,13 @@ def rs(e, ind, tail, out):
         out.append(f"{pad}fail {rx(e[1])}")
     else:
         out.append(f"{pad}{'return ' if tail else ''}{strip(rx(e))}")
+
+
+def _type_text(t):
+    """A type for display. A generic function's type parameter is not a known type outside its
+    function, and its S-expression already reads the same, e.g. (List T)."""
+    try: return tstr(parse_type(t, ""))
+    except AxError: return show(t)
 
 
 def render(mod):

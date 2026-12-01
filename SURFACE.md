@@ -40,7 +40,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
 
-Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
+Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `U64` (unsigned 64-bit, wrapping like C's `uint64_t`; literals `123u64`, `0xffu64`; convert with `to_u64(n)` / `to_int(u)`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
 `Option<T>`, and declared types. Comments: `// ...`.
 
 ## Statements (inside `{ }`, one per line or separated by `;`)
@@ -94,7 +94,7 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 |---|---|
 | `+ - *` | Int or Float arithmetic; `+` also concatenates strings and lists |
 | `/ %` | Division and remainder **truncating toward zero** for Int (like Rust/C); `/` is real division for Float. Floor versions: `div(a, b)`, `mod(a, b)`. Int→Float: `to_float(n)` |
-| `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63) |
+| `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63; a left shift that overflows 64 bits is an error in compiled code, like `*`) |
 | `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
 | `&& \|\| !` | Boolean logic (short-circuit) |
 | `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
@@ -109,6 +109,8 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `\|x\| x * 2`, `\|acc, x\| acc + x`, `\|x\| { ... }` | Lambdas: only as the last argument of `map`, `filter`, `fold`, `any`, `all`, `count`, `position` |
 | `forall i in a..b: cond`, `exists i in a..b: cond` | Quantifiers (mainly for contracts) |
 | `result` | The return value, inside `ensures` |
+
+Binary operators, tightest first (as in Rust and Python): `* / %`, then `+ -`, then `&`, `^`, `|`, then the comparisons, then `&&`, then `||`. So `a + b & 255` is `(a + b) & 255`, and `x & 1 == 0` is `(x & 1) == 0` (unlike C, where `==` binds tighter than `&`).
 
 ### Named arguments
 

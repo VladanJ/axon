@@ -6,7 +6,7 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, RESERVED as CORE_RESERVED
+from axon import Sym, Str, AxError, RESERVED as CORE_RESERVED, u64_literal
 
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
             "test", "requires",
@@ -39,6 +39,9 @@ def err(msg, line, fix=None, code="E_SYNTAX"):
 
 
 # ------------------------------------------------------------------ lexer
+
+_U64_DEC = re.compile(r"\d[\d_]*u64(?![A-Za-z0-9_])")
+
 
 def lex(src):
     toks, i, line, depth = [], 0, 1, 0
@@ -73,10 +76,16 @@ def lex(src):
                           fix='use "..." for strings')
             toks.append(("STR", s, line)); i = j + 1
         elif c.isdigit():
+            u64_at = lambda j: src.startswith("u64", j) and not (j + 3 < len(src) and (src[j + 3].isalnum() or src[j + 3] == "_"))
             if src.startswith("0x", i) or src.startswith("0X", i):
                 j = i + 2
                 while j < len(src) and (src[j] in "0123456789abcdefABCDEF" or src[j] == "_"): j += 1
-                toks.append(("NUM", int(src[i:j].replace("_", ""), 16), line)); i = j
+                if u64_at(j):
+                    toks.append(("NUM", u64_literal(src[i:j], line, "E_SYNTAX"), line)); i = j + 3
+                else:
+                    toks.append(("NUM", int(src[i:j].replace("_", ""), 16), line)); i = j
+            elif (m := _U64_DEC.match(src, i)):
+                toks.append(("NUM", u64_literal(m.group(0)[:-3], line, "E_SYNTAX"), line)); i += len(m.group(0))
             else:
                 j = i
                 while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
@@ -327,7 +336,9 @@ class Parser:
             return ("quant", q, v, a, b, body, ln)
         return self.binary(0)
 
-    PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("&", "^", "|"), ("*", "/", "%")]
+    # Rust/Python levels: bitwise ops bind looser than arithmetic and tighter than comparisons, so
+    # `a + b & 255` is `(a + b) & 255` and `x & 1 == 0` is `(x & 1) == 0`.
+    PREC = [("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("|",), ("^",), ("&",), ("+", "-"), ("*", "/", "%")]
 
     def binary(self, lvl):
         if lvl == len(self.PREC): return self.unary()

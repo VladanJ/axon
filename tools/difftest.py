@@ -15,6 +15,7 @@ def lit(v, t):
     """An Axon runtime value as a Rust expression of type rty(t)."""
     if t == "Int": return f"{v}i64"
     if t == "Float": return f"{repr(v)}f64"
+    if t == "U64": return f"{int(v)}u64"
     if t == "Bool": return "true" if v else "false"
     if t == "Str": return f"Rc::<str>::from({R.rstr(v)})"
     if t == "Unit": return "()"

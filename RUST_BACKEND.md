@@ -26,6 +26,7 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 |---|---|
 | `Int` | `i64`, with `overflow-checks = true` forced in the release profile: overflow **panics**, it never wraps |
 | `Bool`, `Unit` | `bool`, `()` |
+| `U64` | `u64` with `wrapping_add`/`wrapping_sub`/`wrapping_mul`/`wrapping_neg`; `shl`/`shr` via `ax_ushl`/`ax_ushr` (shift count checked, high bits dropped, logical right shift) |
 | `Float` | `f64`; `min`/`max` via `ax_fmin`/`ax_fmax`, which follow Python's `min`/`max` on `NaN` and `-0.0` |
 | `Str` | `Rc<str>` (cheap clone) |
 | `(List T)` | `Rc<Vec<T>>`; inside loops, eligible list variables become a plain `Vec<T>` ("Vec mode", below) |
@@ -41,6 +42,7 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 | `requires` | `ax_check!(cond, "precondition of f violated (caller is to blame): ...")` at entry |
 | `ensures` | `let result = { body }; ax_check!(...); result` |
 | `loop` | `loop { invariants; if until { break result; } measure check; with...; next temporaries; rebind }` |
+| `shl`, `shr` on Int | `ax_shl`/`ax_shr`: the shift count must be in 0..63, and a left shift that loses bits panics like any other i64 overflow (Rust's own `<<` would silently drop them) |
 | `div`, `mod` | `ax_div`, `ax_mod`: **floor** semantics (like Axon), panic on zero divisor |
 | `fdiv` (surface `/`) | Int: `ax_quot` (truncating); Float: `ax_fdiv`, which panics on a zero divisor like the interpreter instead of returning IEEE `inf`/`NaN` |
 | `get` | `ax_get`: bounds-checked, panics with the precondition message |

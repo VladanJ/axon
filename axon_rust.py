@@ -12,7 +12,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 import os
 from axon import (Sym, Str, AxError, TYPES, Hasher, tstr, parse_type, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
-                  HOF, LIB, ctors_of)
+                  HOF, LIB, ctors_of, U64)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -39,6 +39,7 @@ pub trait AxShow {{
     fn show_top(&self) -> String {{ self.show_v() }}
 }}
 impl AxShow for i64 {{ fn show_v(&self) -> String {{ self.to_string() }} }}
+impl AxShow for u64 {{ fn show_v(&self) -> String {{ self.to_string() }} }}
 impl AxShow for bool {{ fn show_v(&self) -> String {{ self.to_string() }} }}
 impl AxShow for f64 {{ fn show_v(&self) -> String {{ ax_show_float(*self) }} }}
 impl AxShow for () {{ fn show_v(&self) -> String {{ "unit".to_string() }} }}
@@ -203,6 +204,45 @@ pub fn ax_fdiv(a: f64, b: f64) -> f64 {{
     if b == 0.0 {{ panic!("precondition of builtin 'fdiv' violated: divisor != 0"); }}
     a / b
 }}
+// Shifts: the interpreter's precondition 0 <= n < 64, and a left shift that loses bits panics like
+// any other i64 overflow (Rust's `<<` only checks n, and would silently drop the high bits).
+#[inline(always)]
+pub fn ax_shl(a: i64, n: i64, name: &str) -> i64 {{
+    if !(0..64).contains(&n) {{ ax_shift_fail(name) }}
+    let r = a << n;
+    if (r >> n) != a {{ panic!("attempt to shift left with overflow"); }}
+    r
+}}
+#[inline(always)]
+pub fn ax_shr(a: i64, n: i64, name: &str) -> i64 {{
+    if !(0..64).contains(&n) {{ ax_shift_fail(name) }}
+    a >> n
+}}
+// U64: C uint64_t semantics. A left shift drops the high bits; right shift is logical.
+#[inline(always)]
+pub fn ax_ushl(a: u64, n: i64, name: &str) -> u64 {{
+    if !(0..64).contains(&n) {{ ax_shift_fail(name) }}
+    a << n
+}}
+#[inline(always)]
+pub fn ax_ushr(a: u64, n: i64, name: &str) -> u64 {{
+    if !(0..64).contains(&n) {{ ax_shift_fail(name) }}
+    a >> n
+}}
+pub fn ax_uquot(a: u64, b: u64) -> u64 {{
+    if b == 0 {{ panic!("precondition of builtin 'quot' violated: divisor != 0"); }}
+    a / b
+}}
+pub fn ax_urem(a: u64, b: u64) -> u64 {{
+    if b == 0 {{ panic!("precondition of builtin 'rem' violated: divisor != 0"); }}
+    a % b
+}}
+pub fn ax_to_int(u: u64) -> i64 {{
+    if u > i64::MAX as u64 {{ panic!("precondition of builtin 'to_int' violated: value <= 9223372036854775807"); }}
+    u as i64
+}}
+#[cold]
+fn ax_shift_fail(name: &str) -> ! {{ panic!("precondition of builtin '{{}}' violated: 0 <= shift < 64", name) }}
 // Python's min/max (keep the first argument unless the second is strictly smaller/larger), not
 // f64::min/max, which drop NaN and may pick either zero.
 pub fn ax_fmin(a: f64, b: f64) -> f64 {{ if b < a {{ b }} else {{ a }} }}
@@ -312,6 +352,7 @@ def ident(n):
 def rty(t):
     if t == "Int": return "i64"
     if t == "Float": return "f64"
+    if t == "U64": return "u64"
     if t == "Bool": return "bool"
     if t == "Str": return "Rc<str>"
     if t == "Unit": return "()"
@@ -322,7 +363,7 @@ def rty(t):
     return t[1]
 
 
-def is_copy(t): return t in ("Int", "Bool", "Unit")
+def is_copy(t): return t in ("Int", "U64", "Bool", "Unit")
 
 
 def is_adt(t): return isinstance(t, tuple) and t[0] == "Adt"
@@ -387,6 +428,7 @@ def vec_friendly(name, e):
 class RustGen:
     def __init__(self, mod):
         self.mod, self.n = mod, 0
+        self.tparams = []
         self.hs = Hasher(mod)
         # List variables currently represented as a plain Vec<T> (inside loops) instead of
         # Rc<Vec<T>>: no refcount checks or double indirection on each get/set.
@@ -430,9 +472,12 @@ class RustGen:
 
     def emit(self, e, env, mv):
         if isinstance(e, bool): return ("true" if e else "false"), "Bool"
+        if isinstance(e, U64): return f"{int(e)}u64", "U64"
         if isinstance(e, int):
             if not -2**63 <= e < 2**63:
-                raise AxError("E_RUST_RANGE", f"integer literal {e} does not fit in i64")
+                raise AxError("E_RUST_RANGE", f"integer literal {e} does not fit in i64",
+                              fix="Int is 64-bit signed in compiled code; for unsigned 64-bit (wrapping) "
+                                  "arithmetic use the U64 type and a u64 literal, e.g. 0xcbf29ce484222325u64")
             return f"{e}i64", "Int"
         if isinstance(e, float): return f"{repr(e)}f64", "Float"
         if isinstance(e, Str): return f"Rc::<str>::from({rstr(e)})", "Str"
@@ -464,7 +509,7 @@ class RustGen:
                 return f"{{ return Err({m}) }}", "Never"
             return f"{{ return Err(AxFail({m}.to_string())) }}", "Never"
         if h == "nil":
-            t = parse_type(e[1], "")
+            t = parse_type(e[1], "", self.tparams)
             return f"Rc::new(Vec::<{rty(t)}>::new())", ("List", t)
         if h == "list":
             items = [E(x) for x in e[1:]]
@@ -502,15 +547,27 @@ class RustGen:
                 return acc[1:], "Str"
         if h in ARITH:
             t = E(e[1])[1]
+            if t == "U64":  # C uint64_t semantics: wrap modulo 2^64
+                op = {"+": "add", "-": "sub", "*": "mul"}[h]
+                acc = E(e[1])[0]
+                for x in e[2:]: acc = f"({acc}).wrapping_{op}({E(x)[0]})"
+                return acc, "U64"
             return "(" + f" {h} ".join(E(x)[0] for x in e[1:]) + ")", t
-        if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
+        if h in ("quot", "rem"):
+            (a, t), (b, _) = E(e[1]), E(e[2])
+            if t == "U64": return f"ax_u{h}({a}, {b})", "U64"
+            return f"ax_{h}({a}, {b})", "Int"
         if h == "fdiv":
             (a, t), (b, _) = E(e[1]), E(e[2])
             if t == "Float": return f"ax_fdiv({a}, {b})", "Float"
+            if t == "U64": return f"ax_uquot({a}, {b})", "U64"
             return f"ax_quot({a}, {b})", "Int"
         if h == "to_float": return f"({E(e[1])[0]} as f64)", "Float"
+        if h == "to_u64": return f"({E(e[1])[0]} as u64)", "U64"  # two's complement: modulo 2^64
+        if h == "to_int": return f"ax_to_int({E(e[1])[0]})", "Int"
         if h == "neg":
             (c, t) = E(e[1])
+            if t == "U64": return f"({c}).wrapping_neg()", "U64"
             return f"(-{c})", t
         if h == "last":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
@@ -527,10 +584,16 @@ class RustGen:
             return f"ax_pop({xs})", t
         if h in PARTIAL: return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h in CMP: return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Bool"
-        if h in ("&", "|", "^", "<<", ">>"): return f"({E(e[1])[0]} {h} {E(e[2])[0]})", "Int"
-        if h == "shl": return f"({E(e[1])[0]} << {E(e[2])[0]})", "Int"
-        if h == "shr": return f"({E(e[1])[0]} >> {E(e[2])[0]})", "Int"
-        if h == "~": return f"(!{E(e[1])[0]})", "Int"
+        if h in ("&", "|", "^"):
+            (a, t), (b, _) = E(e[1]), E(e[2])
+            return f"({a} {h} {b})", t
+        if h in ("<<", "shl", ">>", "shr"):
+            (a, t), (n, _) = E(e[1]), E(e[2])
+            op = ("u" if t == "U64" else "") + ("shl" if h in ("<<", "shl") else "shr")
+            return f"ax_{op}({a}, {n}, {rstr(str(h))})", t
+        if h == "~":
+            (a, t) = E(e[1])
+            return f"(!{a})", t
         if h == "=":
             (a, _), (b, _) = self.ref(e[1], env, mv), self.ref(e[2], env, mv)
             return f"({a} == {b})", "Bool"
@@ -657,7 +720,7 @@ class RustGen:
         lines = ["{"]
         env2, unboxed = dict(env), set()
         for (n, t, init, _), nx in zip(lvars, nexts):
-            ty = self.emit(init, env, mv)[1] if t == "_" else parse_type(t, "")
+            ty = self.emit(init, env, mv)[1] if t == "_" else parse_type(t, "", self.tparams)
             if unboxable(n, ty, nx):
                 unboxed.add(n)
                 lines.append(f"let mut {ident(n)}: Vec<{rty(ty[1])}> = {self.emit_vec(init, env, mv)[0]};")
@@ -768,6 +831,7 @@ class RustGen:
                 + ", ".join(arms) + " } }\n}\n")
 
     def emit_fn(self, fn):
+        self.tparams = getattr(fn, "type_params", []) or []
         env = dict(fn.params)
         failing = "fail" in fn.effects
         self.cur_fail_type = getattr(fn, "fail_type", None)

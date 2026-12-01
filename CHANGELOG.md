@@ -4,6 +4,44 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.58: a `U64` type, sound generics, checked shifts, Rust/Python operator precedence
+
+Closes the items still open after the v0.24–v0.50 and v0.52–v0.56 reviews.
+
+- **`U64`**, an unsigned 64-bit integer with C `uint64_t` semantics: `+ - *`, unary minus, bitwise
+  operators and left shifts wrap modulo 2^64; right shift is logical; `/` `%` and comparisons are
+  unsigned. Literals carry a suffix (`0xcbf29ce484222325u64`); `to_u64` (modulo 2^64) and `to_int`
+  (requires ≤ 2^63−1) convert. The interpreter computes it exactly; Rust emits `u64` with
+  `wrapping_*` operations. **`checksum.axs` (FNV-1a 64) and `stbds.axs` / `stbds_hash.axs` (the
+  stb_ds hash) are rewritten with it** — before, they masked unbounded Ints with
+  `& 0xFFFF_FFFF_FFFF_FFFF`, which compiled Rust (i64) could not represent, so they never
+  transpiled. They now compile, pass `cargo test`, and match the interpreter (difftest: 320 / 160 /
+  640 cases); the published test vectors are unchanged. `tools/pyoracle.py` gains a `checksum`
+  oracle (zlib CRC-32/Adler-32 and a reference FNV-1a).
+- **Generics** (from v0.33–v0.35):
+  - Type variables of a callee are renamed apart at each call: `f<T>` calling `wrap<T>(xs)` was
+    rejected with "(List T) does not match T".
+  - A caller's own type parameters are rigid: `f<T>(x: T)` calling `first<A>(xs: List<A>)` with
+    `x` is now an error (unification used to bind `T := List A`).
+  - The Comparable constraint propagates through a caller's type parameter (`top<U>` calling a
+    comparing `biggest<T>` was rejected outright), and is inferred to a fixpoint before checking, so
+    it no longer depends on declaration order (a caller declared first could instantiate a
+    comparing generic at `Bool`).
+  - The hasher restores the type parameters after hashing a callee (a valid program failed `check`
+    with "unknown type T") and hashes type parameters by position, so renaming `T` keeps the hash.
+    This changes the hash of generic functions and their callers once.
+  - Typed loop variables and `(nil T)` in generic functions work in the checker, `render` and the
+    Rust backend.
+- **Shifts**: in compiled code an Int left shift that loses bits now panics like any other i64
+  overflow — Rust's `<<` only checks the shift count, so `shl(1 << 24, 40)` silently gave 0 in Rust
+  and 2^64 in the interpreter. The shift count precondition (0..63) panics with the interpreter's
+  message.
+- **Operator precedence** now follows Rust and Python: `* / %` > `+ -` > `&` > `^` > `|` >
+  comparisons. Before, `& ^ |` bound tighter than `+ -`, so `a + b & 255` was `a + (b & 255)` — a trap
+  when porting C. No example's meaning changed (all mixed expressions were parenthesized; verified by
+  parsing every example both ways).
+- `E_RUST_RANGE` suggests `U64`; README no longer claims `codes`/`text` are not builtins.
+
 ## v0.57: fixes from the v0.52–v0.56 review
 
 Strings (the v0.56 rope):

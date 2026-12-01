@@ -11,10 +11,11 @@ reference. These back the "0 mismatches" claims made for the ports:
               coded exactly once, prefix-free codes.
   regex       regex_match vs re.fullmatch, on random patterns from the supported subset (literals,
               '.', classes with ranges/negation, * + ? quantifiers, ^ and $ anchors).
+  checksum    crc32 / adler32 vs zlib, fnv1a (U64) vs a reference FNV-1a 64 over random byte strings.
 
 usage: python3 tools/pyoracle.py [--cases N] [--seed S] [ORACLE...]   (default: all oracles)
 """
-import sys, os, math, statistics, heapq, re, random, json, argparse
+import sys, os, math, statistics, heapq, re, random, json, argparse, zlib
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
@@ -112,7 +113,27 @@ def oracle_regex(rnd, cases):
     return {"cases": cases, "mismatches": mism}
 
 
-ORACLES = {"math_stats": oracle_math_stats, "huffman": oracle_huffman, "regex": oracle_regex}
+def _fnv1a64(data):
+    h = 0xcbf29ce484222325
+    for b in data: h = ((h ^ b) * 0x100000001b3) % 2**64
+    return h
+
+
+def oracle_checksum(rnd, cases):
+    mod = load("checksum.axs")
+    mism = []
+    for _ in range(cases):
+        data = bytes(rnd.getrandbits(8) for _ in range(rnd.randint(0, 64)))
+        xs = list(data)
+        for fn, want in (("crc32", zlib.crc32(data)), ("adler32", zlib.adler32(data)), ("fnv1a", _fnv1a64(data))):
+            got = A.Interp(mod).call(fn, [xs])
+            if got != want:
+                mism.append({"fn": fn, "input": data.hex(), "axon": int(got), "python": want})
+    return {"cases": 3 * cases, "mismatches": mism}
+
+
+ORACLES = {"math_stats": oracle_math_stats, "huffman": oracle_huffman, "regex": oracle_regex,
+           "checksum": oracle_checksum}
 
 
 def main(argv):

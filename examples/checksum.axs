@@ -28,12 +28,12 @@ fn adler_acc(bytes: List<Int>, i: Int, s1: Int, s2: Int) -> Int {
     }
 }
 
-// ---- FNV-1a 64-bit ----
-fn fnv1a(bytes: List<Int>) -> Int { fnv_acc(bytes, 0, 0xcbf29ce484222325) }
+// ---- FNV-1a 64-bit (U64: wrapping arithmetic modulo 2^64, like the C reference's uint64_t) ----
+fn fnv1a(bytes: List<Int>) -> U64 { fnv_acc(bytes, 0, 0xcbf29ce484222325u64) }
 
-fn fnv_acc(bytes: List<Int>, i: Int, h: Int) -> Int {
+fn fnv_acc(bytes: List<Int>, i: Int, h: U64) -> U64 {
     if i >= bytes.len() { h }
-    else { fnv_acc(bytes, i + 1, ((h ^ bytes[i]) & 0xffffffffffffffff) * 0x100000001b3 & 0xffffffffffffffff) }
+    else { fnv_acc(bytes, i + 1, (h ^ to_u64(bytes[i])) * 0x100000001b3u64) }
 }
 
 test crc32_empty: crc32([]) == 0
@@ -41,5 +41,5 @@ test crc32_hello: crc32(codes("hello")) == 907060870
 test crc32_world: crc32(codes("The quick brown fox jumps over the lazy dog")) == 1095738169
 test adler32_empty: adler32([]) == 1
 test adler32_hello: adler32(codes("hello")) == 103547413
-test fnv1a_empty: fnv1a([]) == 0xcbf29ce484222325
-test fnv1a_hello: fnv1a(codes("hello")) == 0xa430d84680aabd0b
+test fnv1a_empty: fnv1a([]) == 0xcbf29ce484222325u64
+test fnv1a_hello: fnv1a(codes("hello")) == 0xa430d84680aabd0bu64

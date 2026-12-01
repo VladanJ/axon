@@ -35,7 +35,7 @@
 
 ## 3. Types
 
-`Int | Float | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Float | U64 | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `U64` is an unsigned 64-bit integer with C `uint64_t` semantics: `+ - *`, `neg`, bitwise operators and left shifts wrap modulo 2^64, right shift is logical, and `quot`/`rem`/`fdiv` are unsigned — identical in the interpreter and compiled code (`u64` with wrapping operations). Its literals carry a suffix: `123u64`, `0xcbf29ce484222325u64` (0 to 2^64−1). `U64` and `Int` never mix implicitly; convert with `to_u64`/`to_int`. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -49,13 +49,13 @@
 - A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
 - The named-argument rule (§4.2) applies to constructors exactly as to functions.
 - Values compare structurally with `=` and print as `(Node (Leaf) 7 (Leaf))`.
-- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`Str` is `E_TYPE`.
+- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`U64`/`Str` is `E_TYPE`.
 
 ## 4. Expressions
 
 | Form | Type rule | Notes |
 |---|---|---|
-| literal / `unit` | Int, Bool, Str / Unit | |
+| literal / `unit` | Int, Float, U64 (`123u64`), Bool, Str / Unit | |
 | `NAME` | type of binding | params, `let` locals, loop vars, match binders, `result` (in `ensures` only) |
 | `(if C T E)` | C:Bool, T and E same type | Both branches mandatory |
 | `(let NAME V BODY)` | type of BODY | One binding; shadowing is an error |
@@ -77,18 +77,20 @@
 
 | Name | Signature | Precondition | Effect |
 |---|---|---|---|
-| `+` | Int Int Int... → Int; Float Float... → Float; Str Str... → Str; (List T) (List T)... → (List T) | | Variadic (2+): adds Ints/Floats, concatenates strings/lists |
-| `*` | Int Int Int... → Int; Float Float... → Float | | Variadic (2 or more) |
-| `-` | Int Int → Int; Float Float → Float | | |
+| `+` | Int Int Int... → Int; Float Float... → Float; U64 U64... → U64 (wrapping); Str Str... → Str; (List T) (List T)... → (List T) | | Variadic (2+): adds Ints/Floats, concatenates strings/lists |
+| `*` | Int Int Int... → Int; Float Float... → Float; U64 U64... → U64 (wrapping) | | Variadic (2 or more) |
+| `-` | Int Int → Int; Float Float → Float; U64 U64 → U64 (wrapping) | | |
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
-| `quot rem` | Int Int → Int (truncating, like C/Rust) | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
-| `fdiv` | Int Int → Int (truncating); Float Float → Float (real division) | divisor ≠ 0 | Surface `/`; `(fdiv 7 2)` = 3, `(fdiv 7.0 2.0)` = 3.5 |
+| `quot rem` | Int Int → Int (truncating, like C/Rust); U64 U64 → U64 | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
+| `fdiv` | Int Int → Int (truncating); U64 U64 → U64; Float Float → Float (real division) | divisor ≠ 0 | Surface `/`; `(fdiv 7 2)` = 3, `(fdiv 7.0 2.0)` = 3.5 |
 | `to_float` | Int → Float | \|n\| < 2^1024 | `(to_float 3)` = 3.0; rounds to nearest. The precondition only matters for the interpreter's unbounded Int (a 64-bit Int always fits) |
-| `neg` | Int → Int; Float → Float | | Unary minus; surface `-x` |
-| `& \| ^ << >>` | Int Int → Int | | Bitwise and / or / xor / shift-left / shift-right. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
-| `~` | Int → Int | | Bitwise not |
+| `neg` | Int → Int; Float → Float; U64 → U64 (wrapping) | | Unary minus; surface `-x` |
+| `to_u64` | Int → U64 | | Modulo 2^64, like C's `(uint64_t)` cast: `(to_u64 -1)` = 18446744073709551615u64 |
+| `to_int` | U64 → Int | value ≤ 2^63−1 | |
+| `& \| ^ << >>` | Int Int → Int; U64 U64 → U64 (shifts: U64 Int → U64) | shift count in 0..63 | Bitwise and / or / xor / shift-left / shift-right. An Int left shift is multiplication by 2^n (an overflow error in compiled code, like `*`); a U64 left shift drops the high bits and its right shift is logical. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
+| `~` | Int → Int; U64 → U64 | | Bitwise not |
 | `shl shr` | Int Int → Int | 0 ≤ shift < 64 | Surface names for `<<`/`>>` |
-| `< <= > >=` | Int Int → Bool; Float Float → Bool; Str Str → Bool | | |
+| `< <= > >=` | Int Int → Bool; Float Float → Bool; U64 U64 → Bool (unsigned); Str Str → Bool | | |
 | `=` | T T → Bool | | |
 | `and`, `or` | Bool Bool Bool... → Bool | | Variadic (2 or more), short-circuit |
 | `not` | Bool → Bool | | |
@@ -109,7 +111,7 @@
 | `text` | (List Int) → Str | every element a Unicode scalar value | A string from a list of code points (inverse of `codes`) |
 | `str-index-of` | Str Str → (List Int) | | Code-point index of the first occurrence, or empty |
 | `str-trim` | Str → Str | | Removes leading/trailing U+0020 spaces only |
-| `min`, `max` | Int Int → Int; Float Float → Float | | `(min a b)` is `b` if `b < a`, else `a` (`max` likewise with `>`), so a `NaN` or `-0.0` argument gives the same result in the interpreter and compiled code |
+| `min`, `max` | Int Int → Int; Float Float → Float; U64 U64 → U64 | | `(min a b)` is `b` if `b < a`, else `a` (`max` likewise with `>`), so a `NaN` or `-0.0` argument gives the same result in the interpreter and compiled code |
 | `str-len` | Str → Int | | Length in Unicode code points |
 | `str-code` | Str Int → Int | 0 ≤ i < str-len | Code point at index i |
 | `str-char` | Str Int → Str | 0 ≤ i < str-len | One-character string at index i |
@@ -258,7 +260,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
-| `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` |
+| `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` (use `U64` and a `u64` literal for unsigned 64-bit values) |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
 | `W_SLOW` | A property-test case or function exceeded its time limit |

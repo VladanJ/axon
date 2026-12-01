@@ -153,7 +153,7 @@ Content hashing (`dedup.ax`): `max-of(a,b)` and `bigger(left,right)` have the sa
 
 This prototype demonstrates the *shape* of the idea, not a production language. The main deliberate shortcuts:
 
-- The Rust backend maps `Int` to `i64` (overflow panics), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
+- The Rust backend maps `Int` to `i64` (overflow panics) and `U64` to `u64` (wrapping, for hashes and checksums), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
 - Contracts are verified by **property testing plus runtime checks**, and — for the linear-integer
   fragment — a **symbolic prover** (`prove` proves unbounded-`Int` functions by Fourier–Motzkin over
   affine forms). A full SMT backend (non-linear arithmetic, Str/List theories) is the intended next
@@ -175,8 +175,6 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   effective in loops since v0.57), so renderers that append in a loop are O(n), not O(n²): 40,000
   appends take 0.9 s instead of 8.3 s, 200,000 take 4.2 s instead of 230 s. The Rust backend still
   copies per `concat`, so compiled string building remains quadratic.
-- The string↔code-point bridge (`codes`/`text`) is not a builtin; three example modules hand-roll
-  the same helper. It is a candidate for a future builtin, not yet added.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
 - Mutual recursion falls back to name-based hashing.
 
