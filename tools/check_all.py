@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""The Axon regression gate (ToDo Task 0, ground rule G3).
+
+Runs every check in one place and summarizes as JSON. Exit code 0 iff everything that should pass
+does. Files named `*buggy*` and `prove_soundness.axs` are *expected* to fail `test` (planted bugs /
+wrong contracts); anything else failing is a regression.
+
+Steps (full mode):
+  1. `test`   every example (normalized JSON)
+  2. `prove`  every example (summary per file)
+  3. `hash`   every example
+  4. `tools/adversarial.py`  (no violations)
+  5. `tools/pyoracle.py`     (0 mismatches)
+  6. `tools/difftest.py`     (interpreter vs Rust) on every transpilable example
+  7. `cargo test`            on every transpilable crate
+
+usage: python3 tools/check_all.py [--quick] [--difftest-cases N] [--skip-cargo] [--baseline REV] [--json]
+"""
+import argparse, glob, json, os, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(ROOT)
+
+EXPECTED_FAIL = ("buggy", "prove_soundness")
+
+
+def examples():
+    return sorted(glob.glob("examples/*.ax") + glob.glob("examples/*.axs"))
+
+
+def transpilable():
+    return [p for p in examples() if os.path.basename(p) != "buggy.ax"]
+
+
+# Examples whose difftest hangs on an exponential function (fib) — the P2-5 slowness, not yet fixed.
+DIFFTEST_EXCLUDE = ("ffi.ax", "toolkit.axs")
+
+
+def difftest_list():
+    return [p for p in transpilable() if os.path.basename(p) not in DIFFTEST_EXCLUDE]
+
+
+def is_expected_fail(path):
+    b = os.path.basename(path)
+    return any(s in b for s in EXPECTED_FAIL)
+
+
+def sh(cmd, cwd=None, timeout=3600):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return -1, "", f"TIMEOUT after {timeout}s"
+
+
+def last_json(stdout):
+    lines = stdout.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].lstrip().startswith("{"):
+            try:
+                return json.loads("\n".join(lines[i:]))
+            except json.JSONDecodeError:
+                continue
+    return None
+
+
+def run(cmd, cwd=None, timeout=3600):
+    rc, out, err = sh(cmd, cwd=cwd, timeout=timeout)
+    return rc, last_json(out) or last_json(err) or {}
+
+
+def norm(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--difftest-cases", type=int, default=20)
+    ap.add_argument("--skip-cargo", action="store_true")
+    ap.add_argument("--baseline", metavar="REV")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+
+    t0 = time.time()
+    report, failures = {"steps": {}}, []
+
+    # 1. test
+    tests = {}
+    for p in examples():
+        rc, j = run(["python3", "axon.py", "test", p])
+        tests[os.path.basename(p)] = {"ok": j.get("ok", False), "summary": j.get("summary", "parse error")}
+    unexpected = sorted(b for b, t in tests.items() if not t["ok"] and not is_expected_fail(b))
+    expected = sorted(b for b, t in tests.items() if not t["ok"] and is_expected_fail(b))
+    report["steps"]["test"] = {
+        "total": len(tests), "passed": sum(t["ok"] for t in tests.values()),
+        "expected_failures": expected, "unexpected_failures": unexpected,
+        "per_file": {b: norm(t) for b, t in tests.items()},
+    }
+    failures += [f"test failed: {b}" for b in unexpected]
+
+    # 2. prove
+    prove = {}
+    for p in examples():
+        rc, j = run(["python3", "axon.py", "prove", p])
+        prove[os.path.basename(p)] = j.get("summary", "parse error")
+    report["steps"]["prove"] = {"per_file": prove}
+
+    # 3. hash
+    hsh = {}
+    for p in examples():
+        rc, j = run(["python3", "axon.py", "hash", p])
+        hsh[os.path.basename(p)] = j.get("hashes", {})
+    report["steps"]["hash"] = {"per_file": hsh}
+
+    # 4. adversarial
+    rc, adv = run(["python3", "tools/adversarial.py"])
+    report["steps"]["adversarial"] = {"summary": adv.get("summary"), "violations": len(adv.get("violations", []))}
+    if not adv.get("ok", False):
+        failures.append(f"adversarial: {adv.get('summary')}")
+
+    # 5. pyoracle
+    rc, pyo = run(["python3", "tools/pyoracle.py"])
+    report["steps"]["pyoracle"] = {"summary": pyo.get("summary"), "ok": pyo.get("ok", False)}
+    if not pyo.get("ok", False):
+        failures.append(f"pyoracle: {pyo.get('summary')}")
+
+    # 6+7. difftest + cargo test
+    report["steps"]["difftest"] = {"per_file": {}, "mismatch_count": 0, "cases": 0}
+    report["steps"]["cargo_test"] = {"per_file": {}, "failures": []}
+    if not a.quick:
+        for p in difftest_list():
+            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=300)
+            b = os.path.basename(p)
+            mism = len(j.get("mismatches", []))
+            report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1}
+            report["steps"]["difftest"]["mismatch_count"] += mism
+            report["steps"]["difftest"]["cases"] += j.get("cases", 0)
+            if rc == -1:
+                failures.append(f"difftest: {b} timed out")
+            elif not j.get("ok", False):
+                failures.append(f"difftest: {b}")
+        if not a.skip_cargo:
+            for p in transpilable():
+                b = os.path.basename(p)
+                with tempfile.TemporaryDirectory() as d:
+                    rc, _ = run(["python3", "axon.py", "rust", p, d], timeout=300)
+                    if rc == 0:
+                        rc2, _ = run(["cargo", "test", "-q"], cwd=d, timeout=300)
+                        ok = rc2 == 0
+                    else:
+                        ok = False
+                report["steps"]["cargo_test"]["per_file"][b] = {"ok": ok}
+                if not ok and not is_expected_fail(b):
+                    failures.append(f"cargo test: {b}")
+
+    # 8. baseline diff
+    if a.baseline:
+        base = run_baseline(a.baseline)
+        report["baseline"] = a.baseline
+        report["baseline_diff"] = diff_summaries(report, base)
+
+    report["elapsed_seconds"] = round(time.time() - t0, 1)
+    report["ok"] = not failures
+    report["failures"] = failures
+    report["summary"] = (f"FAIL ({len(failures)}): {'; '.join(failures[:5])}" if failures else
+                         f"OK: all steps green in {report['elapsed_seconds']}s")
+
+    if a.json:
+        print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))
+    else:
+        print(report["summary"])
+        s = report["steps"]["test"]
+        print(f"  test:        {s['passed']}/{s['total']} passed"
+              + (f", expected fail: {', '.join(s['expected_failures'])}" if s["expected_failures"] else "")
+              + (f", UNEXPECTED: {', '.join(s['unexpected_failures'])}" if s["unexpected_failures"] else ""))
+        print(f"  adversarial: {report['steps']['adversarial']['summary']}")
+        print(f"  pyoracle:    {report['steps']['pyoracle']['summary']}")
+        d = report["steps"]["difftest"]
+        if d["per_file"]:
+            print(f"  difftest:    {len(d['per_file'])} files, {d['cases']} cases, {d['mismatch_count']} mismatches")
+        c = report["steps"]["cargo_test"]
+        if c["per_file"]:
+            fails = [b for b, v in c["per_file"].items() if not v["ok"]]
+            print(f"  cargo test:  {len(c['per_file'])} crates" + (f", FAIL: {', '.join(fails)}" if fails else ", all pass"))
+    return 1 if failures else 0
+
+
+def run_baseline(rev):
+    """Run test/prove/hash in a git worktree of `rev`; return {'test','prove','hash'}."""
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", d, rev], check=True, capture_output=True)
+        tests, prove, hsh = {}, {}, {}
+        for p in examples():
+            rc, j = run(["python3", "axon.py", "test", p], cwd=d)
+            tests[os.path.basename(p)] = {"ok": j.get("ok", False)}
+            rc, j = run(["python3", "axon.py", "prove", p], cwd=d)
+            prove[os.path.basename(p)] = j.get("summary", "parse error")
+            rc, j = run(["python3", "axon.py", "hash", p], cwd=d)
+            hsh[os.path.basename(p)] = j.get("hashes", {})
+        subprocess.run(["git", "worktree", "remove", "--force", d], capture_output=True)
+    return {"test": tests, "prove": prove, "hash": hsh}
+
+
+def diff_summaries(cur, base):
+    out = {"hash_changes": [], "test_changes": [], "prove_changes": []}
+    for f in cur["steps"]["hash"]["per_file"]:
+        if f in base["hash"] and base["hash"][f] != cur["steps"]["hash"]["per_file"][f]:
+            out["hash_changes"].append(f)
+    for f in cur["steps"]["test"]["per_file"]:
+        cur_ok = json.loads(cur["steps"]["test"]["per_file"][f])["ok"]
+        if f in base["test"] and base["test"][f]["ok"] != cur_ok:
+            out["test_changes"].append(f)
+    for f in cur["steps"]["prove"]["per_file"]:
+        if f in base["prove"] and base["prove"][f] != cur["steps"]["prove"]["per_file"][f]:
+            out["prove_changes"].append(f)
+    return out
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

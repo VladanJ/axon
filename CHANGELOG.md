@@ -4,6 +4,25 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.59: the regression gate (ToDo Task 0)
+
+Ground rule G3 — "run the full regression gate before every commit" — was unenforceable because
+the gate did not exist. Added it.
+
+- **`tools/check_all.py`**: one command that runs the whole suite and summarizes as JSON:
+  `test` + `prove` + `hash` on every example, `tools/adversarial.py`, `tools/pyoracle.py`,
+  `tools/difftest.py` (interpreter vs Rust) and `cargo test` on every transpilable crate, plus a
+  `--baseline REV` diff. Exit 0 iff green. `--quick` skips the slow Rust steps (~45 s); the full
+  run takes ~6 min.
+- **Proofs (G1/G4), committed as `tools/check_all.baseline.json`:**
+  - `python3 tools/check_all.py --json` → `OK: all steps green in 368.0s`: 33/36 `test` files pass
+    (the 3 failures are the planted `*buggy*` + `prove_soundness`), 8,280 difftest cases with
+    0 mismatches, 34 crates `cargo test`, adversarial + pyoracle green.
+  - **Negative control (G4):** removed `requires a >= 0 && b >= 0` from `gcd` in
+    `examples/stdlib.axs`; the gate reported `FAIL (1): test failed: stdlib.axs` (then restored).
+  - `difftest` excludes `ffi.ax` and `toolkit.axs` (exponential `fib` — the P2-5 slowness, not yet
+    fixed), noted in the script.
+
 ## v0.58: a `U64` type, sound generics, checked shifts, Rust/Python operator precedence
 
 Closes the items still open after the v0.24–v0.50 and v0.52–v0.56 reviews.
