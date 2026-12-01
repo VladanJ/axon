@@ -4,6 +4,17 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.61: prover completeness suite (ToDo P0-1, part 2)
+
+- **`examples/prove_complete.axs`**: **30 true contracts** — linear integer arithmetic, list length,
+  string length, string order, structural induction (recursion with termination), plus loops, `U64`,
+  `Float` and an `Option` `match` (the last four are outside the current fragment and honestly report
+  "unbounded"). `prove` → **21 proved / 9 unbounded / 0 refuted**; `test` finds 0 counterexamples
+  (every contract is genuinely true). `examples/symbolic.axs` still proves its 11 (no regression).
+- `tools/check_all.py` now hard-asserts both suites: `prove_soundness.axs` must report "0 proved",
+  and `prove_complete.axs` must report at least 20 proved. The adversarial oracle now cross-checks
+  all 36 symbolic proofs (including the 21 new ones) — 0 violations.
+
 ## v0.60: must-not-prove suite extended to 41 (ToDo P0-1, first part)
 
 The SMT backend itself needs `z3` (not installed here), so P0-1 is being done in testable parts. This

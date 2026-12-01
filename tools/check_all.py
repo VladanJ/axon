@@ -16,7 +16,7 @@ Steps (full mode):
 
 usage: python3 tools/check_all.py [--quick] [--difftest-cases N] [--skip-cargo] [--baseline REV] [--json]
 """
-import argparse, glob, json, os, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -105,6 +105,12 @@ def main(argv):
         rc, j = run(["python3", "axon.py", "prove", p])
         prove[os.path.basename(p)] = j.get("summary", "parse error")
     report["steps"]["prove"] = {"per_file": prove}
+    # P0-1 hard assertions: the must-not-prove and completeness suites.
+    if "0 proved" not in prove.get("prove_soundness.axs", ""):
+        failures.append(f"prove_soundness.axs: {prove.get('prove_soundness.axs')}")
+    m = re.search(r"(\d+) proved", prove.get("prove_complete.axs", ""))
+    if m and int(m.group(1)) < 20:
+        failures.append(f"prove_complete.axs: {prove.get('prove_complete.axs')}")
 
     # 3. hash
     hsh = {}
