@@ -4,6 +4,62 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.57: fixes from the v0.52–v0.56 review
+
+Strings (the v0.56 rope):
+
+- **`show` of a concatenated string returned it quoted** (critical): `show("a" + "b")` was
+  `"\"ab\""` (length 4) in the interpreter but `"ab"` in compiled Rust, because a `Rope` failed the
+  `isinstance(..., str)` check and went through the value printer. The same leak crashed `open(dir +
+  "/f")` with `E_INTERNAL` (Python's `open` rejects a `Rope`). Ropes are now flattened at the builtin
+  boundary: only `+`, `concat`, `len`, `push`, `cons` and `set` see a rope; every other builtin gets a
+  plain string.
+- **Deep ropes hit the recursion limit**: flattening was recursive, so a `fold` appending ≥ ~50,000
+  pieces — which worked in v0.55 — failed with `E_DEPTH`. Flattening is now iterative.
+- **The rope did not speed up loops**, contrary to the v0.56 claim: loops rendered every loop variable
+  for diagnostics on *every iteration* (and calls rendered their arguments on every call), which
+  flattened the rope and cost O(size) per step anyway. Diagnostics now keep references (values are
+  immutable) and render only on failure. Appending 8-character pieces in a `while` loop: 40,000 appends
+  8.3 s → 0.9 s, 200,000 appends 230 s → 4.2 s (unchanged by v0.56 alone: 8.1 s / 235 s).
+
+Floats (v0.53):
+
+- **Division by zero diverged between backends**: the interpreter enforces `fdiv`'s `divisor != 0`
+  precondition, but Rust emitted a bare `a / b` and returned `inf`/`NaN`. It now calls `ax_fdiv`,
+  which panics with the same message.
+- **`min`/`max` diverged on `NaN` and `-0.0`**: Rust used `f64::min`/`max` (which drop a `NaN`) while
+  the interpreter uses Python's `min`/`max`. Rust now emits `ax_fmin`/`ax_fmax` with Python's rule
+  (keep the first argument unless the second is strictly smaller/larger).
+- **Core syntax read `inf`, `nan`, `infinity` (any case) as Float literals**, because it fell back to
+  Python's `float()`; such names failed to load. Float literals now follow the surface grammar. A
+  literal that overflows to infinity (`1e999`) is a syntax error in both syntaxes — before, Rust got
+  `inff64` and failed to compile.
+- `to_float` of an Int beyond the Float range (interpreter only; i64 always fits) was an `E_INTERNAL`
+  `OverflowError`; it is now `E_REQUIRES`.
+- `Float` satisfies the Comparable constraint of generic functions (it was rejected with Int/Str only).
+- SPEC claimed interpreter floats are "arbitrary precision via Python"; they are IEEE binary64, the
+  same as `f64`.
+
+Tooling and identity:
+
+- **Hashes restored**: lowering `-x` to `(neg x)` and `/` to `(fdiv a b)` in v0.53 silently changed 31
+  function hashes. The hasher now canonicalizes them to `(- 0 x)` / `(quot a b)` (identical meaning
+  for Int; the Float spellings of those are type errors, so no collisions); every function that
+  existed in v0.52 has its v0.52 hash again.
+- Mutation testing mutates `(neg x)` to `x` again (lost when `-x` stopped being `(- 0 x)`).
+- **Generic functions now transpile to Rust**: since v0.33 they were emitted without their type
+  parameters (`examples/stdlib.axs`: 56 compile errors). They get `<T: Clone + PartialEq + Debug +
+  AxShow>`, plus `PartialOrd` for compared parameters; stdlib's 24 unit tests pass under `cargo test`.
+- `tools/difftest.py`: generic functions are exercised at `Int`; each call runs under
+  `catch_unwind`, so one panic no longer aborts the run, and i64 overflow (the documented limit of
+  compiled Int) is counted separately; output is split on `\n` only — `splitlines()` also split on
+  `\x1d`, `\x85`, `\u2028`, ..., which caused all 10 "mismatches" in `utf8`.
+- **`tools/pyoracle.py`**: the Python-stdlib oracles behind the v0.53–v0.55 "0 mismatches" claims,
+  now committed — `math_stats` vs `math`/`statistics`, `huffman` vs a `heapq` reference, `regex` vs
+  `re.fullmatch`.
+- Regression tests: `examples/toolkit.axs` (`show_concat`, `show_concat_len`, `deep_fold_concat`),
+  `examples/math_stats.axs` (`min_nan_first`, `min_nan_second`, `max_zeros`).
+
 ## v0.56: a rope for string building (O(n²) → O(n))
 
 The friction flagged since the very first md4c rewrite: immutable strings turned renderers' in-place
@@ -13,7 +69,8 @@ buffer writes into concatenation, and `acc + x` in a loop is quadratic.
   tree node instead of copying, and it materializes to a plain `str` on demand (len / indexing /
   comparison / `show` / `codes` / any LIB or string builtin). The recursive renderer pattern —
   `piece + rest` in `md4c_text`, `json`, `csv`, `huffman` — is now **O(n)**. Measured **319×** faster
-  than forced-copy `str + str` at 40,000 pieces.
+  than forced-copy `str + str` at 40,000 pieces. *(Correction, v0.57: this did not hold for Axon programs — loops and calls
+  flattened the rope on every step for diagnostics; see v0.57 for the fix and real measurements.)*
 - Scope note: this is the *interpreter*; the Rust backend still emits `ax_concat` (`format!`), which
   copies per concat, so compiled string building remains quadratic — a separate, larger change.
 

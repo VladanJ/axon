@@ -26,11 +26,13 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 |---|---|
 | `Int` | `i64`, with `overflow-checks = true` forced in the release profile: overflow **panics**, it never wraps |
 | `Bool`, `Unit` | `bool`, `()` |
+| `Float` | `f64`; `min`/`max` via `ax_fmin`/`ax_fmax`, which follow Python's `min`/`max` on `NaN` and `-0.0` |
 | `Str` | `Rc<str>` (cheap clone) |
 | `(List T)` | `Rc<Vec<T>>`; inside loops, eligible list variables become a plain `Vec<T>` ("Vec mode", below) |
 | `(type T (C (f X))...)` | `#[derive(Clone, Debug, PartialEq)] enum T { C(X), ... }`; fields of declared types are `Rc<...>`, so recursive types work |
 | constructor call (positional or named) | `T::C(args...)` in declaration order |
 | `match` | `match &x { T::C(b) => { let b = b.clone(); ... } }`: exhaustive in Rust too, no `_` arm generated |
+| generic `fn f<T>` | `pub fn f<T: Clone + PartialEq + Debug + AxShow>`, plus `PartialOrd` when `T` carries the Comparable constraint; call sites are inferred |
 | `fn` with `(effects)` or `(effects io)` | `pub fn f(...) -> R`; `io` is erased (`print` → `println!`) |
 | `fn` with `(effects fail)` | `pub fn f(...) -> Result<R, AxFail>`; calls to it get `?`; `(fail msg)` → `return Err(AxFail(msg))` |
 | `fn` with `(effects (fail T))` | `pub fn f(...) -> Result<R, T>` (T is the declared enum); `(fail v)` → `return Err(v)`; calls get `?` |
@@ -40,6 +42,7 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 | `ensures` | `let result = { body }; ax_check!(...); result` |
 | `loop` | `loop { invariants; if until { break result; } measure check; with...; next temporaries; rebind }` |
 | `div`, `mod` | `ax_div`, `ax_mod`: **floor** semantics (like Axon), panic on zero divisor |
+| `fdiv` (surface `/`) | Int: `ax_quot` (truncating); Float: `ax_fdiv`, which panics on a zero divisor like the interpreter instead of returning IEEE `inf`/`NaN` |
 | `get` | `ax_get`: bounds-checked, panics with the precondition message |
 | `push`, `set` | `ax_push`, `ax_set`: `Rc::make_mut`, in place when uniquely owned; `ax_vpush`, `ax_vset` on Vec-mode variables (see below) |
 | `(test name e)` | `#[test] fn t_name() -> Result<(), AxFail> { assert!(e); Ok(()) }` |

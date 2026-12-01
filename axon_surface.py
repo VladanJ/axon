@@ -93,6 +93,9 @@ def lex(src):
                         j = k
                         while j < len(src) and src[j].isdigit(): j += 1
                 val = src[i:j].replace("_", "")
+                if is_float and float(val) in (float("inf"), float("-inf")):
+                    raise err(f"float literal {src[i:j]} is out of range (beyond ±1.8e308)", line,
+                              fix="use a finite literal")
                 toks.append(("NUM", float(val) if is_float else int(val), line)); i = j
         elif c.isalpha() or c == "_":
             j = i

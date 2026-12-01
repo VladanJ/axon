@@ -27,7 +27,21 @@ class AxFail(Exception):
 
 # ---------------------------------------------------------------- parsing
 
-def _atom(w):
+# Float literal grammar, same as the surface lexer: digits with a fraction and/or an exponent. Python's
+# float() alone would also accept identifiers such as `inf`, `nan` or `Infinity`.
+_FLOAT_RE = re.compile(r"[+-]?\d[\d_]*(\.\d[\d_]*([eE][+-]?\d+)?|[eE][+-]?\d+)")
+
+
+def _float_literal(text, line=None):
+    """The value of a float literal; a literal that rounds to infinity is a syntax error."""
+    v = float(text.replace("_", ""))
+    if v in (float("inf"), float("-inf")):
+        raise AxError("E_PARSE", f"float literal {text} is out of range (beyond ±1.8e308)", line=line,
+                      fix="use a finite literal")
+    return v
+
+
+def _atom(w, line=None):
     if w == "true": return True
     if w == "false": return False
     if w.startswith("0x") or w.startswith("0X"):
@@ -35,8 +49,7 @@ def _atom(w):
         except ValueError: return Sym(w)
     try: return int(w)
     except ValueError:
-        try: return float(w)
-        except ValueError: return Sym(w)
+        return _float_literal(w, line) if _FLOAT_RE.fullmatch(w) else Sym(w)
 
 
 def tokenize(src):
@@ -60,7 +73,7 @@ def tokenize(src):
         else:
             j = i
             while j < len(src) and not src[j].isspace() and src[j] not in '();"': j += 1
-            toks.append((_atom(src[i:j]), line)); i = j
+            toks.append((_atom(src[i:j], line), line)); i = j
     return toks
 
 
@@ -189,15 +202,21 @@ class Rope:
 
 
 def _collect(r, out):
-    """Flatten a rope into `out` in order."""
-    if isinstance(r, Rope):
-        if r._flat is not None:
-            out.append(r._flat)
+    """Flatten a rope into `out` in order. Iterative: a rope built by appending in a fold is as deep
+    as the number of appends, far beyond the recursion limit."""
+    stack = [r]
+    while stack:
+        x = stack.pop()
+        if not isinstance(x, Rope):
+            out.append(x)
+        elif x._flat is not None:
+            out.append(x._flat)
         else:
-            _collect(r._l, out)
-            _collect(r._r, out)
-    else:
-        out.append(r)
+            stack.append(x._r)
+            stack.append(x._l)
+
+
+_ROPE_OK = {"+", "concat", "len", "push", "cons", "set"}  # builtins that may receive a Rope unflattened
 
 
 def _flat(v):
@@ -1052,9 +1071,9 @@ class Checker:
                     b = sub.get(v)
                     if b is None:
                         self.compared.add(v)  # still unbound: the current function compares v too
-                    elif b not in ("Int", "Str"):
+                    elif b not in ("Int", "Float", "Str"):
                         raise AxError("E_TYPE", f"'{h}' compares its type parameter '{v}' ({tstr(b)}); "
-                                                "only Int and Str are comparable", path)
+                                                "only Int, Float and Str are comparable", path)
             return ret, U(effs, {k: path for k in ceffs})
         for i, a in enumerate(args, 1):
             if is_kw(a):
@@ -1347,6 +1366,8 @@ class Interp:
             if h == "unwrap_or": return a[0].fields[0] if a[0].ctor == "Some" else a[1]
             if h == "is_some": return a[0].ctor == "Some"
             if h == "is_none": return a[0].ctor == "None"
+        if h not in _ROPE_OK:  # every other builtin sees plain str (isinstance checks, Python APIs)
+            a = [x._flatten() if isinstance(x, Rope) else x for x in a]
         if h in ARITH:
             if h == "+" and a and isinstance(a[0], (str, Rope)):
                 return functools.reduce(lambda x, y: Rope(x, y), a)
@@ -1385,7 +1406,11 @@ class Interp:
                 raise AxError("E_REQUIRES", "precondition of builtin 'fdiv' violated: divisor != 0", path,
                               args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
             return a[0] / a[1] if isinstance(a[0], float) else _trunc_div(a[0], a[1])
-        if h == "to_float": return float(a[0])
+        if h == "to_float":
+            try: return float(a[0])
+            except OverflowError:  # only reachable with the interpreter's unbounded Int; i64 always fits
+                raise AxError("E_REQUIRES", "precondition of builtin 'to_float' violated: |n| < 2^1024", path,
+                              args=[dshow(a[0])], fix="the Int is too large to be represented as a Float")
         if h == "neg": return -a[0]
         if h in PARTIAL:
             if a[1] == 0:
@@ -1442,22 +1467,26 @@ class Interp:
         wi, ws = cl.get("with", (0, []))
         ni, nexts = cl["next"]
         ri, (res,) = cl["result"]
-        state = lambda: {str(n): dshow(env2[n]) for n, _, _, _ in lvars}
-        prev, prev_state, step = None, None, 0
+        # Diagnostics keep *references* (values are immutable) and are rendered only on failure:
+        # rendering every step is O(size) per iteration and flattens ropes, making appends O(n²).
+        snap = lambda: {str(n): env2[n] for n, _, _, _ in lvars}
+        render = lambda s: None if s is None else {k: dshow(v) for k, v in s.items()}
+        prev, prev_snap, step = None, None, 0
         while True:
             for k, inv in enumerate(invs, 1):
                 if not self.ev(inv, env2, f"{path}/{ii}/{k}"):
                     raise AxError("E_INVARIANT", f"loop invariant violated: {src_of(inv)}", f"{path}/{ii}/{k}",
-                                  iteration=step, state=state(), previous_state=prev_state,
+                                  iteration=step, state=render(snap()), previous_state=render(prev_snap),
                                   fix="fix the initial values" if step == 0 else "fix (next ...) or the invariant")
             if self.ev(until, env2, f"{path}/{ui}/1"): return self.ev(res, env2, f"{path}/{ri}/1")
             m = self.ev(dec, env2, f"{path}/{di}/1")
             if m < 0 or (prev is not None and m >= prev):
                 why = f"is negative ({m})" if m < 0 else f"did not decrease ({prev} -> {m})"
                 raise AxError("E_DECREASES", f"loop measure {src_of(dec)} {why}: the loop may not terminate",
-                              f"{path}/{di}/1", iteration=step, state=state(), previous_state=prev_state,
+                              f"{path}/{di}/1", iteration=step, state=render(snap()),
+                              previous_state=render(prev_snap),
                               fix="make (next ...) make progress, or fix the measure / until condition")
-            prev, prev_state = m, state()
+            prev, prev_snap = m, snap()
             env3 = dict(env2)
             for k, (wn, wx) in enumerate(ws, 1): env3[wn] = self.ev(wx, env3, f"{path}/{wi}/{k}/1")
             new = [self.ev(nx, env3, f"{path}/{ni}/{k}") for k, nx in enumerate(nexts, 1)]
@@ -1467,19 +1496,20 @@ class Interp:
     def call(self, name, args, site="<entry>"):
         fn = self.mod.fns[name]
         env = {p: v for (p, _), v in zip(fn.params, args)}
-        shown = {p: dshow(v) for p, v in env.items()}
+        params = dict(env)
+        shown = lambda: {p: dshow(v) for p, v in params.items()}  # rendered only on failure
         for i, r in enumerate(fn.requires):
             if not self.ev(r, env, f"fn:{name}/requires[{i}]"):
                 raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {src_of(r)}", site,
-                              callee=f"fn:{name}/requires[{i}]", args=shown,
+                              callee=f"fn:{name}/requires[{i}]", args=shown(),
                               fix="the caller must establish this condition")
         self.depth += 1
-        self.stack.append((name, shown))
+        self.stack.append((name, params))
         if self.depth > self.MAX_DEPTH:
             # Blame the function that dominates the stack, not the one that happened to hit the limit.
             names = [n for n, _ in self.stack]
             culprit = max(set(names), key=names.count)
-            recent = [a for n, a in self.stack if n == culprit][-3:]
+            recent = [{p: dshow(v) for p, v in a.items()} for n, a in self.stack if n == culprit][-3:]
             raise AxError("E_DEPTH", f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep",
                           f"fn:{culprit}", recent_calls=recent,
                           fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
@@ -1490,7 +1520,7 @@ class Interp:
         for i, r in enumerate(fn.ensures):
             if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
                 raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {src_of(r)}",
-                              f"fn:{name}/ensures[{i}]", args=shown, result=dshow(res),
+                              f"fn:{name}/ensures[{i}]", args=shown(), result=dshow(res),
                               fix="the function body is wrong, or the contract is")
         return res
 
@@ -1532,6 +1562,11 @@ class Hasher:
         if isinstance(e, float): return ["f", repr(e)]
         if isinstance(e, Str): return ["s", str(e)]
         if isinstance(e, Sym): return sc.get(e, str(e))
+        # v0.53 lowers surface `-x` to (neg x) and `/` to (fdiv a b); for Int these mean exactly the
+        # former (- 0 x) and (quot a b), so hash them as such. The Float forms of those spellings
+        # are type errors, so no two valid programs share a hash.
+        if e[0] == "neg" and len(e) == 2: e = [Sym("-"), 0, e[1]]
+        elif e[0] == "fdiv": e = [Sym("quot")] + e[1:]
         h = e[0]
         if h == "let":
             return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
@@ -2744,6 +2779,7 @@ def mutants(e, p):
             m = [Sym(r)] + e[1:]
             yield p, f"{snip(e)} -> {snip(m)}", m
     if h == "=": yield p, f"{snip(e)} -> (not ...)", [Sym("not"), e]
+    if h == "neg" and len(e) == 2: yield p, f"{snip(e)} -> {snip(e[1])}", e[1]  # drop the negation
     if h == "if": yield p, f"{snip(e)}: swap then/else", [e[0], e[1], e[3], e[2]]
     if h in ("invariant", "decreases", "nil"): return
     for i in range(1, len(e)):

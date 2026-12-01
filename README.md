@@ -14,7 +14,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
 | [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
-| [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, benchmark |
+| [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [tools/pyoracle.py](./tools/pyoracle.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, Python-stdlib differential oracles, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
 | [CASE_STUDY.md](./CASE_STUDY.md) | A legacy date/text module rewritten in Axon: check → test → prove → mutate → equivalence oracle, and what 5k lines would need |
@@ -163,16 +163,18 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
   *values* — lambdas work only as the final argument of `map filter fold any all count position`.
   Iteration uses a verified `loop` form; there is no mutation.
-- A `Float` type (v0.53, 64-bit in compiled code) with polymorphic arithmetic and `to_float`; `prove` is
-  still integer-only, so float contracts report "unbounded" rather than being verified.
+- A `Float` type (v0.53, 64-bit IEEE-754 in both the interpreter and compiled code) with polymorphic
+  arithmetic and `to_float`; `prove` is still integer-only, so float contracts report "unbounded"
+  rather than being verified.
 - Mutation testing can't recognize equivalent mutants; the author judges survivors.
 - The md4c rewrite (`examples/md4c_text.axs`) is exact on its 83-construct corpus, but differential
   fuzzing against the compiled md4c found escaping bugs (single quotes, backslashes, URLs) that are
   now fixed; ~26/400 fuzz inputs still diverge on deeper CommonMark rules (nested-paren URLs,
   empty/nested code spans, block-level HTML, tables, some list/emphasis edge cases). See REWRITE.md.
-- Strings are immutable, but concatenation (`s1 + s2`) now builds a **rope** in the interpreter (v0.56),
-  so renderers that append in a loop are O(n), not O(n²). The Rust backend still copies per `concat`,
-  so compiled string building remains quadratic.
+- Strings are immutable, but concatenation (`s1 + s2`) now builds a **rope** in the interpreter (v0.56;
+  effective in loops since v0.57), so renderers that append in a loop are O(n), not O(n²): 40,000
+  appends take 0.9 s instead of 8.3 s, 200,000 take 4.2 s instead of 230 s. The Rust backend still
+  copies per `concat`, so compiled string building remains quadratic.
 - The string↔code-point bridge (`codes`/`text`) is not a builtin; three example modules hand-roll
   the same helper. It is a candidate for a future builtin, not yet added.
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.

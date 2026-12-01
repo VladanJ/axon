@@ -36,10 +36,13 @@ def main():
     rnd, cases = random.Random(1), []
     for fn in mod.fns.values():
         if fn.effects or fn.name not in good: continue  # pure functions only
+        # a generic function is exercised at Int (comparable, so every Comparable constraint holds)
+        inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
+        ptypes = [A.subst(inst, t) for _, t in fn.params]
         tries = 0
         while sum(1 for c in cases if c[0] == fn.name) < n and tries < n * 50:
             tries += 1
-            args = [A.gen(t, rnd) for _, t in fn.params]
+            args = [A.gen(t, rnd) for t in ptypes]
             it = A.Interp(mod)
             env = {p: v for (p, _), v in zip(fn.params, args)}
             try:
@@ -47,28 +50,42 @@ def main():
                 expected = A.vshow(it.call(fn.name, args))
             except (A.AxError, A.AxFail):
                 continue
-            cases.append((fn.name, args, expected))
+            cases.append((fn.name, args, expected, ptypes))
     with tempfile.TemporaryDirectory() as d:
         info = R.transpile(mod, d)
         os.makedirs(os.path.join(d, "src", "bin"))
-        lines = [f"use {info['crate']}::*;", "use std::rc::Rc;", "fn main() {"]
-        for name, args, _ in cases:
-            fn = mod.fns[name]
-            call = f"{R.ident(name)}(" + ", ".join(lit(a, t) for a, (_, t) in zip(args, fn.params)) + ")"
-            lines.append(f'    println!("{{}}", {call}.show_v());')
+        # Each call is isolated: a panic prints a marker line instead of ending the run.
+        lines = [f"use {info['crate']}::*;", "use std::rc::Rc;",
+                 "fn ax_diff_case(f: impl FnOnce() -> String + std::panic::UnwindSafe) {",
+                 "    match std::panic::catch_unwind(f) {",
+                 "        Ok(s) => println!(\"{}\", s),",
+                 "        Err(e) => println!(\"<panic: {}>\", e.downcast_ref::<String>().cloned()",
+                 "            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default().replace('\\n', \" \")),",
+                 "    }",
+                 "}",
+                 "fn main() {", "    std::panic::set_hook(Box::new(|_| {}));"]
+        for name, args, _, ptypes in cases:
+            call = f"{R.ident(name)}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"
+            lines.append(f'    ax_diff_case(|| {call}.show_v());')
         lines.append("}")
         with open(os.path.join(d, "src", "bin", "axon_diff.rs"), "w") as f: f.write("\n".join(lines))
         run = subprocess.run(["cargo", "run", "-q", "--release", "--bin", "axon_diff"], cwd=d,
-                             capture_output=True, text=True)
+                             capture_output=True)
         if run.returncode != 0:
-            print(json.dumps({"ok": False, "stage": "cargo", "stderr": run.stderr[-3000:]})); return 1
-        got = run.stdout.splitlines()
+            print(json.dumps({"ok": False, "stage": "cargo", "stderr": run.stderr.decode(errors="replace")[-3000:]}))
+            return 1
+        # One value per line: `show` escapes \n, but splitlines() and text mode's universal newlines
+        # also break on \r, \x1c-\x1e, \x85, \u2028..., which can appear raw inside a shown string.
+        got = run.stdout.decode("utf-8").split("\n")[:-1]
+    # The interpreter's Int is unbounded while compiled code uses i64 and panics on overflow (the
+    # documented limit), so those cases are counted separately; any other difference is a mismatch.
+    overflow = [c[0] for c, g in zip(cases, got) if g.startswith("<panic: attempt to") and "overflow" in g]
     mism = [{"fn": c[0], "args": [A.vshow(a) for a in c[1]], "axon": c[2], "rust": g}
-            for c, g in zip(cases, got) if c[2] != g]
+            for c, g in zip(cases, got) if c[2] != g and not (g.startswith("<panic: attempt to") and "overflow" in g)]
     per_fn = {}
     for c in cases: per_fn[c[0]] = per_fn.get(c[0], 0) + 1
     print(json.dumps({"ok": not mism and len(got) == len(cases), "cases": len(cases),
-                      "per_function": per_fn, "mismatches": mism[:10]}, indent=2))
+                      "per_function": per_fn, "i64_overflow": len(overflow), "mismatches": mism[:10]}, indent=2))
     return 0 if not mism else 1
 
 

@@ -156,3 +156,8 @@ test roman_2024: int_to_roman(2024) == "MMXXIV"
 test to_base_255: to_base(255, 16) == "ff"
 test word_count: word_count("  a   bb c ") == 3
 test checksum_abc: checksum("abc") == 294 % 256
+// `+` on strings builds a rope in the interpreter (v0.56): builtins must see a plain string, and a
+// rope as deep as a long fold must still flatten (v0.57 regressions)
+test show_concat: show("ab" + "cd") == "abcd"
+test show_concat_len: show("a" + "b").len() == 2
+test deep_fold_concat: range(60000).fold("", |acc, x| acc + "x")[59999] == "x"

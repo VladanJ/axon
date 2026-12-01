@@ -35,7 +35,7 @@
 
 ## 3. Types
 
-`Int | Float | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float in compiled code, arbitrary precision via Python in the interpreter. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Float | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -49,7 +49,7 @@
 - A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
 - The named-argument rule (§4.2) applies to constructors exactly as to functions.
 - Values compare structurally with `=` and print as `(Node (Leaf) 7 (Leaf))`.
-- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Str` is `E_TYPE`.
+- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`Str` is `E_TYPE`.
 
 ## 4. Expressions
 
@@ -83,7 +83,7 @@
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
 | `quot rem` | Int Int → Int (truncating, like C/Rust) | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
 | `fdiv` | Int Int → Int (truncating); Float Float → Float (real division) | divisor ≠ 0 | Surface `/`; `(fdiv 7 2)` = 3, `(fdiv 7.0 2.0)` = 3.5 |
-| `to_float` | Int → Float | | `(to_float 3)` = 3.0 |
+| `to_float` | Int → Float | \|n\| < 2^1024 | `(to_float 3)` = 3.0; rounds to nearest. The precondition only matters for the interpreter's unbounded Int (a 64-bit Int always fits) |
 | `neg` | Int → Int; Float → Float | | Unary minus; surface `-x` |
 | `& \| ^ << >>` | Int Int → Int | | Bitwise and / or / xor / shift-left / shift-right. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
 | `~` | Int → Int | | Bitwise not |
@@ -109,7 +109,7 @@
 | `text` | (List Int) → Str | every element a Unicode scalar value | A string from a list of code points (inverse of `codes`) |
 | `str-index-of` | Str Str → (List Int) | | Code-point index of the first occurrence, or empty |
 | `str-trim` | Str → Str | | Removes leading/trailing U+0020 spaces only |
-| `min`, `max` | Int Int → Int | | |
+| `min`, `max` | Int Int → Int; Float Float → Float | | `(min a b)` is `b` if `b < a`, else `a` (`max` likewise with `>`), so a `NaN` or `-0.0` argument gives the same result in the interpreter and compiled code |
 | `str-len` | Str → Int | | Length in Unicode code points |
 | `str-code` | Str Int → Int | 0 ≤ i < str-len | Code point at index i |
 | `str-char` | Str Int → Str | 0 ≤ i < str-len | One-character string at index i |

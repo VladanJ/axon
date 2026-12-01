@@ -40,7 +40,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
 
-Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit, e.g. `3.14`, `1e-5`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
+Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
 `Option<T>`, and declared types. Comments: `// ...`.
 
 ## Statements (inside `{ }`, one per line or separated by `;`)

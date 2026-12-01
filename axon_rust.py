@@ -198,6 +198,15 @@ pub fn ax_quot(a: i64, b: i64) -> i64 {{
     if b == 0 {{ panic!("precondition of builtin 'quot' violated: divisor != 0"); }}
     a / b  // Rust division truncates toward zero
 }}
+pub fn ax_fdiv(a: f64, b: f64) -> f64 {{
+    // same precondition as the interpreter: IEEE would silently give inf/NaN
+    if b == 0.0 {{ panic!("precondition of builtin 'fdiv' violated: divisor != 0"); }}
+    a / b
+}}
+// Python's min/max (keep the first argument unless the second is strictly smaller/larger), not
+// f64::min/max, which drop NaN and may pick either zero.
+pub fn ax_fmin(a: f64, b: f64) -> f64 {{ if b < a {{ b }} else {{ a }} }}
+pub fn ax_fmax(a: f64, b: f64) -> f64 {{ if b > a {{ b }} else {{ a }} }}
 pub fn ax_rem(a: i64, b: i64) -> i64 {{
     if b == 0 {{ panic!("precondition of builtin 'rem' violated: divisor != 0"); }}
     a % b
@@ -497,7 +506,7 @@ class RustGen:
         if h in ("quot", "rem"): return f"ax_{h}({E(e[1])[0]}, {E(e[2])[0]})", "Int"
         if h == "fdiv":
             (a, t), (b, _) = E(e[1]), E(e[2])
-            if t == "Float": return f"({a} / {b})", "Float"
+            if t == "Float": return f"ax_fdiv({a}, {b})", "Float"
             return f"ax_quot({a}, {b})", "Int"
         if h == "to_float": return f"({E(e[1])[0]} as f64)", "Float"
         if h == "neg":
@@ -555,7 +564,7 @@ class RustGen:
         if h == "range": return f"ax_range({E(e[1])[0]})", ("List", "Int")
         if h in ("min", "max"):
             (a, t), (b, _) = E(e[1]), E(e[2])
-            if t == "Float": return f"({a}).{h}({b})", "Float"
+            if t == "Float": return f"ax_f{h}({a}, {b})", "Float"
             return f"std::cmp::{h}({a}, {b})", "Int"
         if h in STR_BUILTINS:
             argt, ret = STR_BUILTINS[h][0], STR_BUILTINS[h][1]
@@ -768,7 +777,11 @@ class RustGen:
         err = "AxFail"
         if failing and self.cur_fail_type and self.cur_fail_type != "Str":
             err = rty(self.cur_fail_type)
-        sig = (f"pub fn {ident(fn.name)}(" + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)
+        compared = getattr(fn, "compared", set())  # recorded by the checker (the Comparable constraint)
+        tps = [f"{tp}: Clone + PartialEq + std::fmt::Debug + AxShow" + (" + PartialOrd" if tp in compared else "")
+               for tp in getattr(fn, "type_params", [])]
+        sig = (f"pub fn {ident(fn.name)}" + (f"<{', '.join(tps)}>" if tps else "") + "("
+               + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)
                + ") -> " + (f"Result<{ret}, {err}>" if failing else ret))
         out = [f"/// {fn.doc}"] if fn.doc else []
         effs = " ".join(sorted(fn.effects)) or "pure"
