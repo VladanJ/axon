@@ -73,3 +73,137 @@ requires x >= 0
 ensures result == x * 2
 { x * 2 + 1 }
 
+
+// ---- partial operations: a builtin's precondition must not be silently ignored ----
+fn first(xs: List<Int>) -> Int
+ensures result == 0
+{ xs[0] }
+
+fn half(x: Int) -> Int
+ensures result == x
+{ quot(x, 2) }
+
+fn rem7(x: Int) -> Int
+ensures result == x
+{ x % 7 }
+
+fn last_el(xs: List<Int>) -> Int
+ensures result == 0
+{ xs[xs.len() - 1] }
+
+fn drop_len(xs: List<Int>) -> Int
+ensures result == xs.len()
+{ xs.slice(1, xs.len()).len() }
+
+fn half_f(x: Float) -> Float
+ensures result == x
+{ x / 2.0 }
+
+fn pop_head(xs: List<Int>) -> Int
+ensures result == xs.len()
+{ pop(xs).len() }
+
+// ---- strings ----
+fn bad_str_len(s: Str) -> Int
+ensures result == 0
+{ s.len() }
+
+fn bad_str_eq(s: Str) -> Bool
+ensures result
+{ s == "x" }
+
+fn bad_cat_len(s: Str, t: Str) -> Int
+ensures result == s.len()
+{ (s + t).len() }
+
+// ---- lists ----
+fn bad_len(xs: List<Int>) -> Int
+ensures result == 0
+{ xs.len() }
+
+fn bad_rev_len(xs: List<Int>) -> Int
+ensures result == xs.len() - 1
+{ xs.len() }
+
+// ---- U64 wraparound ----
+fn u64_add_wrap(a: U64, b: U64) -> U64
+ensures result >= a
+{ a + b }
+
+// ---- Float ----
+fn bad_float_neg(x: Float) -> Float
+ensures result == x
+{ neg(x) }
+
+fn bad_float_cmp(x: Float) -> Bool
+ensures result
+{ x >= 0.0 }
+
+// ---- generics ----
+fn bad_gen_id<T>(x: T) -> T
+ensures result != x
+{ x }
+
+// ---- Option / sum type ----
+type Opt = A(v: Int) | B(v: Int)
+
+fn bad_opt(o: Opt) -> Int
+ensures result == 0
+{ match o { A(n) => n, B(n) => n } }
+
+// ---- recursion: wrong step, wrong postcondition, and non-termination ----
+fn dec_to_zero(n: Int) -> Int
+requires n >= 0
+ensures result == n
+{ if n == 0 { 0 } else { dec_to_zero(n - 1) } }
+
+fn wrong_len_rec(xs: List<Int>) -> Int
+ensures result == xs.len() - 1
+{ if xs.len() == 0 { 0 } else { 1 + wrong_len_rec(xs.slice(1, xs.len())) } }
+
+fn no_termination(n: Int) -> Int
+ensures result == 0
+{ no_termination(n + 1) }
+
+// ---- loops with a wrong postcondition ----
+fn bad_loop(n: Int) -> Int
+requires n >= 0
+ensures result == n + 1
+{ var i = 0; while i < n { i = i + 1 }; i }
+
+fn bad_loop2(n: Int) -> Int
+requires n >= 0
+ensures result == 0
+{ var i = 0; while i < n { i = i + 1 }; i }
+
+// ---- arithmetic / builtins ----
+fn bad_min(x: Int, y: Int) -> Int
+requires x <= y
+ensures result == y
+{ x }
+
+fn bad_abs(x: Int) -> Int
+ensures result == x
+{ abs(x) }
+
+fn bad_to_float(n: Int) -> Float
+ensures result == to_float(n)
+{ to_float(n) + 1.0 }
+
+fn tail_sum(xs: List<Int>) -> Int
+ensures result == 0
+{ if xs.len() == 0 { 0 } else { xs[0] + tail_sum(xs.slice(1, xs.len())) } }
+
+fn bad_sort_len(xs: List<Int>) -> Int
+ensures result == 0
+{ sort(xs).len() }
+
+// concrete bad identity: the generic bad_gen_id<T> above is property-tested only through its
+// instantiations; this non-generic version is the one the property tester refutes directly.
+fn bad_id(x: Int) -> Int
+ensures result != x
+{ x }
+
+fn bad_max2(x: Int, y: Int) -> Int
+ensures result < x
+{ if x > y { x } else { y } }

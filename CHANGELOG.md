@@ -4,6 +4,21 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.60: must-not-prove suite extended to 41 (ToDo P0-1, first part)
+
+The SMT backend itself needs `z3` (not installed here), so P0-1 is being done in testable parts. This
+part is the **must-not-prove suite**, the soundness oracle that guards the provers.
+
+- **`examples/prove_soundness.axs`** grew from 12 to **41 wrong contracts**, one per soundness class:
+  every partial operation (`get`/`slice`/`pop`/`quot`/`rem`/`fdiv`), strings, lists, `U64` wraparound,
+  `Float`, generics, an `Option` sum-type `match`, recursion with a wrong step and without
+  termination, loops with a wrong postcondition, and the arithmetic builtins (`abs`, `min`/`max`,
+  `to_float`, `sort`).
+- Verified: `python3 axon.py prove examples/prove_soundness.axs` → **0 proved** (4 refuted, 37
+  unbounded), and `python3 axon.py test` finds a **counterexample in 40 of 41** (the 41st is the
+  generic `bad_gen_id<T>`, which the property tester exercises only through instantiations — its
+  concrete twin `bad_id` is refuted; noted in the file).
+
 ## v0.59: the regression gate (ToDo Task 0)
 
 Ground rule G3 — "run the full regression gate before every commit" — was unenforceable because
