@@ -1,10 +1,10 @@
 {
-  "elapsed_seconds": 368.0,
+  "elapsed_seconds": 451.6,
   "failures": [],
   "ok": true,
   "steps": {
     "adversarial": {
-      "summary": "OK: no soundness violations (16 symbolic proof(s) cross-checked)",
+      "summary": "OK: no soundness violations (36 symbolic proof(s) cross-checked)",
       "violations": 0
     },
     "cargo_test": {
@@ -59,6 +59,9 @@
           "ok": true
         },
         "md4c_text.axs": {
+          "ok": true
+        },
+        "prove_complete.axs": {
           "ok": true
         },
         "prove_soundness.axs": {
@@ -118,7 +121,7 @@
       }
     },
     "difftest": {
-      "cases": 8280,
+      "cases": 9244,
       "mismatch_count": 0,
       "per_file": {
         "base64.axs": {
@@ -217,8 +220,14 @@
           "ok": true,
           "timeout": false
         },
+        "prove_complete.axs": {
+          "cases": 600,
+          "mismatches": 0,
+          "ok": true,
+          "timeout": false
+        },
         "prove_soundness.axs": {
-          "cases": 160,
+          "cases": 524,
           "mismatches": 0,
           "ok": true,
           "timeout": false
@@ -585,19 +594,80 @@
           "strip_trailing": "#5c332f73b192",
           "url_safe": "#2255ee1af184"
         },
+        "prove_complete.axs": {
+          "abs": "#59c6623d1382",
+          "add3": "#0150122ff261",
+          "append_len": "#178973409563",
+          "append_len_rec": "#8c87c0181053",
+          "avg_hi": "#07130260b529",
+          "clamp": "#0674492fede6",
+          "clamp_str": "#69ac42a5912c",
+          "concat_len": "#dc35cf234095",
+          "cons_len": "#6c2eed9bd964",
+          "count_loop": "#0e3a2e273af6",
+          "count_ones_rec": "#cbcbf860bfd9",
+          "double": "#15332adb3b54",
+          "double_len": "#cb0a65fc368d",
+          "float_avg": "#0916ef94fb35",
+          "float_neg_twice": "#144b03286263",
+          "inc": "#8b0bd8829cfb",
+          "list_len_rec": "#5ba43277d16c",
+          "list_lit_len": "#5546d35b6589",
+          "max2": "#23332db34e6b",
+          "max2_str": "#014a5da64b89",
+          "min2": "#31f58f8b850f",
+          "min2_str": "#7d52c1064a6c",
+          "neg_twice": "#c21665765272",
+          "opt_unwrap": "#c9d4306c957a",
+          "push_len": "#d47d549a7fa1",
+          "sign": "#c16c70eeceae",
+          "sum_loop": "#fbb356fca088",
+          "u64_add_comm": "#da28fd966a6b",
+          "u64_id": "#3450dd50b737",
+          "u64_xor_twice": "#509f076f6df8"
+        },
         "prove_soundness.axs": {
           "acc": "#08b32d0fb01e",
           "always_a": "#238b87d4509a",
+          "bad_abs": "#293363a61f72",
           "bad_append": "#dac4ad4d454b",
+          "bad_cat_len": "#bc9237b95413",
           "bad_clamp": "#03654f3d5db8",
           "bad_double": "#4cb7d493e0e5",
+          "bad_float_cmp": "#eec261815197",
+          "bad_float_neg": "#e12473660326",
+          "bad_gen_id": "#189921687065",
+          "bad_id": "#fd612c4b9c45",
+          "bad_len": "#5816b309cdad",
+          "bad_loop": "#6aa745f83a59",
+          "bad_loop2": "#36a26b809227",
+          "bad_max2": "#b60cf7569e67",
+          "bad_min": "#f0a54795bac3",
+          "bad_opt": "#71fdd8ef108b",
+          "bad_rev_len": "#fe23f69d22b8",
+          "bad_sort_len": "#880c60f18ea2",
+          "bad_str_eq": "#97f1d102e898",
+          "bad_str_len": "#3e39dfda1fba",
+          "bad_to_float": "#a80724b39f2b",
           "cat3": "#6a1bc9a7a191",
           "cons_len": "#327d80a1734c",
+          "dec_to_zero": "#22674511f5c7",
+          "drop_len": "#00b7f1469d8f",
+          "first": "#cc02629a6db8",
           "five": "#1ed25d6d83f3",
+          "half": "#322228c5e787",
+          "half_f": "#2d60ebf25f05",
+          "last_el": "#6bc0597d0bcd",
           "list_len": "#11dc305074c8",
+          "no_termination": "#8ff98cfeaf55",
           "pick": "#e364e5c5f1c5",
           "pick_req": "#f4a785065587",
-          "push_len": "#1baec7ad2112"
+          "pop_head": "#98a86748eab6",
+          "push_len": "#1baec7ad2112",
+          "rem7": "#16b10c8532f5",
+          "tail_sum": "#0ab7dd340407",
+          "u64_add_wrap": "#633c4409447e",
+          "wrong_len_rec": "#79f8d1d87fcf"
         },
         "purity.ax": {
           "double": "#08c0f1a87e09",
@@ -913,7 +983,8 @@
         "json.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 25 skipped",
         "math_stats.axs": "OK: 0 proved, 0 refuted, 4 unbounded, 5 skipped",
         "md4c_text.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 79 skipped",
-        "prove_soundness.axs": "FAIL: 0 proved, 1 refuted, 11 unbounded, 0 skipped, refuted: bad_double",
+        "prove_complete.axs": "OK: 21 proved, 0 refuted, 9 unbounded, 0 skipped",
+        "prove_soundness.axs": "FAIL: 0 proved, 4 refuted, 37 unbounded, 0 skipped, refuted: bad_double, bad_min, bad_id, bad_max2",
         "purity.ax": "OK: 1 proved, 0 refuted, 1 unbounded, 0 skipped",
         "regex.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 11 skipped",
         "resource.ax": "OK: 0 proved, 0 refuted, 0 unbounded, 2 skipped",
@@ -933,9 +1004,18 @@
         "v06.ax": "OK: 1 proved, 0 refuted, 2 unbounded, 5 skipped"
       }
     },
+    "prove_mutants": {
+      "mutants": 1282,
+      "summary": "OK: 0 violations over 1282 mutants (292 refutable)",
+      "violations": 0
+    },
     "pyoracle": {
       "ok": true,
       "summary": "OK: math_stats 1200 cases, huffman 300 cases, regex 300 cases, checksum 900 cases, 0 mismatches"
+    },
+    "replay_refutations": {
+      "ok": true,
+      "summary": "OK: 4/4 refuted counterexamples failed on replay"
     },
     "test": {
       "expected_failures": [
@@ -943,7 +1023,7 @@
         "buggy.ax",
         "prove_soundness.axs"
       ],
-      "passed": 33,
+      "passed": 34,
       "per_file": {
         "base64.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 5/5 unit tests passed, 2/16 functions property-tested, 5 warnings\"}",
         "basics.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 8/8 unit tests passed, 6/7 functions property-tested\"}",
@@ -963,7 +1043,8 @@
         "json.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 23/23 unit tests passed, 1/25 functions property-tested, 12 warnings\"}",
         "math_stats.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 9/9 unit tests passed, 5/9 functions property-tested, 1 warnings\"}",
         "md4c_text.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 29/29 unit tests passed, 3/79 functions property-tested\"}",
-        "prove_soundness.axs": "{\"ok\": false, \"summary\": \"FAIL: 0 errors, 0/0 unit tests passed, 0/12 functions property-tested, counterexamples in pick, pick_req, always_a, bad_clamp, acc, bad_append, five, cat3, cons_len, push_len, list_len, bad_double\"}",
+        "prove_complete.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 30/30 functions property-tested\"}",
+        "prove_soundness.axs": "{\"ok\": false, \"summary\": \"FAIL: 0 errors, 0/0 unit tests passed, 0/41 functions property-tested, counterexamples in pick, pick_req, always_a, bad_clamp, acc, bad_append, five, cat3, cons_len, push_len, list_len, bad_double, first, half, rem7, last_el, drop_len, half_f, pop_head, bad_str_len, bad_str_eq, bad_cat_len, bad_len, bad_rev_len, u64_add_wrap, bad_float_neg, bad_float_cmp, bad_opt, dec_to_zero, wrong_len_rec, no_termination, bad_loop, bad_loop2, bad_min, bad_abs, bad_to_float, tail_sum, bad_sort_len, bad_id, bad_max2\"}",
         "purity.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 7/7 unit tests passed, 2/2 functions property-tested\"}",
         "regex.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 18/18 unit tests passed, 1/11 functions property-tested, 24 warnings\"}",
         "resource.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 0/2 functions property-tested\"}",
@@ -982,9 +1063,9 @@
         "utf8.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 7/7 unit tests passed, 2/7 functions property-tested\"}",
         "v06.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested, 2 warnings\"}"
       },
-      "total": 36,
+      "total": 37,
       "unexpected_failures": []
     }
   },
-  "summary": "OK: all steps green in 368.0s"
+  "summary": "OK: all steps green in 451.6s"
 }
