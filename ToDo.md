@@ -1,7 +1,8 @@
 # Axon ToDo — what would make Axon worth choosing over Python/Rust for LLM-driven development
 
-This file is a work order for an LLM implementer. It comes from three code reviews of v0.25–v0.58
-(see `CHANGELOG.md` v0.51, v0.57, v0.58 for what those reviews found and fixed). Each task has:
+This file is a work order for an LLM implementer. It comes from four code reviews of v0.25–v0.66
+(see `CHANGELOG.md` v0.51, v0.57, v0.58 for what the first three found and fixed; section **R**
+below lists the open findings of the fourth). **Start with section R.** Each task has:
 
 - **Why** — the concrete problem, with evidence from this repository.
 - **What** — the required behaviour (design freedom is allowed where noted).
@@ -31,10 +32,347 @@ These exist because each of them was violated before:
 | G8 | **Optimizations must not change observable behaviour.** Compare the *full* JSON output of `axon.py test` (not only the summary line) and `tools/difftest.py` results before/after. | The v0.56 rope made `show(a + b)` return a quoted string in the interpreter only. |
 | G9 | **The interpreter and compiled Rust must agree** on values *and* on errors (see P0-2). Any new builtin or type needs a `tools/difftest.py` run in the same commit. | `show` quoting, float division by zero, `min`/`max` with NaN and left shifts all diverged at some point. |
 | G10 | **One version per commit**, CHANGELOG newest-first, honest scope notes ("not done", "limitation"). | — |
+| G11 | **This file is the specification; do not rewrite it.** You may only change a task's status line and append to "Already done". Never delete or reword a requirement. If you think one is wrong, add a "Proposed change" note below it and keep the requirement. Evidence goes into the CHANGELOG. | v0.63–v0.66 replaced P0-1, P0-2 and P1-3 with "what was done" reports: the modular-calls requirement disappeared, and two false statements were added (R9). |
+| G12 | **No `E_INTERNAL`, ever.** Every command on every input either succeeds or reports a documented error code. A missing or too-old optional dependency (z3, cargo) degrades to `unknown` or a documented error. The gate checks this. | v0.64 made `prove` crash on 28 examples without z3; z3 4.8.12 crashes on `z3.Abs`; `axon.py rust` crashes on a program the checker accepts (R3, R7). |
+| G13 | **Soundness coverage is per construct, not per count.** Every construct a verifier translates needs at least one must-not-prove case, and a fuzzer explores combinations. | The 42-case must-not-prove suite had no recursive call with extra arguments, no `let`/`with` around a loop and no list equality: six false proofs (R1, R2). |
+| G14 | **A regression test must be able to fail.** Before relying on a test, show it fails on the old behaviour. When the behaviour is an error, use an expected-failure test (R8). | All 22 unit tests of `examples/semantics.axs` also pass on v0.63, which had no overflow checks (R8). |
 
 ---
 
-## Task 0 (P0, prerequisite) — a single regression gate script
+## R. Review of v0.59–v0.66 (2026-12-02): open findings — do these first
+
+A reviewer re-ran every claim of v0.59–v0.66 and tried to break the new code. Much of it holds
+(the gate, the oracles, one semantics, function-level modules). But the most important property —
+**"proved" can be trusted** — does not hold yet: the SMT backend reports "proved" for wrong
+contracts in six different ways. Fix the items below **in order** before starting P1-4 part 2.
+Reproducers are in [`examples/review_v066/`](examples/review_v066/README.md) (a subdirectory, so the
+gate does not run them yet; move each case into the regular suites once its finding is fixed).
+
+### R.0 Verdict per task (what the review found)
+
+| Task | Status | Evidence |
+|---|---|---|
+| Task 0 gate | **Done** | `python3 tools/check_all.py` reproduced green (970 s here): 42 files, 55,833 difftest cases, 1,721 contract mutants, 38/38 replays. Needs z3 (see R3). |
+| P0-1 trusted proofs | **Not done** | R1 (six false proofs), R2 (no systematic coverage), R3 (crashes without/with old z3), R4 (hand-written provers prove alone), R5 (modular calls dropped). |
+| P0-2 one semantics | **Done**, one proof gap | Reviewer probe `examples/review_v066/semantics_probe.axs`: 1,263 interpreter-vs-Rust cases incl. 423 error outcomes, 0 mismatches. Gap: R8 (the overflow unit tests cannot fail). |
+| P1-3 modules | **Partial** | Functions work (40/40 stdlib hashes unchanged, diamond imports, same-named private helpers, Rust). Types cannot be imported: R6. |
+| P1-4 type system | Part 1 of 3 | Generic sum types behave on the reviewer's probes except R7. Suites 16/30 must-not, 15 functions/30 must-check (complete them with parts 2–3). |
+| P2, P3 | Not started | — |
+
+### R1 (P0, critical) — Six false "proved" results in the SMT backend
+
+**Why.** Each of these functions has a wrong contract (`python3 axon.py test` finds a counterexample
+for every one, and `tools/adversarial.py` flags all six), yet `python3 axon.py prove` reports
+"proved". Reproducer: `examples/review_v066/smt_false_proofs.axs`. Every case is the same bug class:
+**`axon_smt.py` creates an obligation (or translates an expression) and never verifies it.**
+
+| Case | Construct | Where in `axon_smt.py` (v0.66) | Counterexample |
+|---|---|---|---|
+| `rec_arg` | arguments of the recursive call other than the decreasing one are never evaluated | `_z3_induct`: the call's `args` are only substituted into the requires/ensures (`_subst_many`), never translated on their own | `rec_arg([0], k)` evaluates `k / 0` |
+| `with_div` | obligations of loop `with` bindings (a `let` inside a `while` body) | `_z3_loop`: `for wn, wx in ws:` appends obligations that no `_verify` call receives | `n = 1` |
+| `let_before_loop` | obligations of `let` bindings before a loop | `_z3_loop`: `for n, e in lets:` — same | `n = 0` |
+| `cond_loops` | obligations of the path condition of a branch that ends in a loop | `_z3_body`: `pc_obls` is computed but the loop branch never passes it to `_verify` | `n = 0` |
+| `list_zero` | `==` on `List<Float>` | `SMT.bool`, `h == "="`: Z3 sequence equality is structural, Python compares elements with `==` (`[0.0] == [-0.0]` is `True`) | `x = 0.0` |
+| `nan_list2` | `==` on `List<Float>` containing a computed NaN | same (`[x - x] == [x - x]` is `False` in Python for `x = inf`: two distinct NaN objects) | `x = inf` |
+
+**How.**
+
+1. **Make the bug class impossible first (obligation accounting).** Replace the bare list
+   `SMT.obl` with an API that tracks every obligation from creation to discharge:
+   - `smt.obligation(cond, what)` appends `(id, cond, what)` and returns the id; `what` is a short
+     description with the source construct (e.g. `"fdiv divisor != 0"`).
+   - `_verify(smt, ctx, obl_ids, ensures, timeout)` marks each id as discharged once it is proved.
+   - At the end of `z3_prove`, if the status is "proved" but some created obligation was never
+     discharged, return `("unknown", "internal: unverified obligation: <what>")`. The gate must
+     fail on any result whose reason starts with `internal:` (it is a prover bug, not a result).
+   - With this in place, every future "forgot to verify" becomes an honest `unknown`, never a false
+     `proved`.
+2. **Then fix each site** so the functions are actually proved or refuted:
+   - `_z3_induct`: translate **every** argument of the recursive call with `smt.val` and verify its
+     obligations under the step path context (`pos`). Build the induction hypothesis by binding the
+     parameters to these translated values in a fresh environment (not by AST substitution), so each
+     argument is evaluated exactly once. Check the recursive call's `requires` the same way.
+   - `_z3_loop`, `with` bindings: verify the obligations of each `with` value under `pos` (the
+     loop-continues context), in order (a later `with` may use an earlier one).
+   - `_z3_loop`, `lets` before the loop: verify each binding's obligations under `ctx`, in order.
+   - `_z3_body`, loop branch: verify `pc_obls` before calling `_z3_loop`.
+   - Path-condition obligations, everywhere: verify the obligations of condition `c_k` under
+     `requires ∧ c_1 ∧ … ∧ c_(k-1)` (the prefix), not under the full path that already assumes `c_k`.
+     Assuming the condition whose evaluation you are proving safe is circular (e.g.
+     `if xs[5] == xs[5] + 1` makes the context unsatisfiable). Today this is only harmless because
+     the sibling branch re-checks the same obligation — which is exactly what broke in `cond_loops`.
+     Make `_paths` yield each condition together with its prefix.
+   - Equality on lists (and later on records/sum types) whose element type contains `Float`:
+     return `None` (unknown). Python list equality is "identical object, or `==`" per element, which
+     Z3 cannot model. Lists of `Int`/`Str`/`Bool`/`U64` keep structural equality (exact).
+   - Strings: Z3 characters range over 0..0x2FFFF only (SMT-LIB), Python strings go to 0x10FFFF.
+     `max_char` in the reproducer (`s <= "…"` for any 1-character `s`, where the literal is the raw
+     character U+2FFFF — Axon has no `\u` escape) is wrong: U+30000 violates it. z3 4.8.12
+     answers unknown; check it on a current z3. Rule:
+     if a string literal in the function or its contract contains a code point ≥ 0x20000, answer
+     unknown (documented residual: the contract would have to enumerate the top of the Z3 alphabet
+     to exploit the gap).
+
+**Proof of done.**
+- `python3 axon.py prove examples/review_v066/smt_false_proofs.axs` → **0 proved**; each refuted
+  case carries a counterexample that `tools/replay_refutations.py` confirms. Move all cases into
+  `examples/prove_soundness.axs` (≥ 50 wrong contracts afterwards) and delete the reproducer.
+- **Negative control for obligation accounting:** temporarily remove one of the fixes above (e.g.
+  the `with` verification); the affected function must report `unknown` with reason
+  `internal: unverified obligation …` (not "proved"), and the gate must fail. Paste both runs.
+- **Coverage table (G13):** in the header of `prove_soundness.axs` (or a JSON file the gate reads),
+  list every construct the SMT backend translates — every head handled in `SMT.val`/`SMT.bool`,
+  `let`, `if` condition, each loop clause (init, invariant, until, decreases, with, next, result),
+  `let` before a loop, recursion (base, step, every argument, recursive `requires`) — and name the
+  must-not-prove case that covers it. The gate fails if a listed case is missing or proved.
+- `prove_complete.axs` still ≥ 29 proved; `tools/prove_mutants.py` 0 violations; R2 0 violations.
+
+### R2 (P0) — A prover fuzzer, so the next R1 is found by a tool, not a reviewer
+
+**Why.** The must-not-prove suite was written by hand and missed six constructs. A grammar-based
+fuzzer explores combinations nobody thinks of.
+
+**How.** Add `tools/prove_fuzz.py --seed S --count N`:
+- Generate small random functions from a grammar over the SMT fragment: parameters `Int`,
+  `List<Int>`, `Str`, `Float`, `U64`; bodies from `let`, `if`, arithmetic, every partial operation
+  (`get`, `slice`, `pop`, `quot`/`rem`/`div`/`mod`, `/`, `to_int`, `to_float`), list and string
+  operations, `==` on every type, `while` loops with `invariant`/`decreases` and `let`s in the body,
+  structural recursion with extra arguments. Contracts: `ensures result OP e` with a random `e`,
+  sometimes the true value; random `requires`.
+- For each function: run the SMT `prove` and the property tester (boundary generators, several
+  seeds). A **violation** is "proved" plus a property-test counterexample. Print counts (generated,
+  proved, refuted, unknown, violations) and every violation with its source.
+- Deterministic for a given `--seed`; a `--quick` mode for the gate.
+
+**Proof of done.**
+- **Negative control:** run it against v0.66 (`git worktree add /tmp/v066 f8411cb`); it must find
+  violations from at least four of the six R1 classes within 5,000 functions. Paste the output.
+- After R1: **0 violations over ≥ 20,000 functions** (paste counts and the seed).
+- The gate runs `--quick` (≥ 500 functions, fixed seed).
+
+### R3 (P0) — `prove` must never crash because of z3
+
+**Why.**
+- Without z3, `prove` crashes with `E_INTERNAL` on 28 of the example files. Cause, `axon_smt.py`
+  line 35 (introduced in v0.64):
+  `I64_LO, I64_HI = z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1) if z3 else (None, None)` — the
+  `if … else` binds only to the second element, so `z3.IntVal` runs even when `z3` is `None`.
+- With z3 4.8.12 (the version Ubuntu 24.04 installs with `apt install python3-z3`), `prove` crashes
+  on `prove_complete.axs` and `prove_soundness.axs`: `z3.Abs` does not exist in that version
+  (used 3 times in `axon_smt.py`). No minimum z3 version is documented anywhere.
+- The gate therefore only passes with a recent z3, and nothing tests the "z3 missing" path that
+  README and DESIGN promise.
+
+**How.**
+- Fix line 35: `I64_LO, I64_HI = (z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1)) if z3 else (None, None)`.
+- Replace `z3.Abs(x)` with a local helper `_abs(x) = z3.If(x >= 0, x, -x)` — removes the version
+  dependency.
+- Add an environment variable `AXON_NO_Z3=1` that makes `axon_smt.py` behave as if z3 were missing
+  (to test the fallback on any machine).
+- At import, read `z3.get_version()`; below the documented minimum, behave as if z3 were missing,
+  with the reason `z3 X.Y.Z too old (need >= …)`. Determine the minimum by running the full gate on
+  z3 4.8.12 (apt) and on the current PyPI `z3-solver`.
+- In `_smt_or_legacy`, wrap the call to `z3_prove` in `try/except Exception` and report that
+  function as `unknown` with reason `internal: smt error: <type>: <message>` instead of crashing the
+  whole command. (With R1's rule, the gate fails on any `internal:` reason, so bugs stay visible.)
+- Document the requirement in README (install section) and DESIGN.md §16:
+  `pip install "z3-solver>=X"` or `apt install python3-z3`, and what `prove` does without it.
+
+**Proof of done.**
+- New gate step `prove_no_z3`: `AXON_NO_Z3=1 python3 axon.py prove FILE` on every example — no
+  `E_INTERNAL`, and no function "proved" except by the bounded `(domain ...)` prover (see R4).
+- The full gate passes on z3 4.8.12 **and** on the current PyPI z3; paste both summaries (with
+  `z3.get_version_string()`) in the CHANGELOG.
+- The gate reports the z3 version it ran with.
+
+### R4 (P0) — Without z3, the hand-written provers must not say "proved"
+
+**Why.** `_smt_or_legacy` (in `axon.py`) falls back to `symbolic_prove`/`inductive_prove`/
+`ordered_prove` when z3 is missing and returns their "proved". That violates G6 and P0-1 point 4
+("they may never be the only reason for proved"). Worse, these provers predate v0.64 and model `Int`
+as unbounded: `fn inc(x: Int) -> Int ensures result > x { x + 1 }` would be "proved", although
+`inc(9223372036854775807)` raises `E_OVERFLOW`. (Today the R3 crash hides this.)
+
+**How.** Preferred: delete `symbolic_prove`, `inductive_prove`, `ordered_prove` and their helpers
+(z3 covers their fragment); keep the bounded `(domain ...)` prover. Acceptable alternative: without
+z3 they may only *refute*, and only with a counterexample confirmed by `_replay_fails`; otherwise
+`unbounded` with reason `z3 not available`. Update README, DESIGN.md §16 and SPEC accordingly.
+
+**Proof of done.** With `AXON_NO_Z3=1`: `inc` above and `examples/symbolic.axs` report 0 proved;
+`tools/adversarial.py` reports 0 symbolic proofs; the R3 gate step passes.
+
+### R5 (P0, restored requirement) — Modular calls in the SMT backend
+
+**Why.** P0-1 required "calls are modular: at a call site, prove the callee's `requires`, then
+assume its `ensures`". v0.63 did not implement it, and the v0.63 rewrite of this file removed the
+requirement without a note. Today any call to another function makes `prove` answer unknown, so only
+leaf functions can be proved — most real code cannot.
+
+**How.**
+- At a call `g(a1, …, an)` to a pure user function (no effects; imported functions included):
+  translate the arguments (verify their obligations), add the obligations
+  `g.requires[params := args]`, and return a fresh constant `r` of `g`'s return sort with the
+  assumptions `g.ensures[params := args, result := r]` (plus the i64 bounds for an `Int` result).
+- **Soundness condition:** assuming `g`'s contract is only valid if `g` itself is proved (total and
+  correct). Prove functions in reverse topological order of the call graph. A caller is "proved"
+  only if every callee it uses is "proved"; otherwise report it `unknown` with reason
+  `relies on unproved g`. Mutual recursion (a call-graph cycle longer than one) → unknown.
+  Self-recursion keeps the structural-induction rule.
+- A callee without `ensures` contributes its `requires` obligations and an unconstrained result.
+  A generic callee is instantiated at the call's types; since generic functions are never "proved"
+  today, their callers stay unknown.
+
+**Proof of done.**
+- `examples/prove_modular.axs`: ≥ 10 callers proved through callee contracts (e.g. `clamp` via
+  `max`/`min` helpers, a distance via `abs`, list-length helpers), including one cross-module call.
+- New must-not-prove cases (into `prove_soundness.axs`): a call violating the callee's `requires`
+  (refuted, replayed); a wrong callee contract (callee refuted, caller not proved); an unproved
+  callee (caller unknown); a caller relying on a property the callee does not promise (refuted or
+  unknown, never proved); mutual recursion (unknown).
+- `tools/prove_mutants.py` 0 violations, R2 fuzzer extended with calls: 0 violations.
+
+### R6 (P1) — Imported types do not load; constructors clash across modules
+
+**Why.** v0.65 claims "types and constructors are importable", but importing any module that
+declares a type fails with `E_FORM … with a capitalized Name`. The module loader (`load_file` in
+`axon.py`) renames the type to `mod.Name`, then `load_types` rejects it because the first character
+of `t1.Pt` is not uppercase. No stdlib module and no `modules_bad` case declares a type, so this was
+never exercised. Also, constructors live in one global table (`CTORS`), so two modules declaring a
+`Circle` constructor would clash, and the hasher encodes constructors as `ctor:<TypeName>.<Ctor>`,
+so module-prefixed type names would make hashes depend on the module.
+Reproducers: `examples/review_v066/modules_types/` (`ut.axs` imports `t1.axs`; `main.axs` imports
+`a.axs` and `b.axs`, which both declare `Circle`).
+
+**How.**
+- `load_types`: check the capitalization of the last dotted component.
+- Naming scheme (document it in SPEC and SURFACE): inside its module a type and its constructors are
+  used unqualified; from an importing module as `mod.Type`, `mod.Ctor(...)`, and in patterns
+  `mod.Ctor(x) => …`. Register constructors internally under the qualified name, so two modules may
+  both declare `Circle`. The surface parser must accept dotted names in type positions
+  (`List<a.Shape>`) and in patterns.
+- Visibility: either add `pub type` (a non-pub type used from another module is `E_PRIVATE`), or
+  document that all types are importable.
+- Values: decide what `vshow` prints for a constructor of an imported type (recommended: the
+  unqualified name, so moving a type does not change any output), and make Rust's `AxShow` print
+  exactly the same (difftest must agree).
+- Hashing: replace `ctor:<TypeName>.<Ctor>` by a **content hash of the type declaration**
+  (constructor names, field names and field types, type parameters by position, referenced types
+  by their own content hash; mutually recursive types hashed together as one group) plus the
+  constructor index. Moving a type between modules then changes no hash, and two different types
+  that happen to share a constructor name never share a hash.
+- Rust: emit each enum inside its module's `mod` and reference it as `crate::mod::Type::Ctor`
+  from other modules.
+
+**Proof of done.**
+- The two reproducers load; `main.axs` uses both `a.Circle` and `b.Circle` and its test passes;
+  difftest 0 mismatches; `cargo test` passes.
+- **Move types without changing hashes:** split `examples/huffman.axs` (or `json.axs`) so its types
+  live in their own module. Every function hash is unchanged (paste the empty hash diff, as for the
+  stdlib split); tests pass; difftest 0 mismatches.
+- `examples/modules_bad/` gains: unknown qualified constructor, constructor used unqualified from
+  another module, private type (if `pub type` exists), an import name clashing with a local type.
+  `tools/check_modules_bad.py` covers ≥ 8 cases.
+
+### R7 (P1) — The unknown type `?` acts as a wildcard; the Rust backend crashes on it
+
+**Why.** In `examples/review_v066/generic_unconstrained.axs`, `let r = Err(n)` has type
+`Result<?, Int>`, and the checker accepts `v` (the `Ok` payload) as an `Int` in one `match` and as a
+list in the next: `?` is treated as "anything" at each use instead of one unknown type per binding.
+The interpreter never runs that branch, but `python3 axon.py rust` crashes with
+`E_INTERNAL: TypeError: 'NoneType' object is not subscriptable`. v0.66 documents a related
+limitation (unconstrained type arguments), but a crash violates G12.
+
+**How.**
+- When a `let` binds a value whose type contains `?`, replace each `?` with a fresh flexible
+  inference variable owned by the current function, keep a per-function substitution, and unify on
+  every use. The first use fixes the type; a conflicting later use is `E_TYPE` with both locations
+  ("`v` is used as Int here and as List<…> there").
+- An inference variable still unresolved at the end of the function is harmless in the interpreter
+  (no such value ever exists), but the Rust backend needs a concrete type: emit `()` for it, or stop
+  with a documented `E_RUST_INFER` whose fix suggests an annotation
+  (`let r: Result<Int, Int> = Err(n)`). Never `E_INTERNAL`.
+- Apply the same to generic calls with unconstrained type arguments (the v0.66 limitation
+  `swap<E>(Ok(3))`).
+
+**Proof of done.**
+- The reproducer reports `E_TYPE`. At least five programs in which `?` is resolved by a later use
+  are still accepted and transpile (add them to the must-check suite).
+- New gate step: `python3 axon.py rust` on every example that checks (and every must-check file)
+  succeeds or returns a documented error code — never `E_INTERNAL`.
+
+### R8 (P1) — Expected-failure tests (needed for G2 and G14)
+
+**Why.** An Axon test can only assert a `Bool`, so "this call must raise `E_OVERFLOW`" cannot be
+written. All 22 unit tests in `examples/semantics.axs` therefore only test in-range values, and all
+22 also pass on v0.63, which had no overflow checks at all. The P0-2 proof "show the overflow tests
+fail on the previous commit" was not met; overflow is covered only indirectly by difftest.
+
+**How.**
+- Syntax: surface `test name fails E_OVERFLOW: expr` (and the block form); core
+  `(test name (fails E_OVERFLOW expr))`. Allowed codes: `E_OVERFLOW`, `E_REQUIRES`, `E_ENSURES`,
+  `E_INVARIANT`, `E_DECREASES`, and `fail` (an `AxFail` from a function with `(effects fail)`).
+- Interpreter: the test passes iff evaluating `expr` raises exactly that error code; otherwise report
+  the actual outcome (a value, or a different code).
+- Checker: `expr` is type-checked normally and may have any type.
+- Rust: `#[test] #[should_panic(expected = "…")]`, with the expected text from **one** table that maps
+  each code to its panic message (e.g. `E_OVERFLOW` → `"with overflow"`, `E_REQUIRES` →
+  `"precondition of"`). Make sure contracts are active in test builds for `E_ENSURES`/`E_INVARIANT`.
+  For `fail`, call the function and assert `is_err()`.
+- Tests stay outside function hashes.
+
+**Proof of done.**
+- `examples/semantics.axs` gets an expected-failure test for every overflow case (≥ 12: `+ - *`,
+  unary minus, `abs`, `shl`, `quot`/`div`/`rem`/`mod` of −2^63 by −1, `sum`, a `fold`); all pass in
+  `axon.py test` and `cargo test`.
+- **Negative control:** temporarily remove the `E_OVERFLOW` check for `+` in the interpreter; the
+  `+` expected-failure test must fail (paste both runs).
+- A test with a wrong expected code fails with a clear message (add one case to a must-not suite).
+
+### R9 (P1) — Restore the work order and fix documentation drift
+
+- **This file:** v0.63–v0.66 rewrote P0-1, P0-2 and P1-3 as "what was done" reports. The rewrite
+  removed the modular-calls requirement and added two false statements ("a missing package yields
+  unknown, never a crash"; "the hand-written provers may never be the only reason for proved").
+  The reviewer restored and corrected those sections. From now on follow **G11**.
+- **DESIGN.md §16** still says `Int` is mathematical integers and that Float proofs "assume non-NaN
+  inputs"; since v0.64 Int operations carry i64 overflow obligations and non-NaN inputs are
+  obligations. Update it, together with the z3 requirement (R3) and the behaviour without z3 (R4).
+- **CHANGELOG v0.64** does not list 8 changed hashes in `examples/binsearch_recursive.ax`
+  (`is-sorted-from` gained `requires (<= i (len xs))`; its 7 transitive callers changed too). Add a
+  correction note (G5).
+
+**Proof of done.** The corrected texts; a CHANGELOG correction entry.
+
+### R10 (P2) — `prove` output that tells an LLM what to do next (extension)
+
+**Why.** For `unknown` and `refuted`, `prove` reports a short reason string. An LLM needs to know
+*which* obligation or `ensures` failed, *where*, and what usually fixes it.
+
+**How.** For every non-proved result, add to the JSON: the failing obligation's description
+(`what` from R1), its source location (surface line), the construct (e.g. `fdiv`, `loop invariant`,
+`recursive call argument`), the counterexample if any, and a fix hint from a small table (division
+→ "add `requires d != 0`"; `get` → "add `requires i < xs.len()`"; loop without invariant → "add an
+`invariant`"; call to an unproved function → "prove `g` first").
+
+**Proof of done.** For every case in `prove_soundness.axs`, the JSON names the failing obligation
+and its line (a snapshot test committed with the gate); fix hints exist for every obligation kind.
+
+### R11 (P2) — Reproducibility of the gate
+
+**Why.** The gate needs a specific environment (a recent z3, `cargo`), takes 9–16 minutes, and the
+committed baseline does not record the environment it came from.
+
+**How.** `tools/check_all.py` records `python`, `z3`, `rustc`/`cargo` versions and the commit in its
+JSON output and in `check_all.baseline.json`; it prints a clear message (not a crash) when an
+optional tool is missing and skips only the steps that need it; document `--quick` (< 2 minutes)
+for every commit and the full run for every version.
+
+**Proof of done.** Gate output with the environment block; a run with `cargo` hidden from `PATH`
+skips the Rust steps with a message and still checks everything else.
+
+---
+
+## Task 0 (P0, prerequisite) — a single regression gate script — Status: DONE (v0.59); R3/R11 extend it
 
 **Why.** Every review so far re-created the same ad-hoc checks by hand. Without one gate, G3 is not
 enforceable.
@@ -59,7 +397,7 @@ enforceable.
 
 ---
 
-## P0-1 — Proofs that can be trusted (SMT backend) — DONE (v0.63)
+## P0-1 — Proofs that can be trusted (SMT backend) — Status: NOT DONE (v0.63 built the backend; open: R1–R5)
 
 **Why.** Contracts are Axon's main value for LLMs, and `prove` is how a contract becomes a guarantee.
 The hand-written symbolic provers in `axon.py` (`symbolic_prove`, `inductive_prove`, `ordered_prove`,
@@ -69,9 +407,10 @@ worse than no prover.
 
 **What was done (see `axon_smt.py`, DESIGN.md §16):**
 
-1. **SMT backend** using the optional `z3-solver` package (a missing package yields `unknown`, never
-   a crash). Each function becomes verification conditions: for every path, `requires ∧ path ∧ ¬ensures`
-   must be UNSAT, and every partial-operation obligation must be implied (`proved` = total + contract).
+1. **SMT backend** using the optional `z3-solver` package (required: a missing package yields
+   `unknown`, never a crash — *reviewer: false since v0.64, see R3*). Each function becomes
+   verification conditions: for every path, `requires ∧ path ∧ ¬ensures` must be UNSAT, and every
+   partial-operation obligation must be implied (`proved` = total + contract).
    - `Int` mathematical integers; `U64` 64-bit bit-vectors (wrapping); `Float` IEEE-754 doubles
      (proofs assume non-NaN inputs — NaN breaks `==`-based contracts by construction; the -0.0/+0.0
      equality matches Python semantics); `Str` Z3 strings (code points); `List<Int>` Z3 sequences.
@@ -90,8 +429,14 @@ worse than no prover.
    counterexample is found; otherwise the result is honestly downgraded to `unknown`.
 3. Per-obligation timeout (5 s) → `unknown`.
 4. The bounded exhaustive prover (`domain`) is unchanged. The hand-written symbolic provers are
-   kept only behind the SMT check: **they may never be the only reason for "proved"** (G6).
+   kept only behind the SMT check: **they may never be the only reason for "proved"** (G6) —
+   *reviewer: violated when z3 is missing, see R4*.
 5. Design note: DESIGN.md §16 (trusted core, size, out of scope).
+6. **Restored requirement (dropped in the v0.63 rewrite of this file): calls are modular.** At a call
+   site, prove the callee's `requires`, then assume its `ensures` — see R5 for the exact rules.
+7. **Reviewer's correction:** since v0.64 `Int` is *not* mathematical integers in the SMT backend —
+   every Int operation carries an i64 overflow obligation, and non-NaN Float inputs are obligations,
+   not assumptions. The bullet list above describes v0.63.
 
 **Proof of done (all in the task-0 gate, `tools/check_all.py`):**
 
@@ -108,11 +453,13 @@ worse than no prover.
 - **Counterexample replay** (`tools/replay_refutations.py`): **39/39 = 100%** of the refuted
   counterexamples fail when replayed in the interpreter.
 - `tools/adversarial.py` stays green and now cross-checks the SMT proofs too (45 proofs, 0 violations).
+- **Reviewer (v0.66):** these proofs hold, but the suites miss whole constructs — six wrong
+  contracts outside them are "proved" (R1). P0-1 is done only when R1–R5 are.
 - Total `prove` time over all examples: before (hand-written only) vs after (SMT) — see CHANGELOG v0.63.
 
 ---
 
-## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing — DONE (v0.64)
+## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing — Status: DONE (v0.64); proof gap R8
 
 **Why.** Tests, contracts and property tests run in the interpreter; production code runs as Rust.
 Every divergence means verified code can behave differently in production. Divergences found so
@@ -155,7 +502,8 @@ Rust panics with.
 **Proof of done.**
 
 - **`examples/semantics.axs`**: one function per divergence class — the four historical ones plus an
-  overflow case for every Int operation — with 22 unit tests. Passes under **both** `axon.py test`
+  overflow case for every Int operation — with 22 unit tests (*reviewer: they only test in-range
+  values and also pass on v0.63; the required "fail on the previous commit" proof needs R8*). Passes under **both** `axon.py test`
   (22/22, 18/18 property-tested) and `cargo test` of the transpiled crate (22/22). The overflow
   functions use `(domain ...)` rather than `requires`, so the property tester stays green while
   difftest's generator feeds ±2^63 straight into them.
@@ -169,7 +517,7 @@ Rust panics with.
 
 ---
 
-## P1-3 — Modules and imports — DONE (v0.65)
+## P1-3 — Modules and imports — Status: PARTIAL (v0.65): functions done; types and constructors cannot be imported (R6)
 
 **Why.** Every file is a single module and there is no import (`DESIGN.md`: "The prototype implements
 it for single modules"). Real software cannot be rewritten in Axon, only isolated components.
@@ -177,7 +525,8 @@ it for single modules"). Real software cannot be rewritten in Axon, only isolate
 **What.**
 - `import mod` (surface) / `(import mod)` (core), resolved relative to the importing file;
   qualified names (`mod.f`) or explicit import lists — choose one and document it.
-- Types and constructors are importable; optional visibility (`pub`) is welcome.
+- Types and constructors are importable; optional visibility (`pub`) is welcome. — *Reviewer:
+  not working in v0.65/v0.66, see R6.*
 - Content hashing: a function's hash depends only on its content and its callees' hashes, **not on
   the module it lives in** — moving a function to another module must not change its hash.
 - Errors: import cycle (`E_IMPORT_CYCLE`), missing module, name clash, private access.
@@ -194,7 +543,7 @@ it for single modules"). Real software cannot be rewritten in Axon, only isolate
 
 ---
 
-## P1-4 — Type system: generic sum types, function values, explicit constraints — part 1 DONE (v0.66)
+## P1-4 — Type system: generic sum types, function values, explicit constraints — Status: part 1 done (v0.66, gap R7); parts 2–3 open
 
 **Why.** Without these an LLM writes the same code several times — the exact friction recorded in
 `INTROSPECTION.md`. Today sum types cannot take type parameters (only the built-in `Option`),
@@ -335,12 +684,21 @@ registered Python reference implementation. Contracts on an extern are checked a
     type-parameter hashing.
   - Checked Int left shifts in Rust.
   - Rust/Python operator precedence.
-- v0.63 (P0-1): the SMT backend (`axon_smt.py`) — `prove` over unbounded inputs via z3 (Int/Bool/Str/
-  List/U64/Float, obligations, structural induction, loops with invariant/decreases), replay-certified
-  counterexamples, the hand-written provers demoted to cross-check.
+- v0.59 (Task 0): the regression gate `tools/check_all.py` with `--baseline` and `--quick`.
+- v0.60–v0.62: must-not-prove suite (42), completeness suite (30), contract-mutation audit
+  (`tools/prove_mutants.py`), counterexample replay (`tools/replay_refutations.py`).
+- v0.63 (P0-1, partial — see R1–R5): the SMT backend (`axon_smt.py`) — `prove` over unbounded
+  inputs via z3 (Int/Bool/Str/List/U64/Float, obligations, structural induction, loops with
+  invariant/decreases), replay-certified counterexamples, the hand-written provers demoted to
+  cross-check.
 - v0.64 (P0-2): one semantics — `Int` is i64 in both backends with `E_OVERFLOW` matching Rust's panic
   texts; `tools/difftest.py` compares outcomes (values and errors) with boundary generators;
   `examples/semantics.axs`; the SPEC.md §4.5 semantics table.
+- v0.65 (P1-3, partial — see R6): `import`, qualified names, `pub` functions, module graphs in every
+  command, one Rust `mod` per module; module-independent function hashes; `examples/stdlib/` split.
+- v0.66 (P1-4 part 1 — see R7): generic sum types and records (`Tree<T>`, `Result<T, E>`,
+  `Box<T>`) in the checker, interpreter, hasher and Rust backend; `examples/generic_types.axs`,
+  `examples/generic_bad/`.
 
 ## Tool reference
 
@@ -350,4 +708,9 @@ python3 tools/difftest.py FILE [CASES_PER_FN]   # interpreter vs compiled Rust
 python3 tools/adversarial.py [FILE...]          # every symbolic "proved" cross-checked by property tests
 python3 tools/pyoracle.py [--cases N] [ORACLE]  # examples vs Python stdlib (math_stats, huffman, regex, checksum)
 python3 tools/equivtest.py ...                  # rewrite vs legacy reference
+python3 tools/check_all.py [--quick] [--baseline REV] [--json]   # the regression gate (Task 0)
+python3 tools/prove_mutants.py                  # contract-mutation audit of every "proved"
+python3 tools/replay_refutations.py             # every "refuted" counterexample must fail on replay
+python3 tools/check_modules_bad.py              # negative module suite
+python3 tools/check_generic_bad.py              # negative generic-type suite + rename/hash check
 ```
