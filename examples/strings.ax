@@ -6,7 +6,7 @@
   (body (loop (vars (i Int 0) (n Int 0)) (decreases (- (str-len s) i)) (until (= i (str-len s)))
           (next (+ i 1) (+ n (if (= (str-char s i) c) 1 0))) (result n))))
 (fn caesar (params (s Str) (k Int)) (returns Str) (effects)
-  (requires (>= k 0) (forall (i 0 (str-len s)) (and (>= (str-code s i) 97) (<= (str-code s i) 122))))
+  (requires (>= k 0) (<= k 25) (forall (i 0 (str-len s)) (and (>= (str-code s i) 97) (<= (str-code s i) 122))))
   (ensures (= (str-len result) (str-len s)))
   (body (loop (vars (i Int 0) (out Str "")) (decreases (- (str-len s) i)) (until (= i (str-len s)))
           (next (+ i 1) (concat out (str-from-code (+ 97 (mod (+ (- (str-code s i) 97) k) 26))))) (result out))))

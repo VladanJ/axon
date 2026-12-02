@@ -101,7 +101,7 @@ worse than no prover.
   Option/sum-type `match`): `axon.py prove` reports **0 proved** (39 refuted, 3 honest `unknown`:
   the ADT `match`, a call to another function, and the non-terminating recursion), and `axon.py
   test` finds a counterexample for **every one** of the 42.
-- **Contract-mutation audit** (`tools/prove_mutants.py`): 1300 mutants, 0 violations.
+- **Contract-mutation audit** (`tools/prove_mutants.py`): **1,721 mutants, 388 refutable, 0 violations**.
 - **Completeness suite** (`examples/prove_complete.axs`, 30 true contracts: the 11 from
   `examples/symbolic.axs`, plus strings, lists, U64, recursion with termination, loops, Float):
   **29 proved**, 1 unbounded (Option/sum-type `match`), every previously proved function still proved.
@@ -112,41 +112,60 @@ worse than no prover.
 
 ---
 
-## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing
+## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing — DONE (v0.64)
 
 **Why.** Tests, contracts and property tests run in the interpreter; production code runs as Rust.
 Every divergence means verified code can behave differently in production. Divergences found so
 far: `show` of a concatenated string (v0.56), Float division by zero (v0.53), Float `min`/`max` with
-NaN (v0.53), left shifts losing bits (v0.41) — all fixed. The **fundamental one is still open:**
-`Int` is unbounded in the interpreter and `i64` in Rust. `tools/difftest.py` currently has to count
-Rust overflow panics separately (`i64_overflow`) instead of treating them as mismatches, and
-`examples/stdlib.axs` `factorial` returns a huge number in the interpreter but panics in Rust.
+NaN (v0.53), left shifts losing bits (v0.41) — all fixed. The **fundamental one is now closed too:**
+`Int` is 64-bit signed in both backends, and overflow is `E_OVERFLOW` with the exact message compiled
+Rust panics with.
 
-**What.**
-1. Decide and document one Int semantics. **Recommended:** `Int` is 64-bit signed everywhere;
-   overflow is an error in *both* backends. The interpreter checks every Int result (`+ - *`, unary
-   minus, `shl`, `abs`, `sum`, `quot`/`div` of `i64::MIN` by `-1`, `rem`/`mod` likewise, `to_int`,
-   `parse_int`, literals) and raises a new `E_OVERFLOW` with the same message Rust panics with.
-   (Alternative: big integers in Rust — slower; justify if chosen.)
-2. Builtin precondition failures must coincide: whenever the interpreter raises `E_REQUIRES` for a
-   builtin, compiled Rust must panic, with the same message text.
-3. Extend `tools/difftest.py` to compare **outcomes**, not only values: an outcome is either a value
-   or an error class + message. Generate cases where the interpreter fails, too (today they are
-   skipped). Remove the `i64_overflow` special category.
-4. Extend the generators (`gen` in `axon.py`) with boundary values: `Int` ±(2^63−1), −2^63, 0, −1;
-   `Float` NaN, ±inf, −0.0, subnormals, 1e308; `U64` 0, 2^63, 2^64−1; strings with non-ASCII, `\r`,
-   `\x1d`, `\u2028` (all of these broke something before).
-5. Add a semantics table to `SPEC.md`: every builtin × {interpreter, Rust} → result or error.
+**What was done.**
+
+1. **One Int semantics: `Int` is i64 everywhere.** The interpreter checks every Int result and
+   raises the new `E_OVERFLOW` with Rust's panic text: `+ - *` (each reduction step, like Rust's
+   left fold), unary `-` and `abs` (`attempt to negate with overflow`), `shl` that loses bits
+   (`attempt to shift left with overflow`), `quot`/`div` of −2^63 by −1 (`attempt to divide with
+   overflow`), `rem`/`mod` of −2^63 by −1 (`attempt to calculate the remainder with overflow` —
+   the outcome comparison found that Rust's `%` panics there while the old interpreter returned 0),
+   and `sum`. Integer literals outside i64 are a load-time error in both backends (shared loaders),
+   and the Rust emitter renders `i64::MIN` as `i64::MIN` (a `-9223372036854775808i64` literal is
+   invalid Rust). `div`/`mod` are floor (Python) and `quot`/`rem`/surface `/`/`%` truncate, with no
+   overflowing intermediate (Rust's old `ax_mod` = `a - b*ax_div(a,b)` overflowed for
+   `a = i64::MIN, b = 3`; rewritten as a remainder adjustment). The SMT backend models all of this
+   exactly (the MIN/−1 inputs are obligations).
+2. **Builtin precondition failures coincide message-for-message:** `ax_oob`/`ax_slice`/`ax_range`
+   dropped their extra `(index …, len …)` detail; string indexing (`s[i]`) and string `slice` now
+   panic with the same `get`/`slice` text as the interpreter (the emitter had used
+   `str-char`/`str-sub`).
+3. **`tools/difftest.py` compares outcomes**, not only values: an interpreter error raised in a
+   function *body* must equal the Rust panic text exactly (errors from contract evaluation are
+   interpreter-only and skipped, since compiled code checks contracts in debug builds only). The
+   `i64_overflow` special category is gone.
+4. **Boundary values in the generators** (`gen` in `axon.py`): Int ±(2^63−1), −2^63, 0, −1; Float
+   NaN, ±inf, −0.0, subnormals, ±1e308; U64 0, 2^63, 2^64−1; strings with `\r`, `\x1d`, `\u2028`.
+   Every example whose function was partial on the boundary (overflow, `range` of a huge n,
+   Newton diverging on `inf`) got an honest `requires` or `(domain ...)`; nothing was hidden.
+5. **Semantics table in `SPEC.md` §4.5** — every builtin × {interpreter, Rust} → result or error.
+   Also: `_domain_bounds` now *counts* a domain before materializing it (a `±10^9` domain used to
+   allocate ~56 GB — the OOM that motivated this fix), and NaN/±inf float literals render as
+   `f64::NAN`/`f64::INFINITY` in generated Rust.
 
 **Proof of done.**
-- `examples/semantics.axs`: one function per divergence class (the four historical ones, plus an
-  overflow case for every Int operation in point 1), with unit tests. They must pass under **both**
-  `axon.py test` and `cargo test` of the transpiled crate (unit tests are transpiled to `#[test]`).
-  Show that at least the overflow tests fail on the previous commit.
-- `tools/difftest.py` on **every** transpilable example with ≥ 50 cases per function: 0 mismatches,
-  *including error outcomes*. Paste the per-example table (cases, values compared, errors compared).
-- All examples' `axon.py test` output unchanged, or every change explained (e.g. a function that now
-  overflows; fix it with a `requires` or a `domain`, do not hide it).
+
+- **`examples/semantics.axs`**: one function per divergence class — the four historical ones plus an
+  overflow case for every Int operation — with 22 unit tests. Passes under **both** `axon.py test`
+  (22/22, 18/18 property-tested) and `cargo test` of the transpiled crate (22/22). The overflow
+  functions use `(domain ...)` rather than `requires`, so the property tester stays green while
+  difftest's generator feeds ±2^63 straight into them.
+- **`tools/difftest.py` on every transpilable example, 50 cases per function**: 0 mismatches,
+  including error outcomes (e.g. semantics.axs alone compares 204 error outcomes). The run found and
+  fixed three real divergences: `rem`/`mod` of −2^63 by −1, and the `get`/`slice` message text on
+  strings.
+- **All examples' `axon.py test` output**: unchanged except for the documented fallout — functions
+  that are partial on the i64 boundary now declare it (requires/domain); see the v0.64 CHANGELOG
+  list.
 
 ---
 
@@ -314,6 +333,12 @@ registered Python reference implementation. Contracts on an extern are checked a
     type-parameter hashing.
   - Checked Int left shifts in Rust.
   - Rust/Python operator precedence.
+- v0.63 (P0-1): the SMT backend (`axon_smt.py`) — `prove` over unbounded inputs via z3 (Int/Bool/Str/
+  List/U64/Float, obligations, structural induction, loops with invariant/decreases), replay-certified
+  counterexamples, the hand-written provers demoted to cross-check.
+- v0.64 (P0-2): one semantics — `Int` is i64 in both backends with `E_OVERFLOW` matching Rust's panic
+  texts; `tools/difftest.py` compares outcomes (values and errors) with boundary generators;
+  `examples/semantics.axs`; the SPEC.md §4.5 semantics table.
 
 ## Tool reference
 

@@ -11,6 +11,7 @@ ensures result >= lo && result <= hi
 { if x < lo { lo } else if x > hi { hi } else { x } }
 
 fn abs(n: Int) -> Int
+requires n > -9223372036854775808
 ensures result >= 0
 { if n < 0 { neg(n) } else { n } }
 
@@ -27,14 +28,17 @@ ensures result <= a && result <= b
 { if a < b { a } else { b } }
 
 fn inc(n: Int) -> Int
+requires n < 9223372036854775807
 ensures result == n + 1
 { n + 1 }
 
 fn double(n: Int) -> Int
+requires n >= -4611686018427387904 && n <= 4611686018427387903
 ensures result == 2 * n
 { n + n }
 
 fn neg_twice(n: Int) -> Int
+requires n > -9223372036854775808
 ensures result == n
 { neg(neg(n)) }
 
@@ -98,10 +102,11 @@ ensures result <= xs.len()
 
 // ---- loops (SMT: invariant/decreases clauses) ----
 fn sum_loop(n: Int) -> Int
-requires n >= 0
+requires n >= 0 && n <= 100000
 ensures result == n * (n + 1) / 2
 { var i = 0; var acc = 0;
   while i <= n
+  invariant 0 <= i
   invariant acc * 2 == i * (i - 1)
   invariant i <= n + 1
   { acc = acc + i; i = i + 1 }; acc }
@@ -130,6 +135,7 @@ ensures result == b + a
 
 // ---- Float (SMT: IEEE-754 doubles; proofs assume non-NaN inputs) ----
 fn float_neg_twice(x: Float) -> Float
+requires x == x
 ensures result == x
 { neg(neg(x)) }
 
@@ -144,5 +150,8 @@ ensures result == d || result != d
 { match o { Some(v) => v, None => d } }
 
 fn add3(a: Int, b: Int, c: Int) -> Int
+requires a >= -3000000000000000000 && a <= 3000000000000000000 &&
+          b >= -3000000000000000000 && b <= 3000000000000000000 &&
+          c >= -3000000000000000000 && c <= 3000000000000000000
 ensures result == a + b + c
 { a + b + c }

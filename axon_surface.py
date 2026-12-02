@@ -6,7 +6,7 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, RESERVED as CORE_RESERVED, u64_literal
+from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal
 
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
             "test", "requires",
@@ -36,6 +36,19 @@ def err(msg, line, fix=None, code="E_SYNTAX"):
     e = AxError(code, msg, f"line:{line}", fix=fix)
     e.d["line"] = line
     return e
+
+
+def _i64_lit(v, line):
+    """Integer literals are 64-bit signed in every backend (ToDo P0-2): reject at the point the
+    sign is known, so `-9223372036854775808` (i64::MIN) stays representable. Float and u64
+    literals pass through untouched."""
+    if not isinstance(v, int) or isinstance(v, U64):
+        return v
+    if not -(2**63) <= v <= 2**63 - 1:
+        raise err(f"integer literal {v} does not fit in i64 (Int is 64-bit signed)", line,
+                  fix="for unsigned 64-bit (wrapping) arithmetic use the U64 type and a u64 literal, "
+                      "e.g. 0xcbf29ce484222325u64")
+    return v
 
 
 # ------------------------------------------------------------------ lexer
@@ -264,7 +277,7 @@ class Parser:
         neg = self.at("-")
         if neg: self.eat("-")
         v = self.eat(kind="NUM")[1]
-        return -v if neg else v
+        return _i64_lit(-v if neg else v, self.line())
 
     # ---- statements
     def block(self, decls=()):
@@ -355,7 +368,7 @@ class Parser:
         ln = self.line()
         if self.at("-"):
             self.eat()
-            if self.peek()[0] == "NUM": return self.postfix(("num", -self.eat()[1], ln))
+            if self.peek()[0] == "NUM": return self.postfix(("num", _i64_lit(-self.eat()[1], ln), ln))
             return ("neg", self.unary(), ln)
         if self.at("!"): self.eat(); return ("not", self.unary(), ln)
         if self.at("~"): self.eat(); return ("bitnot", self.unary(), ln)
@@ -386,7 +399,7 @@ class Parser:
 
     def primary(self):
         tk = self.peek(); ln = tk[2]
-        if tk[0] == "NUM": self.eat(); return ("num", tk[1], ln)
+        if tk[0] == "NUM": self.eat(); return ("num", _i64_lit(tk[1], ln), ln)
         if tk[0] == "STR": self.eat(); return ("str", tk[1], ln)
         if self.at("true") or self.at("false"): self.eat(); return ("bool", tk[1] == "true", ln)
         if tk[0] == "ID":

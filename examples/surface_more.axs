@@ -1,7 +1,7 @@
 // More surface-syntax features: inferred list types, while with flags, chars, records, method calls.
 type Point { x: Int, y: Int }
 fn squares(n: Int) -> List<Int>
-    requires n >= 0
+    requires n >= 0 && n <= 30
     domain n in 0..30
 {
     var xs = []
@@ -19,7 +19,7 @@ fn first_neg(xs: List<Int>) -> Int {
     found
 }
 fn caesar(s: Str, k: Int) -> Str
-    requires k >= 0
+    requires k >= 0 && k <= 25
 {
     var out = ""
     for c in s.chars() {
@@ -28,8 +28,14 @@ fn caesar(s: Str, k: Int) -> Str
     }
     out
 }
-fn norm1(p: Point) -> Int { abs(p.x) + abs(p.y) }
-fn twice(n: Int) -> Int { n * 2 }
+fn norm1(p: Point) -> Int
+requires p.x >= -4611686018427387904 && p.x <= 4611686018427387903 &&
+          p.y >= -4611686018427387904 && p.y <= 4611686018427387903
+{ abs(p.x) + abs(p.y) }
+
+fn twice(n: Int) -> Int
+requires n >= -4611686018427387904 && n <= 4611686018427387903
+{ n * 2 }
 fn words(s: Str) -> List<Str> { s.split(" ").filter(|w| w != "") }
 fn idx(xs: List<Int>, v: Int) -> Int { xs.find(v).unwrap_or(-1) }
 test sq { let s = squares(4); s == [0, 1, 4, 9] }

@@ -76,7 +76,7 @@ def norm(obj):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
-    ap.add_argument("--difftest-cases", type=int, default=20)
+    ap.add_argument("--difftest-cases", type=int, default=50)
     ap.add_argument("--skip-cargo", action="store_true")
     ap.add_argument("--baseline", metavar="REV")
     ap.add_argument("--json", action="store_true")
@@ -149,7 +149,7 @@ def main(argv):
     report["steps"]["cargo_test"] = {"per_file": {}, "failures": []}
     if not a.quick:
         for p in difftest_list():
-            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=300)
+            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=600)
             b = os.path.basename(p)
             mism = len(j.get("mismatches", []))
             report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1}

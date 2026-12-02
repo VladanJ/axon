@@ -5,6 +5,7 @@
 
 (fn double (params (x Int)) (returns Int)
   (doc "Twice x.")
+  (requires (and (>= x -4611686018427387904) (<= x 4611686018427387903)))
   (ensures (= result (+ x x)))
   (body (* x 2)))
 

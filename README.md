@@ -153,7 +153,13 @@ Content hashing (`dedup.ax`): `max-of(a,b)` and `bigger(left,right)` have the sa
 
 This prototype demonstrates the *shape* of the idea, not a production language. The main deliberate shortcuts:
 
-- The Rust backend maps `Int` to `i64` (overflow panics) and `U64` to `u64` (wrapping, for hashes and checksums), and runs contracts in debug builds only unless `--features contracts`. Generated sort and search code run on par with C and hand-written safe Rust; see RUST_BACKEND.md.
+- `Int` is **64-bit signed in both backends** (i64): overflow is an `E_OVERFLOW` error in the
+  interpreter with the exact message compiled Rust panics with, and `tools/difftest.py` compares
+  outcomes — values *and* errors — on every transpilable example (ToDo P0-2, v0.64;
+  `examples/semantics.axs` pins the semantics under both `test` and `cargo test`). `U64` is `u64`
+  (wrapping, for hashes and checksums). Contracts run in debug builds only unless
+  `--features contracts`. Generated sort and search code run on par with C and hand-written safe
+  Rust; see RUST_BACKEND.md.
 - Contracts are verified by **property testing plus runtime checks**, and by **`prove`** in two ways:
   over an explicit `(domain ...)` by bounded exhaustive verification, and over unbounded inputs by
   an **SMT backend** (`z3-solver`, optional) that proves contracts for the Int/Bool/Str/List/U64/Float

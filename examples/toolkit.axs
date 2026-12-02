@@ -40,7 +40,10 @@ fn int_take(xs: List<Int>, n: Int) -> List<Int> { int_reverse(take_rev(xs, n)) }
 fn take_rev(xs: List<Int>, n: Int) -> List<Int> { if n <= 0 || xs.len() == 0 { [] } else { take_rev(xs.slice(1, xs.len()), n - 1).push(xs[0]) } }
 
 // ---------------------------------------------------------------- layer 3: number theory + dates
-fn abs(n: Int) -> Int { if n < 0 { 0 - n } else { n } }
+fn abs(n: Int) -> Int
+requires n > -9223372036854775808
+ensures result >= 0
+{ if n < 0 { 0 - n } else { n } }
 fn sign(n: Int) -> Int { if n < 0 { -1 } else if n > 0 { 1 } else { 0 } }
 
 fn gcd(a: Int, b: Int) -> Int
@@ -140,7 +143,7 @@ fn analyze(s: Str) -> Int { word_count(s) + longest_word(s) + count_char(s, " ")
 fn checksum(s: Str) -> Int { checksum_from(s, 0) % 256 }
 fn checksum_from(s: Str, i: Int) -> Int { if i >= s.len() { 0 } else { s[i].code() + checksum_from(s, i + 1) } }
 fn summarize(nums: List<Int>) -> Str
-requires nums.len() > 0
+requires nums.len() > 0 && int_sum(nums) >= -9223372036854775808 && int_sum(nums) <= 9223372036854775807
 { str_join([to_base(int_sum(nums), 10), to_base(int_max(nums), 10), to_base(nums.len(), 10)], "/") }
 
 // ---------------------------------------------------------------- tests

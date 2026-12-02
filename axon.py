@@ -50,14 +50,24 @@ def u64_literal(digits, line=None, code="E_PARSE"):
     return U64(v)
 
 
+def _i64_lit(v, line, shown):
+    """Integer literals are 64-bit signed in every backend: out-of-range is a load-time error,
+    the same one the transpiler raises (ToDo P0-2)."""
+    if not I64_MIN <= v <= I64_MAX:
+        raise AxError("E_RUST_RANGE", f"integer literal {shown} does not fit in i64 (Int is 64-bit signed)",
+                      line=line, fix="for unsigned 64-bit (wrapping) arithmetic use the U64 type and a "
+                                    "u64 literal, e.g. 0xcbf29ce484222325u64")
+    return v
+
+
 def _atom(w, line=None):
     if w == "true": return True
     if w == "false": return False
     if _U64_RE.fullmatch(w): return u64_literal(w[:-3], line)
     if w.startswith("0x") or w.startswith("0X"):
-        try: return int(w, 16)
+        try: return _i64_lit(int(w, 16), line, w)
         except ValueError: return Sym(w)
-    try: return int(w)
+    try: return _i64_lit(int(w), line, w)
     except ValueError:
         return _float_literal(w, line) if _FLOAT_RE.fullmatch(w) else Sym(w)
 
@@ -179,6 +189,14 @@ class FileHandle:
 
 
 _M64 = (1 << 64) - 1
+I64_MIN, I64_MAX = -(2**63), 2**63 - 1  # Int is 64-bit signed in every backend (ToDo P0-2)
+
+
+def _i64(v, opmsg, path):
+    """E_OVERFLOW with the exact message compiled Rust panics with (`overflow-checks = true`)."""
+    if not I64_MIN <= v <= I64_MAX:
+        raise AxError("E_OVERFLOW", opmsg, path)
+    return v
 
 
 class U64(int):
@@ -1425,7 +1443,11 @@ class Interp:
                 return i >= 0 if h == "contains" else (SOME(i) if i >= 0 else NONE())
             if h == "sort": return sorted(a[0])
             if h == "reverse": return a[0][::-1]
-            if h == "sum": return sum(a[0])
+            if h == "sum":
+                acc = 0
+                for x in a[0]:
+                    acc = _i64(acc + x, "attempt to add with overflow", path)
+                return acc
             if h == "chars": return list(a[0])
             if h == "split":
                 if a[1] == "":
@@ -1441,7 +1463,7 @@ class Interp:
                 r = _str_to_int(a[0]); return SOME(r[0]) if r else NONE()
             if h in _ASCII_P: return a[0] != "" and all(_ASCII_P[h](c) for c in a[0])
             if h == "to_str": return a[0] if isinstance(a[0], str) else vshow(a[0])
-            if h == "abs": return abs(a[0])
+            if h == "abs": return _i64(abs(a[0]), "attempt to negate with overflow", path)
             if h == "unwrap_or": return a[0].fields[0] if a[0].ctor == "Some" else a[1]
             if h == "is_some": return a[0].ctor == "Some"
             if h == "is_none": return a[0].ctor == "None"
@@ -1450,13 +1472,29 @@ class Interp:
         if h in ARITH:
             if h == "+" and a and isinstance(a[0], (str, Rope)):
                 return functools.reduce(lambda x, y: Rope(x, y), a)
-            return functools.reduce(ARITH[h], a)
+            if a and isinstance(a[0], (float, U64, list)):
+                return functools.reduce(ARITH[h], a)  # floats, wrapping U64, list concatenation
+            acc = a[0]
+            for x in a[1:]:  # each step is checked: Rust folds left and panics on the first overflow
+                acc = _i64(ARITH[h](acc, x),
+                           {"+": "attempt to add with overflow", "-": "attempt to subtract with overflow",
+                            "*": "attempt to multiply with overflow"}[h], path)
+            return acc
         if h in PARTIAL_T:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
                               args=[dshow(x) for x in a])
             if isinstance(a[0], U64): return a[0] // a[1] if h == "quot" else a[0] % a[1]
-            return PARTIAL_T[h](*a)
+            if a[0] == I64_MIN and a[1] == -1 and h == "rem":
+                # Rust's `i64::MIN % -1` panics (the remainder is computed through the overflowing
+                # quotient); match it exactly. quot falls through: (a - r) // b is 2^63, caught
+                # below as "attempt to divide with overflow" like Rust's `a / b`.
+                raise AxError("E_OVERFLOW", "attempt to calculate the remainder with overflow", path)
+            # truncating quot/rem without an overflowing intermediate quotient
+            m = a[0] % a[1]
+            r = m if m == 0 or (m < 0) == (a[0] < 0) else m - a[1]
+            if h == "rem": return r
+            return _i64((a[0] - r) // a[1], "attempt to divide with overflow", path)
         if h in ("pop", "last"):
             if not a[0]:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: list is not empty", path)
@@ -1492,7 +1530,10 @@ class Interp:
             except OverflowError:  # only reachable with the interpreter's unbounded Int; i64 always fits
                 raise AxError("E_REQUIRES", "precondition of builtin 'to_float' violated: |n| < 2^1024", path,
                               args=[dshow(a[0])], fix="the Int is too large to be represented as a Float")
-        if h == "neg": return -a[0]
+        if h == "neg":
+            if isinstance(a[0], int) and not isinstance(a[0], U64):
+                return _i64(-a[0], "attempt to negate with overflow", path)
+            return -a[0]  # floats, or U64 (wraps via __neg__)
         if h == "to_u64": return U64(a[0])  # modulo 2^64, like C's (uint64_t) cast
         if h == "to_int":
             if a[0] > 2**63 - 1:
@@ -1503,7 +1544,11 @@ class Interp:
             if a[1] == 0:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: divisor != 0", path,
                               args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
-            return PARTIAL[h](*a)
+            if a[0] == I64_MIN and a[1] == -1 and h == "mod":
+                raise AxError("E_OVERFLOW", "attempt to calculate the remainder with overflow", path)
+            if h == "div":
+                return _i64(a[0] // a[1], "attempt to divide with overflow", path)
+            return a[0] % a[1]  # floor mod, like Python and Rust's ax_mod (no intermediate overflow)
         if h in CMP: return CMP[h](*a)
         if h == "not": return not a[0]
         if h == "&": return a[0] & a[1]
@@ -1513,6 +1558,8 @@ class Interp:
             if not 0 <= a[1] < 64:
                 raise AxError("E_REQUIRES", f"precondition of builtin '{h}' violated: 0 <= shift < 64",
                               path, args=[dshow(x) for x in a], fix="keep the shift count in 0..63")
+            if h in ("<<", "shl") and isinstance(a[0], int) and not isinstance(a[0], U64):
+                return _i64(a[0] << a[1], "attempt to shift left with overflow", path)
             return (a[0] << a[1]) if h in ("<<", "shl") else (a[0] >> a[1])
         if h == "~": return ~a[0]
         if h == "=": return a[0] == a[1]
@@ -1716,12 +1763,18 @@ class Hasher:
 
 def gen(t, rnd, depth=0):
     if t == "File": return None  # io functions are skipped by property testing
-    if t == "Int": return rnd.choice([0, 1, -1, 2, -2, rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
+    if t == "Int":
+        return rnd.choice([0, 1, -1, 2, -2, I64_MAX, I64_MIN, I64_MAX - 1, I64_MIN + 1,
+                           rnd.randint(-10, 10), rnd.randint(-1000, 1000)])
     if t == "U64": return U64(rnd.choice([0, 1, 2, _M64, 2**63, rnd.randint(0, 1000), rnd.getrandbits(64)]))
-    if t == "Float": return rnd.choice([0.0, 1.0, -1.0, 0.5, -0.5, rnd.uniform(-10, 10), rnd.uniform(-1000, 1000)])
+    if t == "Float":
+        return rnd.choice([0.0, 1.0, -1.0, 0.5, -0.5, -0.0, float("nan"), float("inf"),
+                           float("-inf"), 5e-324, 2.2250738585072014e-308, 1e308, -1e308,
+                           rnd.uniform(-10, 10), rnd.uniform(-1000, 1000)])
     if t == "Bool": return rnd.random() < 0.5
     if t == "Str":
-        return rnd.choice(["", "a", "ab", "Hello", "héllo", 'a"b\\c', "x\ty", "-12", "007",
+        return rnd.choice(["", "a", "ab", "Hello", "héllo", "日本語", 'a"b\\c', "x\ty", "\r", "\x1d",
+                           "\u2028", "-12", "007",
                            "".join(rnd.choice("xyz -1") for _ in range(rnd.randint(1, 6)))])
     if t == "Unit": return None
     if t[0] == "Option": return SOME(gen(t[1], rnd, depth + 1)) if rnd.random() < 0.7 else NONE()
@@ -1823,12 +1876,16 @@ def _shrink(mod, fn, args, code):
         try:
             if not all(it.ev(r, env, "") for r in fn.requires): return None
         except (AxError, AxFail): return None
+        # re-arm the one-shot timer per candidate: a slow candidate must not hang the shrinker,
+        # and _Slow must NOT be swallowed here (it stops the whole property test, not one candidate)
+        signal.setitimer(signal.ITIMER_REAL, CASE_SECONDS)
         try:
             it.call(fn.name, cand); return None
         except AxFail: return None
         except AxError as e:
             return e.d if e.d.get("code") == code else None
-        except Exception: return None
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
 
     if run(args) is None: return args, None
     cur, steps = list(args), 0
@@ -2748,32 +2805,48 @@ def _check_contract(extra, path, conj, result_aff, varset, lenvars):
 PROVE_MAX_LIST = 4  # lists are enumerated up to this length (a domain bounds elements, not length)
 
 
-def _domain_bounds(fn):
-    """The values to enumerate per parameter for an exhaustive proof, or None if a parameter
-    is unbounded. Int -> the declared domain; Bool -> [False, True]; (List Int) -> every list of
-    length 0..PROVE_MAX_LIST with elements in the declared domain."""
+def _domain_bounds(fn, budget=200_000):
+    """The values to enumerate per parameter for an exhaustive proof, or None. Returns (bounds,
+    total): bounds is None when a parameter has no domain or when the case count exceeds the
+    budget (huge domains are counted, never materialized — materializing e.g. 2e9 elements would
+    exhaust memory), with `total` distinguishing the two None cases."""
     from itertools import product
+    total = 1
+    counts = []
+    for name, t in fn.params:
+        if t == "Bool":
+            counts.append(2)
+        elif t == "Int":
+            d = getattr(fn, "domain", {}).get(name)
+            if not d: return None, None
+            lo, hi = d
+            counts.append(hi - lo + 1)
+        elif t == ("List", "Int"):
+            d = getattr(fn, "domain", {}).get(name)
+            if not d: return None, None
+            lo, hi = d
+            n = sum((hi - lo + 1) ** L for L in range(PROVE_MAX_LIST + 1))
+            counts.append(n)
+        else:
+            return None, None
+        total *= counts[-1]
+        if total > budget:
+            return None, total
     out = []
     for name, t in fn.params:
         if t == "Bool":
             out.append([False, True])
         elif t == "Int":
-            d = getattr(fn, "domain", {}).get(name)
-            if not d: return None
-            lo, hi = d
+            lo, hi = getattr(fn, "domain", {}).get(name)
             out.append(list(range(lo, hi + 1)))
-        elif t == ("List", "Int"):
-            d = getattr(fn, "domain", {}).get(name)
-            if not d: return None
-            lo, hi = d
+        else:
+            lo, hi = getattr(fn, "domain", {}).get(name)
             elems = list(range(lo, hi + 1))
             lsts = []
             for L in range(PROVE_MAX_LIST + 1):
                 lsts += [list(p) for p in product(elems, repeat=L)]
             out.append(lsts)
-        else:
-            return None
-    return out
+    return out, total
 
 
 def _smt_or_legacy(fn, mod):
@@ -2818,7 +2891,11 @@ def prove(mod, names, budget=200_000):
                             "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
                                       ("does not type-check" if name not in good else "no contracts")})
             continue
-        bounds = _domain_bounds(fn)
+        bounds, total = _domain_bounds(fn)
+        if bounds is None and total is not None:
+            results.append({"fn": name, "status": "unbounded", "cases": total,
+                            "fix": f"the domain has {total} cases; narrow it or raise the budget"})
+            continue
         if bounds is None:
             status, cex, how = _smt_or_legacy(fn, mod)
             if status == "proved":

@@ -81,7 +81,9 @@ fn find_len(cs: List<Code>, sym: Int) -> Int {
     else { match cs[0] { Code(s, bits) => if s == sym { bits.len() } else { find_len(cs.slice(1, cs.len()), sym) } } }
 }
 
-fn total_bits(freqs: List<Freq>) -> Int { total_bits_loop(freqs, huffman_codes(freqs)) }
+fn total_bits(freqs: List<Freq>) -> Int
+requires freqs.all(|f| match f { Freq(s, c) => c >= -1000000000 && c <= 1000000000 })
+{ total_bits_loop(freqs, huffman_codes(freqs)) }
 
 fn total_bits_loop(freqs: List<Freq>, cs: List<Code>) -> Int {
     if freqs.len() == 0 { 0 }
@@ -89,7 +91,7 @@ fn total_bits_loop(freqs: List<Freq>, cs: List<Code>) -> Int {
 }
 
 fn heap_ok(h: List<HNode>, i: Int) -> Bool
-requires i >= 0
+requires i >= 0 && i <= h.len()
 {
     let l = 2 * i + 1
     if l >= h.len() { true }

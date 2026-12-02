@@ -170,19 +170,19 @@ ensures result == 0
 
 // ---- loops with a wrong postcondition ----
 fn bad_loop(n: Int) -> Int
-requires n >= 0
+requires n >= 0 && n <= 100000
 ensures result == n + 1
 { var i = 0; while i < n { i = i + 1 }; i }
 
 fn bad_loop2(n: Int) -> Int
-requires n >= 0
+requires n >= 0 && n <= 100000
 ensures result == 0
 { var i = 0; while i < n { i = i + 1 }; i }
 
 // A loop with a WRONG invariant: it holds at the start but not after the first iteration, so the
 // preservation check must fail (the interpreter raises E_INVARIANT on the second check).
 fn bad_loop_inv(n: Int) -> Int
-requires n >= 0
+requires n >= 0 && n <= 100000
 ensures result == n
 { var i = 0; while i < n invariant i == 0 { i = i + 1 }; i }
 

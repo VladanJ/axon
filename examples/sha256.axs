@@ -19,7 +19,9 @@ fn k(i: Int) -> Int {
 }
 
 // ---- message padding: append 0x80, zeros, then the 64-bit bit-length (big-endian) ----
-fn sha256(bytes: List<Int>) -> List<Int> { compress(pad(bytes, bytes.len() * 8), h0()) }
+fn sha256(bytes: List<Int>) -> List<Int>
+requires bytes.all(|b| b >= 0 && b <= 255)
+{ compress(pad(bytes, bytes.len() * 8), h0()) }
 
 fn pad(bytes: List<Int>, bitlen: Int) -> List<Int> {
     pad2(push(bytes, 0x80), bitlen)

@@ -35,7 +35,7 @@
 
 ## 3. Types
 
-`Int | Float | U64 | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `U64` is an unsigned 64-bit integer with C `uint64_t` semantics: `+ - *`, `neg`, bitwise operators and left shifts wrap modulo 2^64, right shift is logical, and `quot`/`rem`/`fdiv` are unsigned — identical in the interpreter and compiled code (`u64` with wrapping operations). Its literals carry a suffix: `123u64`, `0xcbf29ce484222325u64` (0 to 2^64−1). `U64` and `Int` never mix implicitly; convert with `to_u64`/`to_int`. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
+`Int | Float | U64 | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Int` is a **64-bit signed integer** (i64) in both the interpreter and compiled code: every overflowing operation — `+ - *`, unary `-`, `abs`, `sum`, `quot`/`div` of `-2^63` by `-1`, `rem`/`mod` of `-2^63` by `-1`, `shl` that loses bits, and out-of-range integer literals (a load-time error) — raises **`E_OVERFLOW`** with the exact message compiled Rust panics with, e.g. `attempt to add with overflow` (v0.64, ToDo P0-2). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `U64` is an unsigned 64-bit integer with C `uint64_t` semantics: `+ - *`, `neg`, bitwise operators and left shifts wrap modulo 2^64, right shift is logical, and `quot`/`rem`/`fdiv` are unsigned — identical in the interpreter and compiled code (`u64` with wrapping operations). Its literals carry a suffix: `123u64`, `0xcbf29ce484222325u64` (0 to 2^64−1). `U64` and `Int` never mix implicitly; convert with `to_u64`/`to_int`. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 ### 3.1 User-defined sum types
 
@@ -83,11 +83,11 @@
 | `div mod` | Int Int → Int (floor) | divisor ≠ 0 | |
 | `quot rem` | Int Int → Int (truncating, like C/Rust); U64 U64 → U64 | divisor ≠ 0 | `(quot -7 2)` = -3, `(rem -7 2)` = -1 |
 | `fdiv` | Int Int → Int (truncating); U64 U64 → U64; Float Float → Float (real division) | divisor ≠ 0 | Surface `/`; `(fdiv 7 2)` = 3, `(fdiv 7.0 2.0)` = 3.5 |
-| `to_float` | Int → Float | \|n\| < 2^1024 | `(to_float 3)` = 3.0; rounds to nearest. The precondition only matters for the interpreter's unbounded Int (a 64-bit Int always fits) |
+| `to_float` | Int → Float | \|n\| < 2^1024 | `(to_float 3)` = 3.0; rounds to nearest. The precondition is vacuous for a 64-bit Int (always fits) but is enforced in both backends |
 | `neg` | Int → Int; Float → Float; U64 → U64 (wrapping) | | Unary minus; surface `-x` |
 | `to_u64` | Int → U64 | | Modulo 2^64, like C's `(uint64_t)` cast: `(to_u64 -1)` = 18446744073709551615u64 |
 | `to_int` | U64 → Int | value ≤ 2^63−1 | |
-| `& \| ^ << >>` | Int Int → Int; U64 U64 → U64 (shifts: U64 Int → U64) | shift count in 0..63 | Bitwise and / or / xor / shift-left / shift-right. An Int left shift is multiplication by 2^n (an overflow error in compiled code, like `*`); a U64 left shift drops the high bits and its right shift is logical. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
+| `& \| ^ << >>` | Int Int → Int; U64 U64 → U64 (shifts: U64 Int → U64) | shift count in 0..63 | Bitwise and / or / xor / shift-left / shift-right. An Int left shift is multiplication by 2^n (an `E_OVERFLOW` in both backends, like `*`); a U64 left shift drops the high bits and its right shift is logical. In surface syntax `<<`/`>>` are written `shl`/`shr` (the `>>` tokens collide with `List<List<Str>>`) |
 | `~` | Int → Int; U64 → U64 | | Bitwise not |
 | `shl shr` | Int Int → Int | 0 ≤ shift < 64 | Surface names for `<<`/`>>` |
 | `< <= > >=` | Int Int → Bool; Float Float → Bool; U64 U64 → Bool (unsigned); Str Str → Bool | | |
@@ -133,6 +133,41 @@
 `is_alpha`, `is_space`, `is_upper`, `is_lower` (ASCII), `to_str`, `unwrap_or`, `is_some`, `is_none`, `abs`.
 `len`, `get` and `slice` also accept strings (code points); `+` concatenates strings and lists; `< <= > >=` compare
 strings by code point; `range` also takes `(range a b)`.
+
+### 4.5 One semantics (v0.64, ToDo P0-2): interpreter ↔ compiled Rust
+
+The interpreter and compiled Rust must agree on **values and errors**; `tools/difftest.py` compares
+outcomes (a value, or an error whose message equals the Rust panic text) on every transpilable
+example with boundary values (Int ±2^63 boundaries, Float NaN/±inf/−0.0/subnormals, U64 0/2^63/2^64−1,
+strings with `\r`, `\x1d`, `\u2028`). `examples/semantics.axs` pins one function per divergence class
+under both `axon.py test` and `cargo test`.
+
+| Operation | Interpreter | Compiled Rust |
+|---|---|---|
+| Int `+ - *`, unary `-`, `abs`, `sum`, `shl` overflow | `E_OVERFLOW`, message = Rust panic (`attempt to add/subtract/multiply/negate/shift left with overflow`) | panic (checked, also in release: `overflow-checks = true`) |
+| Int `quot`/`div` of −2^63 by −1 | `E_OVERFLOW` `attempt to divide with overflow` | panic (checked `a / b`) |
+| Int `rem`/`mod` of −2^63 by −1 | `E_OVERFLOW` `attempt to calculate the remainder with overflow` | panic (`a % b`) |
+| Int `quot`/`rem`/`fdiv` | truncation toward zero (C-style) | `a / b`, `a % b`, `ax_quot`/`ax_rem` |
+| Int `div`/`mod` | floor (Python-style) | `ax_div`/`ax_mod` (floor, no overflowing intermediate) |
+| Int `>>`/`shr`, `<<`/`shl` count | `E_REQUIRES` `precondition of builtin '…' violated: 0 <= shift < 64` | `ax_shift_fail` panic, same text |
+| Int literal out of i64 range | load-time error `integer literal … does not fit in i64 (Int is 64-bit signed)` | same load-time error (both backends share the loaders) |
+| `to_int` (U64 > 2^63−1) | `E_REQUIRES` `precondition of builtin 'to_int' violated: value <= 9223372036854775807` | `ax_to_int` panic, same text |
+| `to_float` (\|n\| ≥ 2^1024) | `E_REQUIRES` `precondition of builtin 'to_float' violated: \|n\| < 2^1024` | vacuous for i64 (cannot trigger); the interpreter enforces it for parity |
+| U64 `+ - * neg & \| ^ <<` | wraps modulo 2^64 (`U64` dunders) | `wrapping_*` operations |
+| U64 `>>` | logical shift | `a >> n` (u64) |
+| U64 `quot`/`rem`/`fdiv` | unsigned division | `a / b`, `a % b` (u64) |
+| Float arithmetic | Python `float` (binary64, RNE) | `f64` (IEEE-754, RNE) |
+| Float `/` by 0.0 (incl. −0.0) | `E_REQUIRES` `precondition of builtin 'fdiv' violated: divisor != 0` | `ax_fdiv` panic, same text |
+| Float `min`/`max` with NaN/±0 | `b < a ? b : a` (Python's order) | `ax_fmin`/`ax_fmax` (same order, never `f64::min/max`) |
+| Float `show` (NaN, ±inf, subnormals, exponents) | `str(float)` | `ax_show_float` (same shortest-decimal form) |
+| Division/modulo/`get`/`slice`/`pop`/`last`/shifts preconditions | `E_REQUIRES`, `precondition of builtin '…' violated: …` | panic with the identical text |
+| `show` of a Str | the string itself at the top level (quoted only when nested in a list) | `AxShow::show_top` (same) |
+| `str-to-int` / `parse_int` | `[-2^63, 2^63)` strict decimal, else empty/`None` | `i64::from_str`, same range |
+| String indexing | Unicode code points (never bytes) | `s.chars()` (UTF-8, code points) |
+
+The runtime **contracts** (`requires`/`ensures`/loop `invariant`/`decreases`) are checked in the
+interpreter always and in compiled code in debug builds (or with `--features contracts`); difftest
+therefore compares only errors from function *bodies*, never from contract evaluation.
 
 Builtins take **positional** arguments only. Builtin names, special forms (`if let do loop match case list nil fail and or forall exists`), `_`, `unit` and `result` are reserved.
 
@@ -257,6 +292,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE` | `match` misses a constructor / repeats one |
 | `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
 | `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |
+| `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |

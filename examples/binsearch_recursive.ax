@@ -6,7 +6,7 @@
 
 (fn is-sorted-from
   (params (xs (List Int)) (i Int)) (returns Bool) (effects)
-  (requires (>= i 0))
+  (requires (>= i 0) (<= i (len xs)))
   (body (if (>= (+ i 1) (len xs)) true
           (and (<= (get xs i) (get xs (+ i 1))) (is-sorted-from xs (+ i 1))))))
 

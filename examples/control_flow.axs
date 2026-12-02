@@ -7,7 +7,9 @@ fn first_dup(xs: List<Int>) -> Int {
     }
     -1
 }
-fn sum_until_neg(xs: List<Int>) -> Int {
+fn sum_until_neg(xs: List<Int>) -> Int
+requires xs.all(|x| x >= -1000000000000000000 && x <= 1000000000000000000)
+{
     var total = 0
     for x in xs {
         if x < 0 { break }
@@ -16,7 +18,9 @@ fn sum_until_neg(xs: List<Int>) -> Int {
     }
     total
 }
-fn names(xs: List<Int>) -> Int {
+fn names(xs: List<Int>) -> Int
+requires xs.all(|x| x <= 9223372036854775791)
+{
     let rem = 3
     var take = 0
     var max = 0
@@ -26,7 +30,10 @@ fn names(xs: List<Int>) -> Int {
     }
     take + max
 }
-fn siblings(o: Option<Int>, p: Option<Int>) -> Int {
+fn siblings(o: Option<Int>, p: Option<Int>) -> Int
+requires (match o { Some(i) => i >= -2305843009213693900 && i <= 2305843009213693900, None => true }) &&
+          (match p { Some(i) => i >= -2305843009213693900 && i <= 2305843009213693900, None => true })
+{
     var acc = 0
     match o {
         Some(i) => acc += i,
@@ -41,7 +48,9 @@ fn siblings(o: Option<Int>, p: Option<Int>) -> Int {
     for j in 0..3 { i += j }
     i
 }
-fn find_pair(xs: List<Int>, target: Int) -> List<Int> {
+fn find_pair(xs: List<Int>, target: Int) -> List<Int>
+requires xs.all(|x| x >= -4611686018427387904 && x <= 4611686018427387903)
+{
     var i = 0
     while i < xs.len() {
         var j = i + 1

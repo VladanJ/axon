@@ -100,7 +100,7 @@
 ; Stack-depth stress test: a 200 000-element list.
 (fn big-sum
   (params (n Int)) (returns Int) (effects)
-  (requires (>= n 0))
+  (requires (>= n 0) (<= n 1000000))
   (ensures (= (* 2 result) (* n (- n 1))))
   (body (let xs (range n)
           (loop (vars (i Int 0) (acc Int 0))

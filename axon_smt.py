@@ -32,6 +32,7 @@ ARITH = {"+", "-", "*"}
 CMP = {"<", "<=", ">", ">=", "=", "!="}
 
 MAX_DOUBLE = 2**1024 - 2**971  # the largest finite IEEE-754 double, exactly
+I64_LO, I64_HI = z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1) if z3 else (None, None)
 
 
 class SMT:
@@ -67,16 +68,34 @@ class SMT:
                 self.unsupported = f"unsupported parameter type {A.show(t)}"
                 return None
             self.env[n] = z3.Const(n, s)
-        # Float verification assumes non-NaN inputs: IEEE NaN breaks reflexivity of `==`, so no
-        # equality-based contract can hold for NaN. Documented scope limitation of Float proofs.
-        self.assume = [z3.Not(z3.fpIsNaN(self.env[n]))
-                       for n, t in self.fn.params if self.sort(t) == z3.Float64()]
+        # A list cannot have more than 2^63-1 elements (len is an Int, itself i64), and two such
+        # lists cannot be concatenated in either backend — so 2^62-1 per list is a sound bound
+        # (8 exabytes of elements is unbuildable anywhere). This keeps concatenations of lengths
+        # inside i64, which the interpreter's own len arithmetic requires.
+        self.assume = [z3.And(0 <= z3.Length(self.env[n]), z3.Length(self.env[n]) <= I64_HI / 2)
+                       for n, t in self.fn.params if isinstance(t, tuple) and t[0] == "List"]
+        # Int parameters are i64 values by construction (every Int is 64-bit in both backends).
+        self.assume += [z3.And(I64_LO <= self.env[n], self.env[n] <= I64_HI)
+                        for n, t in self.fn.params if self.sort(t) == z3.IntSort()]
+        # Float inputs must be non-NaN — not as an assumption but as *obligations* (ToDo P0-2):
+        # IEEE NaN breaks `==`-reflexivity, so a contract without a non-NaN precondition is refuted
+        # by the interpreter on NaN, and `proved` must say so. The provers add these obligations.
+        self.nan_obl = [z3.Not(z3.fpIsNaN(self.env[n]))
+                        for n, t in self.fn.params if self.sort(t) == z3.Float64()]
         return self.env
 
     def _fpeq(self, a, b):
-        """Axon/Python Float equality: IEEE `==` except that -0.0 == +0.0 (Z3's solver-side fpEQ
-        compares bit patterns, so -0.0 != +0.0 there; NaN == NaN stays false in both)."""
-        return z3.Or(a == b, z3.And(z3.fpIsZero(a), z3.fpIsZero(b)))
+        """Axon/Python Float equality: IEEE `==` (NaN compares false on *both* sides — including
+        two NaN evaluations of the same expression), except that -0.0 == +0.0. Z3's solver-side
+        fpEQ is bitwise, so -0.0 != +0.0 there and identical ASTs simplify to `true`."""
+        return z3.And(z3.Not(z3.fpIsNaN(a)), z3.Not(z3.fpIsNaN(b)),
+                      z3.Or(a == b, z3.And(z3.fpIsZero(a), z3.fpIsZero(b))))
+
+    def _i64(self, r):
+        """Int is 64-bit signed in both backends (ToDo P0-2): an overflowing result is an obligation
+        (the interpreter raises E_OVERFLOW there, so a proved contract must exclude those inputs)."""
+        self.obl.append(z3.And(I64_LO <= r, r <= I64_HI))
+        return r
 
     def _cmp(self, h, a, b):
         if z3.is_bv(a):
@@ -142,25 +161,35 @@ class SMT:
                 return z3.Concat(a, b)
             if z3.is_fp(a):
                 return z3.fpAdd(z3.RNE(), a, b)
-            return a + b
+            return self._i64(a + b) if z3.is_int(a) else a + b
         if h in ("-", "*") and len(e) == 3:
             a = self.val(e[1]); b = self.val(e[2])
             if a is None or b is None: return None
             if z3.is_fp(a):
                 return z3.fpSub(z3.RNE(), a, b) if h == "-" else z3.fpMul(z3.RNE(), a, b)
-            return a - b if h == "-" else a * b
+            r = a - b if h == "-" else a * b
+            return self._i64(r) if z3.is_int(a) else r
         if h == "neg" and len(e) == 2:
             a = self.val(e[1])
             if a is None: return None
             if z3.is_fp(a): return z3.fpNeg(a)
             if z3.is_bv(a): return None  # the interpreter's `neg` on U64 yields a plain negative Int
+            self.obl.append(a > I64_LO)  # -(-2^63) overflows (interpreter: E_OVERFLOW)
             return -a
         if h == "abs" and len(e) == 2:
             a = self.val(e[1])
             if a is None: return None
             if z3.is_fp(a): return z3.fpAbs(a)
+            self.obl.append(a > I64_LO)  # abs(-2^63) overflows (interpreter: E_OVERFLOW)
             return z3.If(a >= 0, a, -a)
         if h == "len" and len(e) == 2:
+            # len(slice(xs, i, j)) is exactly j - i; spelling it out keeps z3 in linear arithmetic
+            # (Length(seq.extract(...)) makes the solver grind on the sequence theory)
+            if isinstance(e[1], list) and e[1] and e[1][0] == "slice" and len(e[1]) == 4:
+                a = self.val(e[1][1]); i = self.val(e[1][2]); j = self.val(e[1][3])
+                if a is None or i is None or j is None: return None
+                self.obl.append(z3.And(0 <= i, i <= j, j <= z3.Length(a)))
+                return j - i
             a = self.val(e[1]); return z3.Length(a) if a is not None else None
         if h == "cat" and len(e) == 3:
             a = self.val(e[1]); b = self.val(e[2])
@@ -209,6 +238,7 @@ class SMT:
             if z3.is_bv(a):
                 self.obl.append(b != 0); return z3.UDiv(a, b)
             self.obl.append(b != 0)
+            self.obl.append(z3.Not(z3.And(a == z3.IntVal(-(2**63)), b == z3.IntVal(-1))))
             return self._trunc(a, b)[0]
         if h == "to_float" and len(e) == 2:
             a = self.val(e[1])
@@ -250,6 +280,10 @@ class SMT:
         a = self.val(e[1]); b = self.val(e[2])
         if a is None or b is None: return None
         self.obl.append(b != 0)
+        if not z3.is_bv(a):
+            # i64::MIN with divisor -1 overflows in both backends (quot/div: divide, rem/mod:
+            # remainder); proved means total, so this input must be discharged like any obligation
+            self.obl.append(z3.Not(z3.And(a == z3.IntVal(-(2**63)), b == z3.IntVal(-1))))
         if z3.is_bv(a):
             q, r = z3.UDiv(a, b), z3.URem(a, b)
         elif h in ("quot", "rem"):
@@ -375,6 +409,7 @@ def cex_val(s, t):
 def _replay_fails(fn, mod, cex):
     """Soundness gate (ToDo P0-1.2): True iff the counterexample really fails in the interpreter.
     Side-effecting functions are skipped (replaying them would run the effect)."""
+    import signal
     if getattr(fn, "effects", None):
         return False
     inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
@@ -384,17 +419,25 @@ def _replay_fails(fn, mod, cex):
         if v is None:
             return False  # cannot replay -> do not claim "refuted"
         args.append(v)
+    old = signal.signal(signal.SIGALRM, A._alarm)
     try:
-        it = A.Interp(mod)
-        env = {p: v for (p, _), v in zip(fn.params, args)}
-        if not all(it.ev(r, env, "") for r in fn.requires):
-            return False  # the cex does not even satisfy the requires: not a counterexample
-        it.call(fn.name, args)
-        return False
-    except A.AxError:
-        return True
-    except Exception:
-        return False
+        signal.setitimer(signal.ITIMER_REAL, 2.0)  # a huge counterexample must not hang the replay
+        try:
+            it = A.Interp(mod)
+            env = {p: v for (p, _), v in zip(fn.params, args)}
+            if not all(it.ev(r, env, "") for r in fn.requires):
+                return False  # the cex does not even satisfy the requires: not a counterexample
+            it.call(fn.name, args)
+            return False
+        except A.AxError:
+            return True
+        except A._Slow:
+            return False
+        except Exception:
+            return False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 def _gate(st, cex, fn, mod):
@@ -522,6 +565,7 @@ def _z3_body(fn, mod, smt, timeout):
                 return st, cex
             continue
         obl1 = len(smt.obl)
+        smt.obl += smt.nan_obl  # the contract must imply non-NaN Float inputs
         rv = smt.val(res_expr)
         if rv is None:
             return "unknown", "unsupported body expression"
@@ -588,6 +632,7 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx):
 
     # ---- initiation (the interpreter checks invariants at iteration 0) ----
     obl0 = len(smt.obl)
+    smt.obl += smt.nan_obl  # the contract must imply non-NaN Float inputs
     inits = {}
     for (n, t, init, _) in lvars:
         iv = smt.val(init)
@@ -605,13 +650,15 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx):
         return st, cex
     # ---- arbitrary iteration state V (fresh consts: "for all states") ----
     vc = {n: smt.fresh(iv.sort(), "lv") for n, iv in inits.items()}
+    # loop variables are i64 values in the interpreter; bound the arbitrary state the same way
+    vb = [z3.And(I64_LO <= v, v <= I64_HI) for v in vc.values() if z3.is_int(v)]
     saved1 = set_vars(vc)
     obl1 = len(smt.obl)
     invV = [smt.bool(x) for x in invs]
     obl_inv = smt.obl[obl1:]
     if any(x is None for x in invV):
         return "unknown", "unsupported invariant"
-    inv_ctx = [*ctx, *invV]
+    inv_ctx = [*ctx, *invV, *vb]
     st, cex = _verify(smt, inv_ctx, obl_inv, [], timeout)
     if st != "proved":
         return st, cex
@@ -700,6 +747,7 @@ def _z3_induct(fn, mod, smt, timeout):
         return "unknown", "unsupported base condition"
     # ---- base case: reqz ∧ cond ----
     obl1 = len(smt.obl)
+    smt.obl += smt.nan_obl  # the contract must imply non-NaN Float inputs
     bv = smt.val(base)
     if bv is None: return "unknown", "unsupported base"
     base_obls = smt.obl[obl1:]
@@ -750,6 +798,7 @@ def _z3_induct(fn, mod, smt, timeout):
             # the induction hypothesis: ensures[params := actual, result := ih]
             ih = smt.fresh(z3.IntSort(), "ih")
             smt.env[str(ih)] = ih
+            ihz.append(z3.And(I64_LO <= ih, ih <= I64_HI))  # recursive results are i64 values
             replaced = A._replace_node(res_expr, call, A.Sym(str(ih)))
             for en in fn.ensures:
                 en2 = A._subst_many(en, actual)

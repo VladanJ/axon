@@ -8,6 +8,7 @@ ensures result >= lo && result <= hi
 { if x < lo { lo } else if x > hi { hi } else { x } }
 
 fn abs(n: Int) -> Int
+requires n > -9223372036854775808
 ensures result >= 0
 { if n < 0 { -n } else { n } }
 

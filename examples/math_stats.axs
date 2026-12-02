@@ -6,7 +6,7 @@ fn abs_f(x: Float) -> Float { if x < 0.0 { neg(x) } else { x } }
 
 // sqrt via Newton's method (x_{n+1} = (x_n + a/x_n) / 2), quadratic convergence.
 fn sqrt(a: Float) -> Float
-requires a >= 0.0
+requires a >= 0.0 && a < 1e308
 ensures result >= 0.0
 {
     if a == 0.0 { 0.0 }
@@ -39,7 +39,7 @@ fn sumsq(xs: List<Float>, m: Float) -> Float {
 }
 
 fn stddev(xs: List<Float>) -> Float
-requires xs.len() > 0
+requires xs.len() > 0 && variance(xs) < 1e308
 ensures result >= 0.0
 { sqrt(variance(xs)) }
 

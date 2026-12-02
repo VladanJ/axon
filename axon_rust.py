@@ -93,8 +93,8 @@ pub fn ax_concat(a: &str, b: &str) -> Rc<str> {{ Rc::from(format!("{{}}{{}}", a,
 // optimization. A negative i64 cast to usize is huge, so one comparison checks both bounds.
 #[cold]
 #[inline(never)]
-fn ax_oob(op: &str, i: i64, len: usize) -> ! {{
-    panic!("precondition of builtin '{{}}' violated: 0 <= index < len (index {{}}, len {{}})", op, i, len)
+fn ax_oob(op: &str, _i: i64, _len: usize) -> ! {{
+    panic!("precondition of builtin '{{}}' violated: 0 <= index < len", op)
 }}
 #[inline(always)]
 pub fn ax_len<T>(xs: &[T]) -> i64 {{ xs.len() as i64 }}
@@ -151,6 +151,15 @@ fn ax_nth_char(op: &str, s: &str, i: i64) -> char {{
 }}
 pub fn ax_str_code(s: &str, i: i64) -> i64 {{ ax_nth_char("str-code", s, i) as i64 }}
 pub fn ax_str_char(s: &str, i: i64) -> Rc<str> {{ Rc::from(ax_nth_char("str-char", s, i).to_string()) }}
+// surface `s[i]` compiles to `get` on a Str, and its precondition message is the `get` one
+pub fn ax_str_get(s: &str, i: i64) -> Rc<str> {{
+    let ch = if s.is_ascii() {{
+        match s.as_bytes().get(i as usize) {{ Some(b) => *b as char, None => ax_str_fail("get", "0 <= index < len") }}
+    }} else {{
+        match s.chars().nth(i as usize) {{ Some(c) => c, None => ax_str_fail("get", "0 <= index < len") }}
+    }};
+    Rc::from(ch.to_string())
+}}
 pub fn ax_str_from_code(c: i64) -> Rc<str> {{
     match u32::try_from(c).ok().and_then(char::from_u32) {{
         Some(ch) => Rc::from(ch.to_string()),
@@ -160,6 +169,13 @@ pub fn ax_str_from_code(c: i64) -> Rc<str> {{
 pub fn ax_str_sub(s: &str, a: i64, b: i64) -> Rc<str> {{
     let n = ax_str_len(s);
     if !(0 <= a && a <= b && b <= n) {{ ax_str_fail("str-sub", "0 <= from <= to <= str-len") }}
+    if s.is_ascii() {{ Rc::from(&s[a as usize..b as usize]) }}
+    else {{ Rc::from(s.chars().skip(a as usize).take((b - a) as usize).collect::<String>()) }}
+}}
+// surface `slice` on a Str keeps the `slice` precondition message
+pub fn ax_str_slice(s: &str, a: i64, b: i64) -> Rc<str> {{
+    let n = ax_str_len(s);
+    if !(0 <= a && a <= b && b <= n) {{ ax_str_fail("slice", "0 <= from <= to <= len") }}
     if s.is_ascii() {{ Rc::from(&s[a as usize..b as usize]) }}
     else {{ Rc::from(s.chars().skip(a as usize).take((b - a) as usize).collect::<String>()) }}
 }}
@@ -265,7 +281,7 @@ pub fn ax_vpop<T>(mut xs: Vec<T>) -> Vec<T> {{
 }}
 pub fn ax_slice<T: Clone>(xs: &[T], a: i64, b: i64) -> Rc<Vec<T>> {{
     if !(0 <= a && a <= b && b as usize <= xs.len()) {{
-        panic!("precondition of builtin 'slice' violated: 0 <= from <= to <= len (from {{}}, to {{}}, len {{}})", a, b, xs.len());
+        panic!("precondition of builtin 'slice' violated: 0 <= from <= to <= len");
     }}
     Rc::new(xs[a as usize..b as usize].to_vec())
 }}
@@ -289,7 +305,7 @@ pub fn ax_is_upper(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_uppercase)
 pub fn ax_is_lower(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_lowercase) }}
 pub fn ax_is_alnum(s: &str) -> bool {{ ax_all_chars(s, char::is_ascii_alphanumeric) }}
 pub fn ax_range(n: i64) -> Rc<Vec<i64>> {{
-    if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0 (n = {{}})", n); }}
+    if n < 0 {{ panic!("precondition of builtin 'range' violated: n >= 0"); }}
     Rc::new((0..n).collect())
 }}
 pub fn ax_div(a: i64, b: i64) -> i64 {{
@@ -299,7 +315,9 @@ pub fn ax_div(a: i64, b: i64) -> i64 {{
 }}
 pub fn ax_mod(a: i64, b: i64) -> i64 {{
     if b == 0 {{ panic!("precondition of builtin 'mod' violated: divisor != 0"); }}
-    a - b * ax_div(a, b)
+    let r = a % b;
+    // floor modulus, without the overflowing `b * div(a, b)` (e.g. a = i64::MIN, b = 3)
+    if r != 0 && ((r < 0) != (b < 0)) {{ r + b }} else {{ r }}
 }}
 
 // --- resources (File): RAII, so a file handle cannot leak
@@ -372,7 +390,15 @@ def is_adt(t): return isinstance(t, tuple) and t[0] == "Adt"
 def rstr(s):
     out = []
     for ch in str(s):
-        out.append({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(ch, ch))
+        o = ord(ch)
+        if ch == "\\": out.append("\\\\")
+        elif ch == '"': out.append('\\"')
+        elif ch == "\n": out.append("\\n")
+        elif ch == "\t": out.append("\\t")
+        elif ch == "\r": out.append("\\r")
+        elif o < 0x20 or o == 0x7F or o in (0x2028, 0x2029):
+            out.append(f"\\u{{{o:x}}}")
+        else: out.append(ch)
     return '"' + "".join(out) + '"'
 
 
@@ -478,8 +504,12 @@ class RustGen:
                 raise AxError("E_RUST_RANGE", f"integer literal {e} does not fit in i64",
                               fix="Int is 64-bit signed in compiled code; for unsigned 64-bit (wrapping) "
                                   "arithmetic use the U64 type and a u64 literal, e.g. 0xcbf29ce484222325u64")
-            return f"{e}i64", "Int"
-        if isinstance(e, float): return f"{repr(e)}f64", "Float"
+            return ("i64::MIN" if e == -(2**63) else f"{e}i64"), "Int"
+        if isinstance(e, float):
+            if e != e: return "f64::NAN", "Float"
+            if e == float("inf"): return "f64::INFINITY", "Float"
+            if e == float("-inf"): return "f64::NEG_INFINITY", "Float"
+            return f"{repr(e)}f64", "Float"
         if isinstance(e, Str): return f"Rc::<str>::from({rstr(e)})", "Str"
         if isinstance(e, Sym):
             if e == "unit": return "()", "Unit"
@@ -574,7 +604,7 @@ class RustGen:
             return f"ax_last({xs})", t[1]
         if h == "slice":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
-            fn_ = "ax_str_sub" if t == "Str" else "ax_slice"
+            fn_ = "ax_str_slice" if t == "Str" else "ax_slice"
             return f"{fn_}({xs}, {E(e[2])[0]}, {E(e[3])[0]})", t
         if h == "pop" and isinstance(e[1], Sym) and e[1] in self.vec:
             c, t = self.emit_vec(e, env, mv)
@@ -609,7 +639,7 @@ class RustGen:
             return f"{'ax_str_len' if t == 'Str' else 'ax_len'}({xs})", "Int"
         if h == "get":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
-            if t == "Str": return f"ax_str_char({xs}, {E(e[2])[0]})", "Str"
+            if t == "Str": return f"ax_str_get({xs}, {E(e[2])[0]})", "Str"
             return f"ax_get({xs}, {E(e[2])[0]})", t[1]
         if h in ("push", "set") and isinstance(e[1], Sym) and e[1] in self.vec:
             c, t = self.emit_vec(e, env, mv)

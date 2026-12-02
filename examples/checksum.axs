@@ -18,7 +18,9 @@ fn crc8_loop(crc: Int, k: Int) -> Int {
 }
 
 // ---- Adler-32 (mod 65521, largest prime < 2^16) ----
-fn adler32(bytes: List<Int>) -> Int { adler_acc(bytes, 0, 1, 0) }
+fn adler32(bytes: List<Int>) -> Int
+requires bytes.all(|b| b >= 0 && b <= 255)
+{ adler_acc(bytes, 0, 1, 0) }
 
 fn adler_acc(bytes: List<Int>, i: Int, s1: Int, s2: Int) -> Int {
     if i >= bytes.len() { shl(s2, 16) | s1 }

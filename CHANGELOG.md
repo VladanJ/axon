@@ -4,6 +4,58 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.64: one semantics — the interpreter and compiled Rust mean the same thing (ToDo P0-2)
+
+`Int` was unbounded in the interpreter and `i64` in Rust, so verified code could behave differently
+in production: `stdlib.factorial` returned a huge number in the interpreter but panicked in Rust,
+and `tools/difftest.py` had to count Rust overflow panics separately (`i64_overflow`). Now **`Int`
+is 64-bit signed in both backends**: every overflowing operation raises the new `E_OVERFLOW` with
+the exact panic text of compiled Rust, and difftest compares **outcomes** (values *and* errors)
+message-for-message.
+
+- **Interpreter `E_OVERFLOW` checks** on every Int result: `+ - *` (each reduction step, like Rust's
+  left fold), unary `-` and `abs` (`attempt to negate with overflow`), `shl` (`attempt to shift left
+  with overflow`), `quot`/`div` of −2^63 by −1 (`attempt to divide with overflow`), `rem`/`mod` of
+  −2^63 by −1 (`attempt to calculate the remainder with overflow` — the outcome comparison found
+  Rust's `%` panics there while the old interpreter returned 0), and `sum`. Integer literals outside
+  i64 are a load-time error in both backends; `div`/`mod` are floor, `quot`/`rem`/surface `/`/`%`
+  truncate, with no overflowing intermediate (Rust's `ax_mod` = `a - b*ax_div(a,b)` overflowed for
+  `a = i64::MIN, b = 3`; rewritten as a remainder adjustment). The SMT backend models all of this
+  exactly.
+- **Builtin preconditions coincide message-for-message:** `ax_oob`/`ax_slice`/`ax_range` dropped
+  their extra `(index …, len …)` detail; string indexing (`s[i]`) and string `slice` panic with the
+  same `get`/`slice` text as the interpreter.
+- **`tools/difftest.py` compares outcomes:** a body error must equal the Rust panic text exactly
+  (contract-evaluation errors are interpreter-only and skipped — compiled code checks contracts in
+  debug builds only); the `i64_overflow` category is gone. The gate runs it at 50 cases per function.
+- **Boundary values in the generators:** Int ±(2^63−1)/−2^63, Float NaN/±inf/−0.0/subnormals/±1e308,
+  U64 0/2^63/2^64−1, strings with `\r` `\x1d` `\u2028`. Fallout fixed with honest `requires`/`domain`
+  (nothing hidden): `abs`/`neg`/`sum`/`double`/`inc`/`add3`/`lcm`/`factorial`(n≤20)/`sum_range`/
+  `collatz_steps` bounds across basics, purity, strings, v06, symbolic, toolkit, stdlib, surface,
+  surface_more, control_flow, huffman, sha256 (`bytes` 0..255), checksum (`adler32` bytes 0..255),
+  math_stats (`sqrt` finite, `stddev` via `variance(xs) < 1e308`), binsearch (`big-sum` n≤10^6),
+  prove_complete and prove_soundness suites.
+- **`examples/semantics.axs`**: one function per divergence class (the four historical ones plus an
+  overflow case for every Int operation), 22 unit tests, passing under both `axon.py test` and
+  `cargo test`. The overflow functions use `(domain ...)` instead of `requires`, so the property
+  tester stays green while difftest feeds ±2^63 straight into them.
+- **SPEC.md §4.5** — a semantics table: every builtin × {interpreter, Rust} → result or error.
+  `_domain_bounds` now *counts* a domain before materializing it (a ±10^9 domain used to allocate
+  ~56 GB and take the machine down).
+- **Difftest, 50 cases per function, every transpilable example: 0 mismatches, including error
+  outcomes** (e.g. semantics.axs compares 204 error outcomes alone). The sweep caught and fixed
+  real divergences (rem/mod of −2^63 by −1; `get`/`slice` message text on strings).
+- **The mutation audit caught the SMT out too:** with the boundary generators, `tools/prove_mutants.py`
+  (now 1,721 mutants, 388 refutable, **0 violations**) found that the SMT proved overflowing and
+  NaN-failing contracts — `prove` would have said "proved" for functions the interpreter rejects.
+  Fixed: every Int op in the SMT now emits an `E_OVERFLOW` obligation (i64 bounds, `-2^63` cases,
+  with `Int`-parameter and `2^62`-list-length assumptions), and Float equality now models IEEE NaN
+  (`NaN == NaN` is false in the interpreter even for two evaluations of the same expression), with
+  non-NaN Float inputs as an *obligation* the contract must imply. Along the way: `len(slice …)` is
+  translated as `j - i` (z3 was grinding on the sequence theory), `sum_loop` gained an
+  `invariant 0 <= i`, and `_shrink` no longer swallows the timeout (`_Slow`) — the one-shot alarm
+  was consumed by the first case and a slow shrink candidate hung the whole mutation audit.
+
 ## v0.63: the SMT backend (ToDo P0-1 complete)
 
 `prove` now has a second, *trusted* way to prove unbounded contracts: an SMT backend

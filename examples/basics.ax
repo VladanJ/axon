@@ -2,6 +2,7 @@
 
 (fn abs
   (params (x Int)) (returns Int) (effects)
+  (requires (> x -9223372036854775808))
   (ensures (>= result 0) (or (= result x) (= result (- 0 x))))
   (body (if (< x 0) (- 0 x) x)))
 
@@ -15,14 +16,17 @@
 (fn sum-from
   (params (xs (List Int)) (i Int)) (returns Int) (effects)
   (requires (>= i 0) (<= i (len xs)))
+  (domain (xs -1000000000 1000000000))
   (body (if (= i (len xs)) 0 (+ (get xs i) (sum-from xs (+ i 1))))))
 
 (fn sum
   (params (xs (List Int))) (returns Int) (effects)
+  (domain (xs -1000000000 1000000000))
   (body (sum-from xs 0)))
 
 (fn safe-div
   (params (a Int) (b Int)) (returns Int) (effects fail)
+  (requires (not (and (= a -9223372036854775808) (= b -1))))
   (body (if (= b 0) (fail "division by zero") (div a b))))
 
 (fn fizz

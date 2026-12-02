@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Differential test of the Rust backend: run every pure function on the same random inputs
-in the Axon interpreter and in the compiled Rust crate, and compare the printed results.
+"""Differential test of the Rust backend: run every pure function on the same inputs in the Axon
+interpreter and in the compiled Rust crate, and compare **outcomes** — either a printed value, or
+an error whose message must match the Rust panic text exactly (ToDo P0-2).
 
 usage: python3 tools/difftest.py FILE.ax [CASES_PER_FN]
 """
-import os, random, subprocess, sys, tempfile, json
+import os, random, signal, subprocess, sys, tempfile, json
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import axon as A
@@ -13,8 +14,13 @@ import axon_rust as R
 
 def lit(v, t):
     """An Axon runtime value as a Rust expression of type rty(t)."""
-    if t == "Int": return f"{v}i64"
-    if t == "Float": return f"{repr(v)}f64"
+    if t == "Int":
+        return "i64::MIN" if v == -(2**63) else f"{v}i64"
+    if t == "Float":
+        if v != v: return "f64::NAN"
+        if v == float("inf"): return "f64::INFINITY"
+        if v == float("-inf"): return "f64::NEG_INFINITY"
+        return f"{repr(v)}f64"
     if t == "U64": return f"{int(v)}u64"
     if t == "Bool": return "true" if v else "false"
     if t == "Str": return f"Rc::<str>::from({R.rstr(v)})"
@@ -34,27 +40,57 @@ def main():
     mod = A.load(open(path).read(), surface=path.endswith(".axs"))
     ck = A.Checker(mod); good = ck.check()
     if ck.errors: print(json.dumps({"ok": False, "errors": ck.errors})); return 1
-    rnd, cases = random.Random(1), []
-    for fn in mod.fns.values():
-        if fn.effects or fn.name not in good: continue  # pure functions only
-        # a generic function is exercised at Int (comparable, so every Comparable constraint holds)
-        inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
-        ptypes = [A.subst(inst, t) for _, t in fn.params]
-        tries = 0
-        while sum(1 for c in cases if c[0] == fn.name) < n and tries < n * 50:
-            tries += 1
-            args = [A.gen(t, rnd) for t in ptypes]
-            it = A.Interp(mod)
-            env = {p: v for (p, _), v in zip(fn.params, args)}
-            try:
-                if not all(it.ev(r, env, "") for r in fn.requires): continue
-                expected = A.vshow(it.call(fn.name, args))
-            except (A.AxError, A.AxFail):
-                continue
-            cases.append((fn.name, args, expected, ptypes))
+    old_alarm = signal.signal(signal.SIGALRM, A._alarm)
+    try:
+        rnd, cases = random.Random(1), []
+        for fn in mod.fns.values():
+            if fn.effects or fn.name not in good: continue  # pure functions only
+            # a generic function is exercised at Int (comparable, so every Comparable constraint holds)
+            inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
+            ptypes = [A.subst(inst, t) for _, t in fn.params]
+            tries = ok_cases = 0
+            while ok_cases < n and tries < n * 50:
+                tries += 1
+                args = [A.gen(t, rnd) for t in ptypes]
+                it = A.Interp(mod)
+                env = {p: v for (p, _), v in zip(fn.params, args)}
+                try:
+                    ok_req = all(it.ev(r, env, "") for r in fn.requires)
+                except (A.AxError, A.AxFail):
+                    continue  # a requires that itself overflows rejects the input, like the property tester
+                if not ok_req: continue
+                try:
+                    signal.setitimer(signal.ITIMER_REAL, 2.0)  # a pathological case must not hang the sweep
+                    out = ("ok", A.vshow(it.call(fn.name, args)))
+                    ok_cases += 1
+                except A._Slow:
+                    continue
+                except A.AxFail:
+                    continue  # a declared fail is a valid outcome, not an error to compare
+                except A.AxError as e:
+                    # Only errors that must coincide in both backends are compared (P0-2): E_OVERFLOW
+                    # and builtin preconditions raised inside a function *body*. Contract evaluation
+                    # (requires/ensures/invariant/decreases) is interpreter-only — the compiled crate
+                    # checks contracts in debug builds only — so those errors are skipped like before.
+                    if "/body" in e.d.get("path", "") and (e.d.get("code") == "E_OVERFLOW"
+                                                           or e.d["message"].startswith("precondition of builtin")):
+                        out = ("err", e.d["message"])
+                    else:
+                        continue
+                finally:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                cases.append((fn.name, args, out, ptypes))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_alarm)
     with tempfile.TemporaryDirectory() as d:
         info = R.transpile(mod, d)
         os.makedirs(os.path.join(d, "src", "bin"))
+        # The harness binary compiles hundreds of monomorphized case closures; at opt-level 3 that
+        # takes minutes for large crates (sha256 timed out). The comparison needs no optimization.
+        os.makedirs(os.path.join(d, ".cargo"))
+        with open(os.path.join(d, ".cargo", "config.toml"), "w") as f:
+            f.write("[profile.release]\nopt-level = 0\n")
         # Each call is isolated: a panic prints a marker line instead of ending the run.
         lines = [f"use {info['crate']}::*;", "use std::rc::Rc;",
                  "fn ax_diff_case(f: impl FnOnce() -> String + std::panic::UnwindSafe) {",
@@ -78,15 +114,21 @@ def main():
         # One value per line: `show` escapes \n, but splitlines() and text mode's universal newlines
         # also break on \r, \x1c-\x1e, \x85, \u2028..., which can appear raw inside a shown string.
         got = run.stdout.decode("utf-8").split("\n")[:-1]
-    # The interpreter's Int is unbounded while compiled code uses i64 and panics on overflow (the
-    # documented limit), so those cases are counted separately; any other difference is a mismatch.
-    overflow = [c[0] for c, g in zip(cases, got) if g.startswith("<panic: attempt to") and "overflow" in g]
-    mism = [{"fn": c[0], "args": [A.vshow(a) for a in c[1]], "axon": c[2], "rust": g}
-            for c, g in zip(cases, got) if c[2] != g and not (g.startswith("<panic: attempt to") and "overflow" in g)]
+    # One semantics (P0-2): a value must equal a value, and an error message must equal the panic
+    # message exactly — including overflow ("attempt to ... with overflow") and builtin preconditions.
+    mism, errs = [], 0
+    for c, g in zip(cases, got):
+        kind, v = c[2]
+        if kind == "err":
+            errs += 1
+            if g != f"<panic: {v}>":
+                mism.append({"fn": c[0], "args": [A.vshow(a) for a in c[1]], "axon": f"<error: {v}>", "rust": g})
+        elif g.startswith("<panic: ") or g != v:
+            mism.append({"fn": c[0], "args": [A.vshow(a) for a in c[1]], "axon": v, "rust": g})
     per_fn = {}
     for c in cases: per_fn[c[0]] = per_fn.get(c[0], 0) + 1
     print(json.dumps({"ok": not mism and len(got) == len(cases), "cases": len(cases),
-                      "per_function": per_fn, "i64_overflow": len(overflow), "mismatches": mism[:10]}, indent=2))
+                      "per_function": per_fn, "error_outcomes": errs, "mismatches": mism[:10]}, indent=2))
     return 0 if not mism else 1
 
 

@@ -9,6 +9,9 @@
               (else "large"))))
 
 (fn sum3 (params (a Int) (b Int) (c Int)) (returns Int) (effects)
+  (requires (and (>= a -3000000000000000000) (<= a 3000000000000000000)
+                 (>= b -3000000000000000000) (<= b 3000000000000000000)
+                 (>= c -3000000000000000000) (<= c 3000000000000000000)))
   (ensures (= result (+ a b c)))
   (body (let ((ab (+ a b)) (abc (+ ab c))) abc)))
 

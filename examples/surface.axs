@@ -59,15 +59,22 @@ fn rpn(expr: Str) -> Option<Int> {
     if stack.len() == 1 { Some(stack[0]) } else { None }
 }
 
-fn evens_squared(xs: List<Int>) -> List<Int> {
+fn evens_squared(xs: List<Int>) -> List<Int>
+requires xs.all(|x| x >= -3000000000 && x <= 3000000000)
+{
     xs.filter(|x| x % 2 == 0).map(|x| x * x)
 }
 
-fn total(xs: List<Int>) -> Int {
+fn total(xs: List<Int>) -> Int
+requires xs.all(|x| x >= -1000000000000000000 && x <= 1000000000000000000)
+{
     xs.fold(0, |acc, x| acc + x)
 }
 
-fn manhattan(p: Point, q: Point) -> Int {
+fn manhattan(p: Point, q: Point) -> Int
+requires p.x - q.x >= -4611686018427387904 && p.x - q.x <= 4611686018427387903 &&
+          p.y - q.y >= -4611686018427387904 && p.y - q.y <= 4611686018427387903
+{
     abs(p.x - q.x) + abs(p.y - q.y)
 }
 
