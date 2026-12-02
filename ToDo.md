@@ -194,7 +194,7 @@ it for single modules"). Real software cannot be rewritten in Axon, only isolate
 
 ---
 
-## P1-4 — Type system: generic sum types, function values, explicit constraints
+## P1-4 — Type system: generic sum types, function values, explicit constraints — part 1 DONE (v0.66)
 
 **Why.** Without these an LLM writes the same code several times — the exact friction recorded in
 `INTROSPECTION.md`. Today sum types cannot take type parameters (only the built-in `Option`),
@@ -207,12 +207,14 @@ renaming apart, rigid type parameters, fixpoint inference of Comparable — do n
 - Generic sum types: `type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)`,
   `type Result<T, E> = Ok(value: T) | Err(error: E)`. Constructor type arguments are inferred;
   `match` exhaustiveness still enforced; type parameters hashed by position (as v0.58 does for
-  functions); Rust: generic `enum`s.
-- Function types and values: `Fn(Int, Int) -> Int`, lambdas as values, named functions as values,
-  closures capturing immutable values. Effects must be part of a function type (or effectful lambdas
-  are rejected at first) so purity checking stays sound. Rust: `Rc<dyn Fn>` or monomorphization.
-- Explicit constraints: `fn sort<T: Ord>(xs: List<T>)` (names are your choice: `Ord`, `Eq`, `Show`),
-  mapped to Rust trait bounds. Keep the implicit inference only as a migration aid with a warning.
+  functions); Rust: generic `enum`s. — **DONE (v0.66)**.
+- **Remaining (v0.67+):** function types and values: `Fn(Int, Int) -> Int`, lambdas as values,
+  named functions as values, closures capturing immutable values. Effects must be part of a
+  function type (or effectful lambdas are rejected at first) so purity checking stays sound.
+  Rust: `Rc<dyn Fn>` or monomorphization.
+- **Remaining (v0.68+):** explicit constraints: `fn sort<T: Ord>(xs: List<T>)` (names are your
+  choice: `Ord`, `Eq`, `Show`), mapped to Rust trait bounds. Keep the implicit inference only as
+  a migration aid with a warning.
 
 **Proof of done.**
 - Rewrite `examples/stdlib.axs` using `Tree<T>`, `Result<T, E>` and function values; report how many

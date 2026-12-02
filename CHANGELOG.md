@@ -4,6 +4,51 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.66: generic sum types (ToDo P1-4, part 1 of 3)
+
+Sum types and records could not take type parameters (only the built-in `Option`), so a tree or a
+result type had to be rewritten per element type. Now `type Tree<T> = Leaf | Node(left: Tree<T>,
+value: T, right: Tree<T>)`, `type Result<T, E> = Ok(value: T) | Err(error: E)` and generic records
+(`type Box<T> { value: T }`) work end-to-end: the checker, interpreter, property tester, hasher,
+renderer and the Rust backend (generic `enum`s). Function types/values and explicit constraints
+are the remaining P1-4 parts (v0.67/v0.68).
+
+- **Syntax.** Surface `type Name<T, ...> = ...` / `type Name<T> { field: T }`; core
+  `(type Name (type-params T ...) (Ctor (field Type)...)...)`. Type application everywhere:
+  `Tree<Int>`, `Result<Str, Int>`, `List<Tree<Int>>` (surface `<...>` becomes `(Name args...)`).
+  A bare generic name (`Tree`) or a wrong argument count is `E_TYPE_SYNTAX`.
+- **Typing.** Constructor type arguments are inferred the same way function type arguments are
+  (fresh renames, unification, unbound → `?`): `Ok(3)` types as `Result<Int, ?>`, and a
+  constructor call is checked against its context. The rigid-parameter rule carries over:
+  `match r { Ok(v) => v, Err(e) => 0 }` on `Result<T, Str>` is `E_TYPE` — a caller-chosen `T`
+  cannot become `Int`. `match` exhaustiveness still enforced; field access still restricted to
+  records, with the type arguments substituted into the field types.
+- **Values and hashing.** Values stay as before (a constructor name plus fields), so property
+  testing generates `Tree<Int>` values by substituting the arguments into the field types.
+  Hashing is position-based (v0.58): renaming a type parameter of a generic type changes no
+  function hash — verified by `tools/check_generic_bad.py`, which renames `T→X, E→Y` in
+  `examples/generic_types.axs` and asserts every hash is unchanged.
+- **Rust.** Generic `enum`s with per-parameter `Clone + PartialEq + Debug + AxShow` bounds;
+  type-parameter fields are stored as `Rc<T>` (a type parameter may be instantiated with a
+  recursive type). Rust's `Result` is aliased to `AxResult` in generated code, so a user type
+  named `Result` (as in the ToDo) compiles. difftest emits turbofish on generic constructors and
+  functions.
+- **Proofs.** `examples/generic_types.axs`: 15 functions (trees, a Rust-style `Result`, a generic
+  record, generics-over-generics), 12 unit tests passing in the interpreter and compiled
+  (`cargo test` 12/12); `tools/difftest.py examples/generic_types.axs 30` → ok, 450 cases,
+  0 mismatches. The must-not suite `examples/generic_bad/` (16 one-case files: bare generic
+  name, wrong arity, wrong/nested type arguments, non-exhaustive match, ctor arity, wrong ctor,
+  rigid parameter as a concrete type, rigid argument, missing field, field on a sum, duplicate /
+  clashing type parameters, non-type argument, wrong record field type) passes 16/16 via
+  `tools/check_generic_bad.py`, now a gate step.
+- **Limitation (documented in the example).** The interpreter and checker accept calls whose
+  type arguments are left unconstrained (`swap<E>(Ok(3))` — `E` appears only in the input's
+  generic argument); transpiled Rust cannot infer those, so such calls need a concrete context.
+- **Full gate** (`python3 tools/check_all.py`, on the committed code): **all steps green in 537.3s** —
+  test 39/42 (3 expected failures), prove_complete 29 proved, adversarial 47/0, pyoracle 0
+  mismatches, prove_mutants 0 violations over 1721 mutants, replay 38/38, difftest 39 files /
+  55,832 cases / 0 mismatches, cargo test 41 crates, modules_bad 4/4, generic_bad 16/16.
+
 ## v0.65: modules and imports (ToDo P1-3)
 
 A file was one module and there was no import: real software could be rewritten in Axon only as

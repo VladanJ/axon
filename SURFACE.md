@@ -31,7 +31,10 @@ module name                                  // optional
 import lists                                 // a module: loads lists.axs/.ax next to this file
 import util.lists                            // dots become path separators: util/lists.axs
 type Shape = Circle(r: Int) | Rect(w: Int, h: Int) | Empty     // sum type
+type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)   // generic sum type (v0.66)
+type Result<T, E> = Ok(value: T) | Err(error: E)               // a generic sum type with two parameters
 type Point { x: Int, y: Int }                // record: one constructor named like the type
+type Box<T> { value: T }                     // generic record
 pub fn name(a: Int, b: List<Int>) -> Int     // `pub`: importable from other modules (default: private to this file)
 fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     requires a >= 0                          // optional clauses, one per line, before `{`

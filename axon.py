@@ -170,6 +170,7 @@ DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use su
 # User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
 TYPES = {}
 CTORS = {}  # Ctor -> TypeName
+TARITY = {}  # TypeName -> [type parameter names] (v0.66: generic sum types)
 
 
 class Con:
@@ -288,7 +289,18 @@ def parse_type(t, path, tparams=()):
     if isinstance(t, Sym) and str(t) in tparams: return ("Var", str(t))
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "Option":
         return ("Option", parse_type(t[1], path, tparams))
-    if isinstance(t, Sym) and t in TYPES: return ("Adt", str(t))
+    if isinstance(t, list) and t and isinstance(t[0], Sym) and str(t[0]) in TYPES:
+        want = len(TARITY[str(t[0])])
+        if len(t) - 1 != want:
+            raise AxError("E_TYPE_SYNTAX", f"type '{t[0]}' takes {want} type argument(s), "
+                          f"got {len(t) - 1}", path, fix=f"write ({t[0]}" + " T" * want + ")" if want else
+                          f"'{t[0]}' takes no type arguments")
+        return ("Adt", str(t[0]), tuple(parse_type(a, path, tparams) for a in t[1:]))
+    if isinstance(t, Sym) and t in TYPES:
+        if TARITY[str(t)]:
+            raise AxError("E_TYPE_SYNTAX", f"type '{t}' takes {len(TARITY[str(t)])} type argument(s)",
+                          path, fix=f"write ({t}" + " T" * len(TARITY[str(t)]) + ")")
+        return ("Adt", str(t), ())
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
         return ("List", parse_type(t[1], path, tparams))
     raise AxError("E_TYPE_SYNTAX", f"unknown type {show(t)}", path,
@@ -298,12 +310,18 @@ def parse_type(t, path, tparams=()):
 
 def tstr(t):
     if isinstance(t, str): return t
-    if t[0] == "Adt": return t[1]
+    if t[0] == "Adt":
+        return t[1] + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
     if t[0] == "Var": return t[1]
     return f"({t[0]} {tstr(t[1])})"
 
 
-def has_hole(t): return t == "?" or (isinstance(t, tuple) and t[0] in ("List", "Option") and has_hole(t[1]))
+def has_hole(t):
+    if t == "?": return True
+    if isinstance(t, tuple):
+        if t[0] in ("List", "Option"): return has_hole(t[1])
+        if t[0] == "Adt": return any(has_hole(a) for a in t[2])
+    return False
 
 
 def is_kw(x): return isinstance(x, Sym) and x.startswith(":") and len(x) > 1
@@ -383,10 +401,16 @@ def ctors_of(t):
 
 
 def callee_params(mod, h):
-    """(params, return type, effects) for a user function, an extern, or a constructor."""
+    """(params, return type, effects) for a user function, an extern, or a constructor.
+    A constructor of a generic type returns its field types with the type's parameters as type
+    variables, and the type applied to those variables — the checker infers the arguments."""
     if h in mod.fns: f = mod.fns[h]; return f.params, f.ret, f.effects
     if h in getattr(mod, "externs", {}): e = mod.externs[h]; return e.params, e.ret, e.effects
-    if h in CTORS: return TYPES[CTORS[h]][h], ("Adt", CTORS[h]), set()
+    if h in CTORS:
+        tn = CTORS[h]
+        tps = TARITY.get(tn, [])
+        args = tuple(("Var", p) for p in tps)
+        return TYPES[tn][h], ("Adt", tn, args), set()
     return None
 
 
@@ -659,29 +683,40 @@ def desugar(e, path="?"):
 
 
 def load_types(forms):
-    """First pass: register all type names (so types may be recursive), then their constructors."""
-    TYPES.clear(); CTORS.clear()
+    """First pass: register all type names (so types may be recursive), then their constructors.
+    A type may be generic (v0.66): (type Name (type-params T...) (Ctor (field Type)...)...)."""
+    TYPES.clear(); CTORS.clear(); TARITY.clear()
     decls = [(i, f) for i, f in enumerate(forms) if isinstance(f, list) and f and f[0] == "type"]
     for i, f in decls:
         if len(f) < 3 or not isinstance(f[1], Sym) or not f[1][:1].isupper():
             raise AxError("E_FORM", "(type Name (Ctor (field Type)...)...) with a capitalized Name and "
                           "at least one constructor", f"form[{i}]")
         if f[1] in TYPES or f[1] in BASE: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
-        TYPES[str(f[1])] = {}
+        TYPES[str(f[1])] = {}; TARITY[str(f[1])] = []  # params filled in the second pass (types may be mutually recursive)
     for i, f in decls:
-        tn = str(f[1])
-        for j, c in enumerate(f[2:], 2):
+        tn, j = str(f[1]), 2
+        tps = []
+        if isinstance(f[j], list) and f[j] and f[j][0] == "type-params":
+            for k, tp in enumerate(f[j][1:]):
+                tpp = f"type:{tn}/type-params[{k}]"
+                if not isinstance(tp, Sym) or str(tp) in BASE or str(tp) in TYPES or str(tp) in tps:
+                    raise AxError("E_FORM", f"type parameter must be a fresh name, got {show(tp)}", tpp)
+                tps.append(str(tp))
+            j += 1
+        TARITY[tn] = tps
+        for c in f[j:]:
             cp = f"type:{tn}/{j}"
             if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0][:1].isupper()):
                 raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
-            if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == 3)):  # records: Point(...) of Point
+            if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == j + 1)):  # records: Point(...) of Point
                 raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp)
             fields, seen = [], set()
             for k, fd in enumerate(c[1:], 1):
                 if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)) or fd[0] in seen:
                     raise AxError("E_FORM", "field must be (name Type) with a unique name", f"{cp}/{k}")
-                seen.add(fd[0]); fields.append((str(fd[0]), parse_type(fd[1], f"{cp}/{k}")))
+                seen.add(fd[0]); fields.append((str(fd[0]), parse_type(fd[1], f"{cp}/{k}", tps)))
             TYPES[tn][str(c[0])] = fields; CTORS[str(c[0])] = tn
+            j += 1
 
 
 SURFACE = {"on": False}
@@ -858,8 +893,11 @@ def load_file(path):
         out = []
         for f in rest:
             if f[0] == "type":
-                f = [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))] + \
-                    [[c[0]] + [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]] for c in f[2:]]
+                j, head = 2, [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))]
+                if isinstance(f[2], list) and f[2] and f[2][0] == "type-params":
+                    head.append(f[2]); j = 3  # type parameters are scoped to the decl, not renamed
+                f = head + [[c[0]] + [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]]
+                            for c in f[j:]]
             elif f[0] == "fn":
                 if any(isinstance(c, list) and c and c[0] == "pub" for c in f[2:]):
                     entry["pub"].add(str(f[1]))
@@ -965,17 +1003,25 @@ def join(a, b):
     if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
         j = join(a[1], b[1])
         return None if j is None else (a[0], j)
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == "Adt" and a[1] == b[1] and len(a) == len(b):
+        js = [join(x, y) for x, y in zip(a[2], b[2])]
+        return None if any(j is None for j in js) else ("Adt", a[1], tuple(js))
     return None
 
 
 def _has_var(t):
-    return isinstance(t, tuple) and (t[0] == "Var" or (t[0] in ("List", "Option") and _has_var(t[1])))
+    if isinstance(t, tuple):
+        if t[0] == "Var": return True
+        if t[0] in ("List", "Option"): return _has_var(t[1])
+        if t[0] == "Adt": return any(_has_var(a) for a in t[2])
+    return False
 
 
 def _vars_of(t):
     if isinstance(t, tuple):
         if t[0] == "Var": return {t[1]}
         if t[0] in ("List", "Option"): return _vars_of(t[1])
+        if t[0] == "Adt": return set().union(*(_vars_of(a) for a in t[2])) if t[2] else set()
     return set()
 
 
@@ -997,6 +1043,11 @@ def unify(a, b, sub=None, flex=None):
         sub[b[1]] = a; return sub
     if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
         return unify(a[1], b[1], sub, flex)
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == "Adt" and a[1] == b[1] and len(a) == len(b):
+        for x, y in zip(a[2], b[2]):
+            sub = unify(x, y, sub, flex)
+            if sub is None: return None
+        return sub
     return None
 
 
@@ -1004,6 +1055,7 @@ def _close(t, flex):
     """Replace type variables in `flex` (a callee's, left unbound by a call) with "?" (unknown)."""
     if isinstance(t, tuple) and t[0] == "Var" and t[1] in flex: return "?"
     if isinstance(t, tuple) and t[0] in ("List", "Option"): return (t[0], _close(t[1], flex))
+    if isinstance(t, tuple) and t[0] == "Adt": return ("Adt", t[1], tuple(_close(a, flex) for a in t[2]))
     return t
 
 
@@ -1012,6 +1064,8 @@ def subst(sub, t):
         return sub.get(t[1], t)
     if isinstance(t, tuple) and t[0] in ("List", "Option"):
         return (t[0], subst(sub, t[1]))
+    if isinstance(t, tuple) and t[0] == "Adt":
+        return ("Adt", t[1], tuple(subst(sub, a) for a in t[2]))
     return t
 
 
@@ -1036,6 +1090,14 @@ class Checker:
         if t in ("Never", "?"): return t
         if isinstance(t, tuple) and t[0] == "List": return t[1]
         raise AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
+
+    def _inst_fields(self, st, fields):
+        """Instantiate a constructor's declared field types with the type arguments of the use
+        (v0.66 generic sum types); non-generic types pass through unchanged."""
+        if isinstance(st, tuple) and st[0] == "Adt" and st[2]:
+            sub = {p: a for p, a in zip(TARITY.get(st[1], []), st[2])}
+            return [(n, subst(sub, t)) for n, t in fields]
+        return fields
 
     def seq(self, t, path, what):
         """Element type for operations that accept a list or a string (a string's elements are 1-char strings)."""
@@ -1200,7 +1262,7 @@ class Checker:
                     raise AxError("E_TYPE", f"'{ctor}' is not a constructor of {tstr(st)}", f"{cp}/1",
                                   fix=suggest(ctor, ctors), constructors=list(ctors))
                 if ctor in seen: raise AxError("E_REDUNDANT_CASE", f"case '{ctor}' appears twice", cp)
-                fields = ctors[ctor]
+                fields = self._inst_fields(st, ctors[ctor])
                 if len(binders) != len(fields):
                     raise AxError("E_ARITY", f"pattern '{ctor}' needs {len(fields)} binder(s)", f"{cp}/1",
                                   fix=f"({ctor}{''.join(' ' + f for f, _ in fields)})")
@@ -1237,6 +1299,7 @@ class Checker:
                 raise AxError("E_TYPE", f"field access '.{e[2]}' needs a record (a type with one constructor), "
                               f"got {tstr(st)}", P(1), fix="use match for types with several constructors")
             (cname, fields), = cs.items()
+            fields = self._inst_fields(st, fields)
             for fname, ft in fields:
                 if fname == e[2]: return ft, ef
             raise AxError("E_UNBOUND", f"{tstr(st)} has no field '{e[2]}'", path, fix=suggest(e[2], [f for f, _ in fields]),
@@ -1964,12 +2027,14 @@ def gen(t, rnd, depth=0):
     if t[0] == "Option": return SOME(gen(t[1], rnd, depth + 1)) if rnd.random() < 0.7 else NONE()
     if t[0] == "Adt":
         ctors = TYPES[t[1]]
+        tps = TARITY.get(t[1], [])
+        sub = dict(zip(tps, t[2]))  # v0.66: substitute the type arguments into the field types
         names = list(ctors)
         if depth > 3:  # bound recursive types: prefer constructors that don't mention the type itself
             flat = [c for c in names if not any(t[1] in tstr(ft) for _, ft in ctors[c])]
             names = flat or names
         c = rnd.choice(names)
-        return Con(c, [gen(ft, rnd, depth + 1) for _, ft in ctors[c]])
+        return Con(c, [gen(subst(sub, ft), rnd, depth + 1) for _, ft in ctors[c]])
     return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice([0, 1, 2, 3, 5, 8]))]
 
 
@@ -2181,7 +2246,11 @@ def fn_refs(fn, part="all"):
 
 
 def type_sexpr(tn):
-    return "(type " + tn + " " + " ".join(
+    tps = TARITY.get(tn, [])
+    head = f"(type {tn}"
+    if tps:
+        head += " (type-params" + "".join(f" {p}" for p in tps) + ")"
+    return head + " " + " ".join(
         "(" + " ".join([c] + [f"({f} {tstr(t)})" for f, t in fs]) + ")" for c, fs in TYPES[tn].items()) + ")"
 
 
@@ -3306,7 +3375,8 @@ def _type_text(t):
 def render(mod):
     hs, out = Hasher(mod), [f"# module {mod.name}   (rendered view; the .ax file is the source of truth)", ""]
     for tn, ctors in mod.types.items():
-        out.append(f"type {tn} = " + " | ".join(
+        tps = TARITY.get(tn, [])
+        out.append(f"type {tn}" + (f"<{', '.join(tps)}>" if tps else "") + " = " + " | ".join(
             f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" for c, fs in ctors.items()))
     if mod.types: out.append("")
     for fn in mod.fns.values():

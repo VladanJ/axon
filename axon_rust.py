@@ -10,7 +10,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os
-from axon import (Sym, Str, AxError, TYPES, Hasher, tstr, parse_type, loop_parts, resolve_args,
+from axon import (Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, ctors_of, U64)
 
@@ -378,6 +378,10 @@ def rty(t):
     if t in ("?", "Never"): return "_"  # let Rust infer
     if t[0] == "List": return f"Rc<Vec<{rty(t[1])}>>"
     if t[0] == "Option": return f"Option<{rty(t[1])}>"
+    if t[0] == "Adt":
+        args = t[2] if len(t) > 2 else ()
+        base = f"{ident(t[1].partition('.')[0])}::{ident(t[1].partition('.')[2] or t[1])}" if "." in t[1] else t[1]
+        return base + ("<" + ", ".join(rty(a) for a in args) + ">" if args else "")
     if "." in t[1]:
         m, _, f = t[1].partition(".")
         return f"{ident(m)}::{ident(f)}"
@@ -388,6 +392,12 @@ def is_copy(t): return t in ("Int", "U64", "Bool", "Unit")
 
 
 def is_adt(t): return isinstance(t, tuple) and t[0] == "Adt"
+
+
+def is_boxed(t):
+    """Rc-wrapped in generated Rust: an Adt field, or a type variable that may be instantiated
+    with one (v0.66: a generic field of e.g. Result<T, E> is stored as Rc<T> for every T)."""
+    return isinstance(t, tuple) and t[0] in ("Adt", "Var")
 
 
 def rstr(s):
@@ -539,8 +549,8 @@ class RustGen:
         if h == "fail":
             m, _ = E(e[1])
             if self.cur_fail_type and self.cur_fail_type != "Str":
-                return f"{{ return Err({m}) }}", "Never"
-            return f"{{ return Err(AxFail({m}.to_string())) }}", "Never"
+                return f"{{ return AxResult::Err({m}) }}", "Never"
+            return f"{{ return AxResult::Err(AxFail({m}.to_string())) }}", "Never"
         if h == "nil":
             t = parse_type(e[1], "", self.tparams)
             return f"Rc::new(Vec::<{rty(t)}>::new())", ("List", t)
@@ -558,11 +568,14 @@ class RustGen:
         if h == "None": return "None", ("Option", "?")
         if h == "field":
             scrut, st = self.ref(e[1], env, mv)
-            (cname, fields), = TYPES[st[1]].items()
+            (cname, raw_fields), = TYPES[st[1]].items()
+            fields = raw_fields
+            if st[0] == "Adt" and len(st) > 2 and st[2]:  # v0.66: instantiate the field types
+                fields = [(n, subst(dict(zip(TARITY.get(st[1], []), st[2])), t)) for n, t in raw_fields]
             vs = [f"__f{i}" for i in range(len(fields))]
             k = [f for f, _ in fields].index(e[2])
             ft = fields[k][1]
-            get = f"(**{vs[k]}).clone()" if is_adt(ft) else f"{vs[k]}.clone()"
+            get = f"(**{vs[k]}).clone()" if is_boxed(raw_fields[k][1]) else f"{vs[k]}.clone()"
             return f"(match {scrut} {{ {st[1]}::{cname}({', '.join(vs)}) => {get} }})", ft
         if h in HOF and h not in self.mod.fns: return self.emit_hof(e, env, mv)
         if h in LIB and h not in self.mod.fns: return self.emit_lib(e, env, mv)
@@ -677,8 +690,11 @@ class RustGen:
         args = [E(x)[0] for x, _ in resolve_args(e, params, "", h, allow_positional=True)]
         if h in CTORS:
             tn = CTORS[h]
+            if "." in tn:
+                m, _, f = tn.partition(".")
+                tn = f"{ident(m)}::{ident(f)}"
             if not params: return f"{tn}::{h}", ret
-            args = [f"Rc::new({a})" if is_adt(pt) else a for a, (_, pt) in zip(args, params)]
+            args = [f"Rc::new({a})" if is_boxed(pt) else a for a, (_, pt) in zip(args, params)]
             return f"{tn}::{h}(" + ", ".join(args) + ")", ret
         if h in self.mod.externs:
             return f"{self.mod.externs[h].rust_path}(" + ", ".join(args) + ")", ret
@@ -824,15 +840,21 @@ class RustGen:
         scrut, st = self.ref(e[1], env, mv)
         opt = st[0] == "Option"
         tn, arms, rt = st[1], [], "Never"
+        if "." in tn:
+            m, _, f = tn.partition(".")
+            tn = f"{ident(m)}::{ident(f)}"
         for c in e[2:]:
             ctor, binders, body = case_parts(c, "")
-            fields = ctors_of(st)[ctor]
+            raw_fields = ctors_of(st)[ctor]
+            fields = raw_fields
+            if st[0] == "Adt" and len(st) > 2 and st[2]:  # v0.66: instantiate the field types
+                fields = [(n, subst(dict(zip(TARITY.get(st[1], []), st[2])), t)) for n, t in raw_fields]
             pat = ("" if opt else f"{tn}::") + ctor + ("(" + ", ".join("_" if b == "_" else ident(b) for b in binders) + ")"
                                                       if fields else "")
             binds, env2, mv2 = [], dict(env), set(mv)
-            for b, (_, ft) in zip(binders, fields):
+            for b, (_, ft), (_, rft) in zip(binders, fields, raw_fields):
                 if b == "_": continue
-                src = f"(**{ident(b)}).clone()" if is_adt(ft) and not opt else f"{ident(b)}.clone()"
+                src = f"(**{ident(b)}).clone()" if is_boxed(rft) and not opt else f"{ident(b)}.clone()"
                 binds.append(f"let {ident(b)}: {rty(ft)} = {src};")
                 env2[b] = ft
                 if uses(b, body) == 1: mv2.add(b)
@@ -855,7 +877,10 @@ class RustGen:
 
     def emit_type(self, tn, ctors):
         local = tn.partition(".")[2] or tn  # inside its `pub mod`, the type keeps its local name
-        def field_t(t): return f"Rc<{rty(t)}>" if is_adt(t) else rty(t)
+        tps = TARITY.get(tn, [])
+        bound = "Clone + PartialEq + std::fmt::Debug + AxShow"
+        decl = f"pub enum {local}" + (f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else "")
+        def field_t(t): return f"Rc<{rty(t)}>" if is_boxed(t) else rty(t)
         variants = [f"{c}" + (f"({', '.join(field_t(t) for _, t in fs)})" if fs else "") for c, fs in ctors.items()]
         arms = []
         for c, fs in ctors.items():
@@ -866,8 +891,10 @@ class RustGen:
                 fmt = "(" + c + "".join(" {}" for _ in fs) + ")"
                 arms.append(f'{local}::{c}({", ".join(vs)}) => format!("{fmt}", '
                             + ", ".join(f"{v}.show_v()" for v in vs) + ")")
-        return (f"#[derive(Clone, Debug, PartialEq)]\npub enum {local} {{ {', '.join(variants)} }}\n"
-                f"impl AxShow for {local} {{\n    fn show_v(&self) -> String {{ match self {{ "
+        g = f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else ""
+        gn = f"<{', '.join(tps)}>" if tps else ""
+        return (f"#[derive(Clone, Debug, PartialEq)]\n{decl} {{ {', '.join(variants)} }}\n"
+                f"impl{g} AxShow for {local}{gn} {{\n    fn show_v(&self) -> String {{ match self {{ "
                 + ", ".join(arms) + " } }\n}\n")
 
     def emit_fn(self, fn):
@@ -886,7 +913,7 @@ class RustGen:
                for tp in getattr(fn, "type_params", [])]
         sig = ("pub fn " + ident(fn.name.partition(".")[2] or fn.name) + ("<" + ", ".join(tps) + ">" if tps else "") + "("
                + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)
-               + ") -> " + (f"Result<{ret}, {err}>" if failing else ret))
+               + ") -> " + (f"AxResult<{ret}, {err}>" if failing else ret))
         out = [f"/// {fn.doc}"] if fn.doc else []
         effs = " ".join(sorted(fn.effects)) or "pure"
         out += [f"/// Axon: `{fn.name}` {self.hs.h(fn.name)} [{effs}]", sig + " {"]
@@ -900,9 +927,9 @@ class RustGen:
             for r in fn.ensures:
                 out.append(f"    ax_check!({self.emit(r, env_r, set())[0]}, "
                            f"{rstr(f'postcondition of {fn.name} violated: ' + show(r))});")
-            out.append("    Ok(result)" if failing else "    result")
+            out.append("    AxResult::Ok(result)" if failing else "    result")
         else:
-            out.append(f"    Ok({body})" if failing else f"    {body}")
+            out.append(f"    AxResult::Ok({body})" if failing else f"    {body}")
         out.append("}\n")
         return "\n".join(out)
 
@@ -940,13 +967,14 @@ class RustGen:
         out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
         for name, e in self.mod.tests:
             err = self.test_err(e)
-            out += ["    #[test]", f"    fn t_{ident(name)}() -> Result<(), {err}> {{",
+            out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",
                     f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
-                    "        Ok(())", "    }"]
+                    "        AxResult::Ok(())", "    }"]
         return "\n".join(out + ["}"]) + "\n"
 
     def crate(self):
-        parts = [PRELUDE.format(module=self.mod.name)]
+        parts = [PRELUDE.format(module=self.mod.name),
+                 "use std::result::Result as AxResult;  // a user type named Result must not shadow Rust's"]
         fn_mod = getattr(self.mod, "fn_mod", {})
         parts += [self.emit_type(tn, ctors) for tn, ctors in self.mod.types.items() if "." not in tn]
         # imported modules become one `pub mod prefix { ... }` each (ToDo P1-3)

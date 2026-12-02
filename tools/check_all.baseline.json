@@ -1,5 +1,5 @@
 {
-  "elapsed_seconds": 544.6,
+  "elapsed_seconds": 537.3,
   "failures": [],
   "ok": true,
   "steps": {
@@ -47,6 +47,9 @@
           "ok": true
         },
         "ffi.ax": {
+          "ok": true
+        },
+        "generic_types.axs": {
           "ok": true
         },
         "huffman.axs": {
@@ -133,7 +136,7 @@
       }
     },
     "difftest": {
-      "cases": 55082,
+      "cases": 55832,
       "mismatch_count": 0,
       "per_file": {
         "base64.axs": {
@@ -204,6 +207,12 @@
         },
         "fail.axs": {
           "cases": 0,
+          "mismatches": 0,
+          "ok": true,
+          "timeout": false
+        },
+        "generic_types.axs": {
+          "cases": 750,
           "mismatches": 0,
           "ok": true,
           "timeout": false
@@ -366,6 +375,114 @@
         }
       }
     },
+    "generic_bad": {
+      "cases": [
+        {
+          "expected": "E_TYPE_SYNTAX",
+          "file": "gb01_bare_generic.axs",
+          "got": "E_TYPE_SYNTAX",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE_SYNTAX",
+          "file": "gb02_wrong_arity.axs",
+          "got": "E_TYPE_SYNTAX",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb03_wrong_arg.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb04_bad_field_type.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_NONEXHAUSTIVE",
+          "file": "gb05_nonexhaustive.axs",
+          "got": "E_NONEXHAUSTIVE",
+          "ok": true
+        },
+        {
+          "expected": "E_ARITY",
+          "file": "gb06_ctor_arity.axs",
+          "got": "E_ARITY",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb07_wrong_ctor.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb08_rigid_param.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb09_rigid_arg.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_UNBOUND",
+          "file": "gb10_missing_field.axs",
+          "got": "E_UNBOUND",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb11_field_on_sum.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_FORM",
+          "file": "gb12_dup_param.axs",
+          "got": "E_FORM",
+          "ok": true
+        },
+        {
+          "expected": "E_FORM",
+          "file": "gb13_param_clash.axs",
+          "got": "E_FORM",
+          "ok": true
+        },
+        {
+          "expected": "E_SYNTAX",
+          "file": "gb14_non_type_arg.axs",
+          "got": "E_SYNTAX",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb15_record_field_type.axs",
+          "got": "E_TYPE",
+          "ok": true
+        },
+        {
+          "expected": "E_TYPE",
+          "file": "gb16_nested_mismatch.axs",
+          "got": "E_TYPE",
+          "ok": true
+        }
+      ],
+      "ok": true,
+      "rename": {
+        "changed": [],
+        "compared": 15,
+        "note": "renaming every type parameter of the generic types (T->X, E->Y) must leave all function hashes unchanged",
+        "ok": true
+      },
+      "summary": "OK: 16/16 must-not cases produced their expected error, and the type-parameter rename changed no hashes"
+    },
     "hash": {
       "per_file": {
         "base64.axs": {
@@ -492,6 +609,23 @@
         "ffi.ax": {
           "fib-fast": "#9d04bdf77937",
           "fib-pure": "#004d1fe10d16"
+        },
+        "generic_types.axs": {
+          "contains": "#aa6b8d0d923d",
+          "err_len": "#0bacb7382e4d",
+          "first_str_tree": "#067a013015e9",
+          "height": "#53a456b85817",
+          "leaves": "#b080e4f8fc59",
+          "ok_always": "#e3dee82ec57d",
+          "size": "#68742031ffbe",
+          "size_of_pair": "#77ad8d8d0b68",
+          "small_values": "#1df66670109e",
+          "sum_tree": "#c00b80842b31",
+          "swap": "#c87953a44c9a",
+          "total_size": "#eaebcb9b6d3b",
+          "unbox": "#3e76b8d71126",
+          "unbox_str": "#2bcca8e7b6ac",
+          "value_or": "#31125779920e"
         },
         "huffman.axs": {
           "build_heap": "#fea65a949bc4",
@@ -1140,6 +1274,7 @@
         "fail.ax": "OK: 0 proved, 0 refuted, 1 unbounded, 1 skipped",
         "fail.axs": "OK: 0 proved, 0 refuted, 1 unbounded, 1 skipped",
         "ffi.ax": "OK: 0 proved, 0 refuted, 1 unbounded, 1 skipped",
+        "generic_types.axs": "OK: 0 proved, 0 refuted, 1 unbounded, 14 skipped",
         "huffman.axs": "OK: 0 proved, 0 refuted, 3 unbounded, 13 skipped",
         "json.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 25 skipped",
         "lists.axs": "OK: 0 proved, 0 refuted, 12 unbounded, 10 skipped",
@@ -1188,7 +1323,7 @@
         "buggy.ax",
         "prove_soundness.axs"
       ],
-      "passed": 38,
+      "passed": 39,
       "per_file": {
         "base64.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 5/5 unit tests passed, 2/16 functions property-tested, 5 warnings\"}",
         "basics.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 8/8 unit tests passed, 6/7 functions property-tested\"}",
@@ -1204,6 +1339,7 @@
         "fail.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 4/4 unit tests passed, 2/2 functions property-tested\"}",
         "fail.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 4/4 unit tests passed, 2/2 functions property-tested\"}",
         "ffi.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 1/2 functions property-tested, 1 warnings\"}",
+        "generic_types.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 12/12 unit tests passed, 8/15 functions property-tested\"}",
         "huffman.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 5/5 unit tests passed, 4/16 functions property-tested, 4 warnings\"}",
         "json.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 23/23 unit tests passed, 1/25 functions property-tested, 12 warnings\"}",
         "lists.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 0/22 functions property-tested, 2 warnings\"}",
@@ -1232,9 +1368,9 @@
         "utf8.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 7/7 unit tests passed, 2/7 functions property-tested\"}",
         "v06.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested, 2 warnings\"}"
       },
-      "total": 41,
+      "total": 42,
       "unexpected_failures": []
     }
   },
-  "summary": "OK: all steps green in 544.6s"
+  "summary": "OK: all steps green in 537.3s"
 }

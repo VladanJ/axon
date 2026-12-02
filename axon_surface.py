@@ -204,11 +204,18 @@ class Parser:
     def type_decl(self):
         ln = self.eat("type")[2]
         name = self.eat(kind="ID")[1]
+        tparams = []
+        if self.at("<"):  # v0.66: type Tree<T> = ...
+            self.eat("<")
+            while not self.at(">"):
+                tparams.append(self.eat(kind="ID")[1])
+                if self.at(","): self.eat(",")
+            self.eat(">")
         if self.at("{"):  # record
             self.eat("{"); self.nl()
             fields = self.fields("}")
             self.eat("}")
-            return ("type", name, [(name, fields)], ln)
+            return ("type", name, [(name, fields)], ln, tparams)
         self.eat("=")
         ctors = []
         while True:
@@ -219,7 +226,7 @@ class Parser:
             ctors.append((c, fields))
             if not self.at("|"): break
             self.eat("|")
-        return ("type", name, ctors, ln)
+        return ("type", name, ctors, ln, tparams)
 
     def fields(self, close):
         out = []
@@ -231,10 +238,15 @@ class Parser:
 
     def typ(self):
         name = self.eat(kind="ID")[1]
-        if name in ("List", "Option"):
-            self.eat("<"); inner = self.typ(); self.eat(">")
-            return [Sym(name), inner]
         while self.at("."): self.eat(); name += "." + self.eat(kind="ID")[1]
+        if self.at("<"):  # generic application: List<Int>, Option<T>, lists.Tree<Int> (v0.66)
+            self.eat("<")
+            args = []
+            while not self.at(">"):
+                args.append(self.typ())
+                if self.at(","): self.eat(",")
+            self.eat(">")
+            return [Sym(name)] + args
         return Sym(name)
 
     def fn_decl(self):
@@ -1008,7 +1020,11 @@ def translate(src):
         if it[0] == "module": forms.append([S("module"), S(it[1])])
         elif it[0] == "import": forms.append([S("import"), S(it[1])])
         elif it[0] == "type":
-            forms.append(mark([S("type"), S(it[1])] + [[S(c)] + [[S(f), t] for f, t in fs] for c, fs in it[2]], it[3]))
+            f = [S("type"), S(it[1])]
+            if len(it) > 4 and it[4]:  # v0.66: type Tree<T> = ...
+                f.append([S("type-params")] + [S(tp) for tp in it[4]])
+            f += [[S(c)] + [[S(fn), t] for fn, t in fs] for c, fs in it[2]]
+            forms.append(mark(f, it[3]))
         elif it[0] == "test":
             tr = Translator()
             forms.append(mark([S("test"), S(it[1]), tr.block(it[2], {}, "value", None, None)], it[3]))

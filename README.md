@@ -170,11 +170,13 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   clauses (ToDo P0-1, v0.63). Every SMT "refuted" carries a counterexample that is **replayed in the
   interpreter** and must actually fail, and the hand-written symbolic provers are kept only as a
   cross-check — they may never be the only reason for "proved". See DESIGN.md §6 and §16.
-- Sum types and records (single-constructor types with named fields) exist, including **recursive and
-  mutually recursive** types (see `examples/json.axs`), but sum types have no type parameters;
-  functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
-  *values* — lambdas work only as the final argument of `map filter fold any all count position`.
-  Iteration uses a verified `loop` form; there is no mutation.
+- Sum types and records (single-constructor types with named fields) exist, including **recursive,
+  mutually recursive and generic** types — `type Tree<T> = ...`, `type Result<T, E> = ...`,
+  `type Box<T> { value: T }` (v0.66, ToDo P1-4 part 1; see `examples/generic_types.axs` and the
+  must-not suite in `examples/generic_bad/`). Functions may be generic (`fn f<T>(...)`, v0.33).
+  There are no first-class / higher-order function *values* — lambdas work only as the final
+  argument of `map filter fold any all count position`. Iteration uses a verified `loop` form;
+  there is no mutation.
 - **Modules and imports** (v0.65, ToDo P1-3): a file is one module; `import mod` / `(import mod)`
   loads a file relative to the importing one, imported functions are called qualified (`mod.f`),
   `pub` marks them importable, and every command works on the whole import graph — with

@@ -66,6 +66,7 @@ imported by several modules is loaded once.
 ```lisp
 (type Found (At (index Int)) (Missing))
 (type Tree  (Leaf) (Node (left Tree) (value Int) (right Tree)))   ; recursive types allowed
+(type Tree<T> (type-params T) (Leaf) (Node (left (Tree T)) (value T) (right (Tree T))))  ; generic (v0.66)
 ```
 
 - Type and constructor names must be **capitalized**. Function names must not collide with them. A single-constructor type may name its constructor like the type (a record): `(type Point (Point (x Int) (y Int)))`, with fields read by `(field p x)`.
@@ -73,7 +74,14 @@ imported by several modules is loaded once.
 - A constructor is called like a function: `(At 3)`, `(Missing)`, `(Node :left (Leaf) :value 1 :right (Leaf))`. Nullary constructors are always written in parentheses: `(Missing)`, never a bare `Missing`.
 - The named-argument rule (§4.2) applies to constructors exactly as to functions.
 - Values compare structurally with `=` and print as `(Node (Leaf) 7 (Leaf))`.
-- Prototype limitation: type parameters on **functions** are supported (`fn reverse<T>(xs: List<T>) -> List<T>`, core `(type-params T)`); type parameters on **sum types** are not yet. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`U64`/`Str` is `E_TYPE`.
+- **Generic sum types and records** (v0.66, ToDo P1-4): `(type Name (type-params T...) (Ctor (field Type)...)...)`;
+  the surface writes `type Name<T, ...> = ...` and applies types with `Name<T>` / `Tree<Int>` /
+  `Result<Str, Int>`. A bare generic name or a wrong argument count is `E_TYPE_SYNTAX`. Constructor
+  type arguments are inferred like function type arguments: `(Ok 3)` types as `Result<Int, ?>`, and
+  the context checks it (a rigid type parameter never unifies with a concrete type). Field types are
+  instantiated with the type arguments at `match`/`field` sites; exhaustiveness is per constructor
+  name and unaffected. Hashing is position-based — renaming a type parameter changes no hash.
+- Function type parameters (`fn f<T>(...)`, core `(type-params T)`) are unchanged. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`U64`/`Str` is `E_TYPE`.
 
 ## 4. Expressions
 

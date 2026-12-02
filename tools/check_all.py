@@ -122,6 +122,12 @@ def main(argv):
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("modules_bad: negative module cases did not produce their expected errors")
 
+    # P1-4 part 1 hard assertion: the generic-sum-type must-not suite and the type-rename hash test.
+    rc, j = run(["python3", "tools/check_generic_bad.py"])
+    report["steps"]["generic_bad"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append("generic_bad: must-not cases or the type-rename hash test failed")
+
     # 3. hash
     hsh = {}
     for p in examples():

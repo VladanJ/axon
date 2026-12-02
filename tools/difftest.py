@@ -34,9 +34,17 @@ def lit(v, t):
         m, _, f = tn.partition(".")
         tn = f"{R.ident(m)}::{R.ident(f)}"
     fields = A.TYPES[t[1]][v.ctor]
-    if not fields: return f"{tn}::{v.ctor}"
-    args = [f"Rc::new({lit(x, ft)})" if R.is_adt(ft) else lit(x, ft) for x, (_, ft) in zip(v.fields, fields)]
-    return f"{t[1]}::{v.ctor}(" + ", ".join(args) + ")"
+    raw_fields = fields
+    tps = A.TARITY.get(t[1], [])
+    if tps and len(t) > 2:  # v0.66: generic type — substitute the type arguments into the field types
+        sub = dict(zip(tps, t[2]))
+        fields = [(n, A.subst(sub, ft)) for n, ft in fields]
+    ctor_path = (tn + ("::<" + ", ".join(R.rty(a) for a in t[2]) + ">" if tps and len(t) > 2 and t[2] else "")
+                 + f"::{v.ctor}")
+    if not fields: return ctor_path
+    args = [f"Rc::new({lit(x, ft)})" if R.is_boxed(rft) else lit(x, ft)
+            for x, (_, ft), (_, rft) in zip(v.fields, fields, raw_fields)]
+    return ctor_path + "(" + ", ".join(args) + ")"
 
 
 def main():
@@ -104,7 +112,7 @@ def main():
                  "            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default().replace('\\n', \" \")),",
                  "    }",
                  "}",
-                 "fn main() {", "    std::panic::set_hook(Box::new(|_| {}));"]
+                 "fn main() {", "    std::panic::set_hook(std::boxed::Box::new(|_| {}));"]
         for name, args, _, ptypes in cases:
             rust = str(name)
             if "." in rust:
@@ -112,6 +120,8 @@ def main():
                 rust = f"{R.ident(m)}::{R.ident(f)}"
             else:
                 rust = R.ident(rust)
+            tps = [tp for tp in getattr(mod.fns[name], "type_params", [])]
+            rust += "::<" + ", ".join(R.rty("Int") for _ in tps) + ">" if tps else ""
             call = f"{rust}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"
             lines.append(f'    ax_diff_case(|| {call}.show_v());')
         lines.append("}")
