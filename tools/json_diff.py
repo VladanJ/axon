@@ -67,7 +67,7 @@ def gen_corpus(n):
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 500
     path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "..", "examples", "rewrite_json.ax")
-    mod = A.load(open(path).read(), surface=path.endswith(".axs"))
+    mod = A.load_file(path)
     ck = A.Checker(mod); ck.check()
     it = A.Interp(mod)
     fn_name = "json_valid" if path.endswith(".axs") else "json-valid"

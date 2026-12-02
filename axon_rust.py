@@ -378,6 +378,9 @@ def rty(t):
     if t in ("?", "Never"): return "_"  # let Rust infer
     if t[0] == "List": return f"Rc<Vec<{rty(t[1])}>>"
     if t[0] == "Option": return f"Option<{rty(t[1])}>"
+    if "." in t[1]:
+        m, _, f = t[1].partition(".")
+        return f"{ident(m)}::{ident(f)}"
     return t[1]
 
 
@@ -679,7 +682,13 @@ class RustGen:
             return f"{tn}::{h}(" + ", ".join(args) + ")", ret
         if h in self.mod.externs:
             return f"{self.mod.externs[h].rust_path}(" + ", ".join(args) + ")", ret
-        return f"{ident(h)}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
+        hh = str(h)
+        if "." in hh:
+            m, _, f = hh.partition(".")
+            hh = f"{ident(m)}::{ident(f)}"
+        else:
+            hh = ident(hh)
+        return f"{hh}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
 
     def emit_hof(self, e, env, mv):
         h, lam = e[0], e[-1]
@@ -845,19 +854,20 @@ class RustGen:
                 f"let __g = AxGuard {{ f: || {{ {r}; }} }}; {b} }}", bt)
 
     def emit_type(self, tn, ctors):
+        local = tn.partition(".")[2] or tn  # inside its `pub mod`, the type keeps its local name
         def field_t(t): return f"Rc<{rty(t)}>" if is_adt(t) else rty(t)
         variants = [f"{c}" + (f"({', '.join(field_t(t) for _, t in fs)})" if fs else "") for c, fs in ctors.items()]
         arms = []
         for c, fs in ctors.items():
             if not fs:
-                arms.append(f'{tn}::{c} => "({c})".to_string()')
+                arms.append(f'{local}::{c} => "({c})".to_string()')
             else:
                 vs = [f"f{i}" for i in range(len(fs))]
                 fmt = "(" + c + "".join(" {}" for _ in fs) + ")"
-                arms.append(f'{tn}::{c}({", ".join(vs)}) => format!("{fmt}", '
+                arms.append(f'{local}::{c}({", ".join(vs)}) => format!("{fmt}", '
                             + ", ".join(f"{v}.show_v()" for v in vs) + ")")
-        return (f"#[derive(Clone, Debug, PartialEq)]\npub enum {tn} {{ {', '.join(variants)} }}\n"
-                f"impl AxShow for {tn} {{\n    fn show_v(&self) -> String {{ match self {{ "
+        return (f"#[derive(Clone, Debug, PartialEq)]\npub enum {local} {{ {', '.join(variants)} }}\n"
+                f"impl AxShow for {local} {{\n    fn show_v(&self) -> String {{ match self {{ "
                 + ", ".join(arms) + " } }\n}\n")
 
     def emit_fn(self, fn):
@@ -874,7 +884,7 @@ class RustGen:
         compared = getattr(fn, "compared", set())  # recorded by the checker (the Comparable constraint)
         tps = [f"{tp}: Clone + PartialEq + std::fmt::Debug + AxShow" + (" + PartialOrd" if tp in compared else "")
                for tp in getattr(fn, "type_params", [])]
-        sig = (f"pub fn {ident(fn.name)}" + (f"<{', '.join(tps)}>" if tps else "") + "("
+        sig = ("pub fn " + ident(fn.name.partition(".")[2] or fn.name) + ("<" + ", ".join(tps) + ">" if tps else "") + "("
                + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)
                + ") -> " + (f"Result<{ret}, {err}>" if failing else ret))
         out = [f"/// {fn.doc}"] if fn.doc else []
@@ -937,8 +947,17 @@ class RustGen:
 
     def crate(self):
         parts = [PRELUDE.format(module=self.mod.name)]
-        parts += [self.emit_type(tn, ctors) for tn, ctors in self.mod.types.items()]
-        parts += [self.emit_fn(fn) for fn in self.mod.fns.values()]
+        fn_mod = getattr(self.mod, "fn_mod", {})
+        parts += [self.emit_type(tn, ctors) for tn, ctors in self.mod.types.items() if "." not in tn]
+        # imported modules become one `pub mod prefix { ... }` each (ToDo P1-3)
+        for prefix, info in sorted(getattr(self.mod, "modules", {}).items()):
+            if not prefix: continue
+            body = [self.emit_type(tn, self.mod.types[tn]) for tn in info["types"]]
+            body += [self.emit_fn(fn) for fn in self.mod.fns.values() if fn_mod.get(fn.name) == prefix]
+            parts.append(f"pub mod {ident(prefix)} {{\n    use super::*;\n")
+            parts += body
+            parts.append("}\n")
+        parts += [self.emit_fn(fn) for fn in self.mod.fns.values() if fn_mod.get(fn.name) == ""]
         parts.append(self.emit_tests())
         return "\n".join(parts)
 

@@ -25,7 +25,11 @@ EXPECTED_FAIL = ("buggy", "prove_soundness")
 
 
 def examples():
-    return sorted(glob.glob("examples/*.ax") + glob.glob("examples/*.axs"))
+    # stdlib/main.axs is the P1-3 multi-module example (imports stdlib/{lists,strings,numbers}.axs);
+    # examples/modules_bad/ is the negative suite (checked by tools/check_modules_bad.py, not here).
+    top = sorted(glob.glob("examples/*.ax") + glob.glob("examples/*.axs"))
+    sub = sorted(glob.glob("examples/stdlib/*.axs"))
+    return top + sub
 
 
 def transpilable():
@@ -111,6 +115,12 @@ def main(argv):
     m = re.search(r"(\d+) proved", prove.get("prove_complete.axs", ""))
     if m and int(m.group(1)) < 20:
         failures.append(f"prove_complete.axs: {prove.get('prove_complete.axs')}")
+
+    # P1-3 hard assertion: the modules/imports negative suite must produce its expected errors.
+    rc, j = run(["python3", "tools/check_modules_bad.py"])
+    report["steps"]["modules_bad"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append("modules_bad: negative module cases did not produce their expected errors")
 
     # 3. hash
     hsh = {}

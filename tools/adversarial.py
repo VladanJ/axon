@@ -37,7 +37,7 @@ def main(argv):
     violations, checked = [], 0
     for path in paths:
         try:
-            mod = A.load(open(path).read(), surface=path.endswith(".axs"))
+            mod = A.load_file(path)
         except A.AxError:
             continue
         ck = A.Checker(mod)

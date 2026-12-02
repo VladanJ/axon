@@ -29,15 +29,19 @@ def lit(v, t):
         if not v: return f"Rc::new(Vec::<{R.rty(t[1])}>::new())"
         return "Rc::new(vec![" + ", ".join(lit(x, t[1]) for x in v) + "])"
     if t[0] == "Option": return f"Some({lit(v.fields[0], t[1])})" if v.ctor == "Some" else "None"
+    tn = str(t[1])
+    if "." in tn:
+        m, _, f = tn.partition(".")
+        tn = f"{R.ident(m)}::{R.ident(f)}"
     fields = A.TYPES[t[1]][v.ctor]
-    if not fields: return f"{t[1]}::{v.ctor}"
+    if not fields: return f"{tn}::{v.ctor}"
     args = [f"Rc::new({lit(x, ft)})" if R.is_adt(ft) else lit(x, ft) for x, (_, ft) in zip(v.fields, fields)]
     return f"{t[1]}::{v.ctor}(" + ", ".join(args) + ")"
 
 
 def main():
     path, n = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 50
-    mod = A.load(open(path).read(), surface=path.endswith(".axs"))
+    mod = A.load_file(path)
     ck = A.Checker(mod); good = ck.check()
     if ck.errors: print(json.dumps({"ok": False, "errors": ck.errors})); return 1
     old_alarm = signal.signal(signal.SIGALRM, A._alarm)
@@ -102,7 +106,13 @@ def main():
                  "}",
                  "fn main() {", "    std::panic::set_hook(Box::new(|_| {}));"]
         for name, args, _, ptypes in cases:
-            call = f"{R.ident(name)}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"
+            rust = str(name)
+            if "." in rust:
+                m, _, f = rust.partition(".")
+                rust = f"{R.ident(m)}::{R.ident(f)}"
+            else:
+                rust = R.ident(rust)
+            call = f"{rust}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"
             lines.append(f'    ax_diff_case(|| {call}.show_v());')
         lines.append("}")
         with open(os.path.join(d, "src", "bin", "axon_diff.rs"), "w") as f: f.write("\n".join(lines))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Axon prototype: parser, type/effect checker, interpreter with contracts,
 content hasher, property tester and optional renderer. No dependencies."""
-import sys, json, hashlib, random, difflib, signal, time, functools, re
+import sys, json, hashlib, random, difflib, signal, time, functools, re, os
 
 sys.setrecursionlimit(50000)
 
@@ -502,7 +502,7 @@ def loop_parts(e, path):
     return lvars, cl
 RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 
-FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "body")
+FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "pub", "body")
 
 
 class Fn:
@@ -592,7 +592,8 @@ def parse_fn(f):
               fail_type=fail_type, type_params=tparams,
               requires=[desugar(r, p) for r in cl.get("requires", [])],
               ensures=[desugar(r, p) for r in cl.get("ensures", [])],
-              doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain)
+              doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain,
+              pub="pub" in cl)
 
 
 def parse_extern(f):
@@ -687,13 +688,17 @@ SURFACE = {"on": False}
 
 
 def load(src, surface=False):
-    fns, tests, externs, modname = {}, [], {}, "main"
     SURFACE["on"] = surface
     if surface:
         import axon_surface
         forms = axon_surface.translate(src)
     else:
         forms = parse(src)
+    return load_forms(forms, surface)
+
+
+def load_forms(forms, surface=False):
+    fns, tests, externs, modname = {}, [], {}, "main"
     load_types(forms)
     for i, f in enumerate(forms):
         p = f"form[{i}]"
@@ -715,10 +720,189 @@ def load(src, surface=False):
             if e.name in fns or e.name in externs or e.name in CTORS or e.name in TYPES:
                 raise AxError("E_DUPLICATE", f"'{e.name}' is already defined", f"extern:{e.name}")
             externs[e.name] = e
+        elif f[0] == "import":
+            raise AxError("E_IMPORT", "imports are resolved by the CLI (axon.py ... FILE); a bare "
+                          "(import ...) has no file to resolve against", p,
+                          fix="run the module through `axon.py` commands, which resolve imports "
+                              "relative to the importing file")
         else:
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
     m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()}, externs)
     m.surface = surface
+    return m
+
+
+# ---------------------------------------------------------------- module graph (P1-3)
+
+def _find_module(name, dirn):
+    rel = name.replace(".", "/")
+    for base in [dirn, os.getcwd()]:
+        for ext in (".axs", ".ax"):
+            p = os.path.join(base, rel + ext)
+            if os.path.isfile(p):
+                return os.path.abspath(p)
+    return None
+
+
+def _rt_type(t, own, prefix):
+    """Rewrite type references of one module: references to its own types gain the module prefix."""
+    if isinstance(t, list):
+        return [_rt_type(x, own, prefix) for x in t]
+    if isinstance(t, Sym) and str(t) in own:
+        return Sym((prefix + "." if prefix else "") + str(t))
+    return t
+
+
+def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=()):
+    """Rewrite one module's expression: calls to its own functions gain the module prefix, and
+    qualified calls `X.f` are validated against the imports (existence and pub). Locals bound by
+    let/lambda/quantifiers/loop/match shadow module functions and are never rewritten."""
+    if not isinstance(e, list) or not e:
+        return e
+    h = e[0]
+    rec = lambda x, b=bound: _re_expr(x, fns_own, types_own, prefix, imports, pubmap, b)
+    if isinstance(h, Sym) and str(h) in fns_own and str(h) not in bound:
+        head = Sym((prefix + "." if prefix else "") + str(h))
+        return [head] + [rec(x) for x in e[1:]]
+    if isinstance(h, Sym) and "." in str(h):
+        modn, _, fn = str(h).partition(".")
+        if modn not in imports:
+            raise AxError("E_IMPORT", f"'{modn}' is not imported here", "",
+                          fix=f"add (import {modn}) to the module that references {h}")
+        if fn not in pubmap.get(modn, ()):
+            raise AxError("E_PRIVATE", f"'{h}' is private to module '{modn}'", "",
+                          fix=f"declare it `pub` in module '{modn}', or use it only within that module")
+        return [rec(x) for x in e]
+    if h == "let" and len(e) == 4:
+        return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],))]
+    if h in ("forall", "exists"):
+        return [h, rec(e[1]), rec(e[2], bound + (e[1][0],))]
+    if h == "lambda":
+        return [h, e[1], rec(e[2], bound + tuple(e[1]))]
+    if h == "nil" and len(e) == 2:
+        return [h, _rt_type(e[1], types_own, prefix)]
+    if h == "loop":
+        out = [h]
+        for c in e[1:]:
+            if isinstance(c, list) and c and c[0] == "vars":
+                out.append([c[0]] + [[n, _rt_type(t, types_own, prefix), rec(init)]
+                                     for n, t, init in c[1:]])
+                bound = bound + tuple(n for n, _, _ in c[1:])
+            elif isinstance(c, list) and c and c[0] == "with":
+                out.append([c[0]] + [[n, rec(x)] for n, x in c[1:]])
+                bound = bound + tuple(n for n, _ in c[1:])
+            else:
+                out.append(rec(c))
+        return out
+    if h == "match":
+        out = [h, rec(e[1])]
+        for c in e[2:]:
+            out.append([c[0], c[1], rec(c[2], bound + tuple(c[1][1:]))])
+        return out
+    if h == "with-resource":
+        return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],)), rec(e[4], bound + (e[1],))]
+    return [rec(x) for x in e]
+
+
+def load_file(path):
+    """Load a module graph (ToDo P1-3): the file at `path` plus its transitive imports, merged
+    into one Module. Imported modules' functions/types are registered under `prefix.name` (the
+    import name as written); the root module's names stay unprefixed. Modules are memoized by
+    absolute path; import cycles are E_IMPORT_CYCLE, missing modules E_IMPORT, non-pub
+    cross-module references E_PRIVATE, and a clash between two modules E_DUPLICATE."""
+    path = os.path.abspath(path)
+    seen = {}
+
+    def go(p, prefix, stack):
+        if p in stack:
+            raise AxError("E_IMPORT_CYCLE", "import cycle: " +
+                          " -> ".join(os.path.basename(x) for x in stack + [p]))
+        if p in seen:
+            return seen[p]
+        src = open(p).read()
+        surface = p.endswith(".axs")
+        SURFACE["on"] = surface
+        if surface:
+            import axon_surface
+            forms = axon_surface.translate(src)
+        else:
+            forms = parse(src)
+        modname, imports, rest = "main", [], []
+        for f in forms:
+            if isinstance(f, list) and f and f[0] == "module":
+                modname = str(f[1])
+            elif isinstance(f, list) and f and f[0] == "import":
+                imports.append(str(f[1]))
+            else:
+                rest.append(f)
+        entry = {"modname": modname, "path": p, "src": src, "prefix": prefix,
+                 "fns": set(), "types": set(), "pub": set(), "imports": {}}
+        seen[p] = entry
+        for name in imports:
+            q = _find_module(name, os.path.dirname(p))
+            if q is None:
+                raise AxError("E_IMPORT", f"cannot find module '{name}'", f"{p}:import {name}",
+                              fix=f"looked for {name.replace('.', '/')}.axs/.ax next to "
+                                  f"{os.path.basename(p)} and in the working directory")
+            entry["imports"][name] = go(q, name, stack + [p])
+        fns_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "fn"}
+        types_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "type"}
+        for name in entry["imports"]:
+            if name in fns_own or name in types_own:
+                raise AxError("E_DUPLICATE", f"import '{name}' clashes with a function or type "
+                              f"of the same name in this module", f"{p}:import {name}",
+                              fix="rename the import or the local declaration")
+        entry["fns"] = {((prefix + ".") if prefix else "") + n for n in fns_own}
+        entry["types"] = {((prefix + ".") if prefix else "") + n for n in types_own}
+        pubmap = {name: e["pub"] for name, e in entry["imports"].items()}
+        out = []
+        for f in rest:
+            if f[0] == "type":
+                f = [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))] + \
+                    [[c[0]] + [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]] for c in f[2:]]
+            elif f[0] == "fn":
+                if any(isinstance(c, list) and c and c[0] == "pub" for c in f[2:]):
+                    entry["pub"].add(str(f[1]))
+                nf = [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))]
+                for c in f[2:]:
+                    if c[0] == "params":
+                        nf.append([c[0]] + [[p, _rt_type(t, types_own, prefix)] for p, t in c[1:]])
+                    elif c[0] == "returns":
+                        nf.append([c[0], _rt_type(c[1], types_own, prefix)])
+                    elif c[0] == "effects":
+                        nf.append([c[0]] + [
+                            [c1[0], _rt_type(c1[1], types_own, prefix)] if isinstance(c1, list) else c1
+                            for c1 in c[1:]])
+                    elif c[0] in ("requires", "ensures"):
+                        nf.append([c[0]] + [_re_expr(x, fns_own, types_own, prefix,
+                                                     entry["imports"], pubmap) for x in c[1:]])
+                    elif c[0] == "body":
+                        nf.append([c[0], _re_expr(c[1], fns_own, types_own, prefix,
+                                                  entry["imports"], pubmap)])
+                    else:
+                        nf.append(c)
+                f = nf
+            elif f[0] == "test":
+                f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])),
+                     _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap)]
+            out.append(f)
+        entry["rewritten"] = out
+        return entry
+
+    root = go(path, None, [])
+    order, stack = [], [root]
+    while stack:
+        e = stack.pop(0)
+        order.append(e)
+        stack[0:0] = [x for x in e["imports"].values() if x not in order]
+    forms, modules = [], {}
+    for e in order:
+        modules[e["prefix"] or ""] = {"name": e["modname"], "path": e["path"], "src": e["src"],
+                                      "fns": sorted(e["fns"]), "types": sorted(e["types"])}
+        forms += e["rewritten"]
+    m = load_forms(forms, root["path"].endswith(".axs"))
+    m.modules = modules
+    m.fn_mod = {fn: mod for mod, info in modules.items() for fn in info["fns"]}
     return m
 
 
@@ -3155,8 +3339,8 @@ def main(argv):
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
     try:
-        src = open(path).read()
-        mod = load(src, surface=path.endswith(".axs"))
+        mod = load_file(path)
+        src = mod.modules.get("", {}).get("src", "")
     except AxError as err:
         emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     CURRENT["mod"] = mod
@@ -3175,13 +3359,15 @@ def main(argv):
         if len(argv) < 3 or argv[2] not in mod.fns:
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: context FILE FN",
                                            "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
-        sys.stdout.write(context(mod, argv[2], src)); return 0
+        msrc = mod.modules.get(mod.fn_mod.get(argv[2], ""), {}).get("src", src)
+        sys.stdout.write(context(mod, argv[2], msrc)); return 0
     if cmd == "impact":
         if len(argv) >= 3:
             if argv[2] not in mod.fns:
                 emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "usage: impact FILE [FN]",
                                                "fix": suggest(argv[2], mod.fns)}]}); return 1
-            sys.stdout.write(impact(mod, argv[2], src)); return 0
+            msrc = mod.modules.get(mod.fn_mod.get(argv[2], ""), {}).get("src", src)
+            sys.stdout.write(impact(mod, argv[2], msrc)); return 0
         sys.stdout.write(impact_overview(mod)); return 0
     if cmd == "verify":
         names = [a for a in argv[2:] if not a.startswith("--")]

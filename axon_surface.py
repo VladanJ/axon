@@ -186,8 +186,15 @@ class Parser:
     def item(self):
         ln = self.line()
         if self.at("module"): self.eat(); return ("module", self.eat(kind="ID")[1], ln)
+        if self.peek()[0] == "ID" and self.peek()[1] == "import":
+            self.eat()
+            name = self.eat(kind="ID")[1]
+            while self.at("."): self.eat(); name += "." + self.eat(kind="ID")[1]
+            self.nl()
+            return ("import", name, ln)
         if self.at("type"): return self.type_decl()
-        if self.at("fn"): return self.fn_decl()
+        if self.at("fn") or (self.peek()[0] == "ID" and self.peek()[1] == "pub"):
+            return self.fn_decl()
         if self.at("test"):
             self.eat(); name = self.eat(kind="ID")[1]
             if self.at("{"): return ("test", name, self.block(), ln)
@@ -227,9 +234,12 @@ class Parser:
         if name in ("List", "Option"):
             self.eat("<"); inner = self.typ(); self.eat(">")
             return [Sym(name), inner]
+        while self.at("."): self.eat(); name += "." + self.eat(kind="ID")[1]
         return Sym(name)
 
     def fn_decl(self):
+        pub = self.peek()[0] == "ID" and self.peek()[1] == "pub"
+        if pub: self.eat()
         ln = self.eat("fn")[2]
         name = self.eat(kind="ID")[1]
         tparams = []
@@ -271,6 +281,7 @@ class Parser:
             else:
                 raise err(f"expected requires/ensures/effects/domain/doc or '{{', found {kw[1]!r}", kw[2])
             self.nl()
+        clauses["pub"] = pub
         return ("fn", name, params, ret, clauses, self.block(), ln, tparams)
 
     def signed_int(self):
@@ -691,6 +702,8 @@ class Translator:
         if k == "mcall":
             name, args = e[2], e[3]
             if name == "code": name = "str-code" if args else "code"
+            if isinstance(e[1], tuple) and e[1][0] == "name" and e[1][1] in getattr(Translator, "modules", ()):
+                return [S(e[1][1] + "." + core_name(name))] + [self.E(a, env) for _, a in args]  # mod.f(...)
             return self.call(name, [(None, e[1])] + args, env, e[4])
         if k == "quant":
             _, q, v, a, b, body, ln = e
@@ -989,9 +1002,11 @@ def translate(src):
     Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}
     Translator.ctors = {c for it in items if it[0] == "type" for c, _ in it[2]}
+    Translator.modules = {it[1] for it in items if it[0] == "import"}
     forms = []
     for it in items:
         if it[0] == "module": forms.append([S("module"), S(it[1])])
+        elif it[0] == "import": forms.append([S("import"), S(it[1])])
         elif it[0] == "type":
             forms.append(mark([S("type"), S(it[1])] + [[S(c)] + [[S(f), t] for f, t in fs] for c, fs in it[2]], it[3]))
         elif it[0] == "test":
@@ -1007,6 +1022,7 @@ def translate(src):
             for x in cl["effects"]:
                 effects.append([S("fail"), x[1]] if isinstance(x, list) else S(x))
             f = [S("fn"), S(core_name(name))]
+            if cl.get("pub"): f.append([S("pub")])
             if tparams: f.append([S("type-params")] + [S(tp) for tp in tparams])
             f += [[S("params")] + [[S(core_name(p)), t] for p, t in params],
                   [S("returns"), rett], [S("effects")] + effects]

@@ -14,6 +14,7 @@
 
 ```
 (module NAME)
+(import NAME)                           ; a module: NAME(.sub)* resolved relative to this file, see §2.1
 (type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
 (fn NAME CLAUSE...)
 (extern NAME (params ...) (returns T) (rust "path::to::fn"))   ; foreign Rust function, see §5
@@ -31,7 +32,30 @@
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
 | `(doc STRING)` | no | Not part of the hash |
+| `(pub)` | no | The function is importable from other modules; without it, references from outside its module are `E_PRIVATE` (the surface writes `pub fn ...`) |
 | `(body EXPR)` | yes | Exactly one expression |
+
+## 2.1 Modules and imports (v0.65, ToDo P1-3)
+
+A file is one module. `import mod` (surface) / `(import mod)` (core) loads the file
+`mod.axs`/`mod.ax` next to the importing file (dots become path separators: `import util.lists`
+loads `util/lists.axs`), falling back to the working directory. Every `axon.py` command takes a
+root file and works on the whole import graph; imports are memoized by absolute path, so a module
+imported by several modules is loaded once.
+
+- **Names.** Imported modules' functions and types register under `prefix.name` (the import name as
+  written) and are referenced qualified — `mod.f(...)` / `mod.TypeName`. The root module's own
+  names stay unprefixed. Qualified references are validated: `E_IMPORT` when the prefix is not
+  imported, `E_PRIVATE` when the function is not `pub`.
+- **Errors.** `E_IMPORT_CYCLE` (an import cycle, with the cycle path), `E_IMPORT` (a module that
+  cannot be found, with the lookup paths tried), `E_DUPLICATE` (an import name clashing with a
+  local function or type), `E_PRIVATE` (above). Constructors are global: two modules defining the
+  same constructor clash at load (`E_DUPLICATE`).
+- **Hashing.** A function's hash depends only on its content and its callees' hashes — never on
+  the module it lives in; moving a function to another module keeps its hash (v0.65 verified this
+  for all 40 stdlib functions when splitting them into three modules).
+- **Compiled form.** `axon.py rust` emits one crate with one `pub mod` per imported module; calls
+  compile to `mod::f`. Tests live with the root module.
 
 ## 3. Types
 

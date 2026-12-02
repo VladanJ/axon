@@ -21,7 +21,7 @@ def main():
     total = 0
     failed = []
     for path in SUITES:
-        mod = A.load(open(path).read(), surface=path.endswith(".axs"))
+        mod = A.load_file(path)
         A.Checker(mod).check()
         res = A.prove(mod, list(mod.fns))
         for r in res["functions"]:

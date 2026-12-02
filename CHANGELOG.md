@@ -4,6 +4,46 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.65: modules and imports (ToDo P1-3)
+
+A file was one module and there was no import: real software could be rewritten in Axon only as
+isolated components. Now `import mod` (surface) / `(import mod)` (core) resolves relative to the
+importing file (then the working directory), imported names are used qualified (`mod.f`), `pub`
+marks a function importable, and **every command works on the module graph** — `check`, `test`,
+`prove`, `mutate`, `verify`, `context`, `impact`, `hash`, `render`, `rust` (one crate, one Rust
+`mod` per Axon module).
+
+- **Loading.** `axon.py` commands load `FILE` plus its transitive imports, merged into one module
+  namespace: an imported module's functions/types register under `prefix.name`, the root module's
+  stay unprefixed; each module's bodies are rewritten so its own references gain its prefix, and
+  qualified references `X.f` are validated (imported? `pub`?). Modules are memoized by absolute
+  path, so a diamond import loads once. Errors: `E_IMPORT_CYCLE` (with the cycle path),
+  `E_IMPORT` (missing module, with the lookup paths tried), `E_DUPLICATE` (an import name clashing
+  with a local function or type), `E_PRIVATE` (a non-`pub` cross-module reference). Types and
+  constructors are importable; constructors stay global (already unique per type).
+- **Content hashing is module-independent.** A call canonicalizes to the callee's *hash*, so moving
+  a function to another module cannot change its hash — proven below with the stdlib split.
+- **The stdlib split** (`examples/stdlib.axs` → `examples/stdlib/{lists,strings,numbers,main}.axs`):
+  all 40 functions moved unchanged, the 24 unit tests now call them qualified, plus one new
+  cross-module function (`numbers.sum_list` uses `lists.max2`). Proof:
+  `python3 axon.py test examples/stdlib/main.axs` → 24/24 tests passed; hashing the old file and
+  the new graph gives **40/40 identical hashes (empty diff)** for the moved functions.
+- **Negative suite** `examples/modules_bad/` (cycle, missing module, name clash, private access)
+  with `tools/check_modules_bad.py`, a gate step: **4/4 cases produce their expected error code**.
+- **Cross-module impact:** `python3 axon.py impact examples/stdlib/main.axs lists.max2` lists
+  `numbers.sum_list` — a dependent of a function in module `lists` that lives in module `numbers`.
+- **Compiled form:** the transpiled crate has `pub mod lists/strings/numbers`, cargo test passes
+  **24/24**, and `python3 tools/difftest.py examples/stdlib/main.axs 50` reports **ok, 2072 cases,
+  0 mismatches** (difftest now emits module-qualified call sites in its harness).
+- **Full gate** (`python3 tools/check_all.py`, on the committed code): **all steps green in 544.6s** —
+  test 38/41 (3 expected failures), prove_complete 29 proved, adversarial 47/0, pyoracle 0
+  mismatches, prove_mutants 0 violations over 1721 mutants, replay 38/38, difftest 38 files /
+  55,082 cases / 0 mismatches, cargo test 40 crates (binsearch_buggy fails by design).
+- Scope notes / limitations: one module per file (unchanged — a file may not declare two modules);
+  the qualified-name scheme was chosen over explicit import lists; `pub` is per-function (types are
+  always importable); `context` line numbers for imported modules are best-effort — the surface
+  line map is per-file and only the last translated file's nodes are annotated.
+
 ## v0.64: one semantics — the interpreter and compiled Rust mean the same thing (ToDo P0-2)
 
 `Int` was unbounded in the interpreter and `i64` in Rust, so verified code could behave differently

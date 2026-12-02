@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate examples/stdlib.axs: a stdlib written entirely with *generic* functions. The shape
-algorithms (reverse, member, ...) are generic over any element type; the comparison algorithms
-(max, min, clamp, sorted) are generic too, with an implicit Comparable constraint: the checker
-records which type parameters are compared, and a call site that binds one to a non-Int/Str type
-is rejected.
+"""Historical generator of the single-file stdlib (pre-v0.65). The shape algorithms (reverse,
+member, ...) are generic over any element type; the comparison algorithms (max, min, clamp,
+sorted) are generic too, with an implicit Comparable constraint: the checker records which type
+parameters are compared, and a call site that binds one to a non-Int/Str type is rejected.
 
-usage: python3 tools/gen_large.py > examples/stdlib.axs
+As of v0.65 (ToDo P1-3) the stdlib lives split across examples/stdlib/{lists,strings,numbers}.axs
+with the tests in examples/stdlib/main.axs; this generator is kept for reference only.
 """
 import sys
 

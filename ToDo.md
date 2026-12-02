@@ -169,7 +169,7 @@ Rust panics with.
 
 ---
 
-## P1-3 — Modules and imports
+## P1-3 — Modules and imports — DONE (v0.65)
 
 **Why.** Every file is a single module and there is no import (`DESIGN.md`: "The prototype implements
 it for single modules"). Real software cannot be rewritten in Axon, only isolated components.

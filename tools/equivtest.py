@@ -42,7 +42,7 @@ def load_ref(path):
 def main():
     path, refpath = sys.argv[1], sys.argv[2]
     n = int(sys.argv[3]) if len(sys.argv) > 3 else 200
-    mod = A.load(open(path).read(), surface=path.endswith(".axs"))
+    mod = A.load_file(path)
     ck = A.Checker(mod); good = ck.check()
     if ck.errors:
         print(json.dumps({"ok": False, "errors": ck.errors})); return 1

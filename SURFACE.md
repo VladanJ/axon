@@ -28,8 +28,11 @@ test found: bsearch([1, 3, 5, 7], 5) == At(2)
 
 ```rust
 module name                                  // optional
+import lists                                 // a module: loads lists.axs/.ax next to this file
+import util.lists                            // dots become path separators: util/lists.axs
 type Shape = Circle(r: Int) | Rect(w: Int, h: Int) | Empty     // sum type
 type Point { x: Int, y: Int }                // record: one constructor named like the type
+pub fn name(a: Int, b: List<Int>) -> Int     // `pub`: importable from other modules (default: private to this file)
 fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     requires a >= 0                          // optional clauses, one per line, before `{`
     ensures result != None
@@ -39,6 +42,12 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 { body }
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
+
+Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module
+references to non-`pub` functions are `E_PRIVATE`; import cycles are `E_IMPORT_CYCLE`; a missing
+module is `E_IMPORT`; an import name that clashes with a local function or type is `E_DUPLICATE`.
+Imports resolve relative to the importing file first, then the working directory; a module imported
+by several modules is loaded once.
 
 Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `U64` (unsigned 64-bit, wrapping like C's `uint64_t`; literals `123u64`, `0xffu64`; convert with `to_u64(n)` / `to_int(u)`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
 `Option<T>`, and declared types. Comments: `// ...`.

@@ -38,6 +38,9 @@ python3 axon.py hash    examples/dedup.ax           # content hashes, duplicate 
 python3 axon.py render  examples/binsearch.ax       # optional human-readable view
 python3 axon.py test    examples/buggy.ax           # watch all 6 bugs get caught
 python3 axon.py rust    examples/binsearch.ax out/bs && (cd out/bs && cargo test)   # compile to Rust
+python3 axon.py test    examples/stdlib/main.axs      # modules: main.axs imports stdlib/{lists,strings,numbers}.axs
+python3 axon.py impact  examples/stdlib/main.axs lists.max2  # cross-module dependents (numbers.sum_list)
+python3 tools/check_modules_bad.py                   # negative module suite: cycle/missing/clash/private -> 4/4
 ```
 
 ## What it looks like
@@ -172,6 +175,14 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   functions may be generic (`fn f<T>(...)`, v0.33). There are no first-class / higher-order function
   *values* — lambdas work only as the final argument of `map filter fold any all count position`.
   Iteration uses a verified `loop` form; there is no mutation.
+- **Modules and imports** (v0.65, ToDo P1-3): a file is one module; `import mod` / `(import mod)`
+  loads a file relative to the importing one, imported functions are called qualified (`mod.f`),
+  `pub` marks them importable, and every command works on the whole import graph — with
+  `E_IMPORT_CYCLE` / `E_IMPORT` / `E_DUPLICATE` / `E_PRIVATE` for cycles, missing modules, name
+  clashes and private access (negative suite in `examples/modules_bad/`, run by
+  `tools/check_modules_bad.py`). The stdlib is split across `examples/stdlib/{lists,strings,numbers}.axs`
+  with its tests in `examples/stdlib/main.axs`; hashing is module-independent — moving a function to
+  another module does not change its hash.
 - A `Float` type (v0.53, 64-bit IEEE-754 in both the interpreter and compiled code) with polymorphic
   arithmetic and `to_float`; the SMT backend verifies Float contracts over IEEE-754 doubles
   (proofs assume non-NaN inputs; `match`/sum types and calls to other functions report "unbounded").

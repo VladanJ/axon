@@ -1,5 +1,5 @@
 {
-  "elapsed_seconds": 503.0,
+  "elapsed_seconds": 544.6,
   "failures": [],
   "ok": true,
   "steps": {
@@ -55,10 +55,19 @@
         "json.axs": {
           "ok": true
         },
+        "lists.axs": {
+          "ok": true
+        },
+        "main.axs": {
+          "ok": true
+        },
         "math_stats.axs": {
           "ok": true
         },
         "md4c_text.axs": {
+          "ok": true
+        },
+        "numbers.axs": {
           "ok": true
         },
         "prove_complete.axs": {
@@ -97,10 +106,10 @@
         "stbds_hash.axs": {
           "ok": true
         },
-        "stdlib.axs": {
+        "strings.ax": {
           "ok": true
         },
-        "strings.ax": {
+        "strings.axs": {
           "ok": true
         },
         "surface.axs": {
@@ -124,7 +133,7 @@
       }
     },
     "difftest": {
-      "cases": 51882,
+      "cases": 55082,
       "mismatch_count": 0,
       "per_file": {
         "base64.axs": {
@@ -211,6 +220,18 @@
           "ok": true,
           "timeout": false
         },
+        "lists.axs": {
+          "cases": 1100,
+          "mismatches": 0,
+          "ok": true,
+          "timeout": false
+        },
+        "main.axs": {
+          "cases": 2050,
+          "mismatches": 0,
+          "ok": true,
+          "timeout": false
+        },
         "math_stats.axs": {
           "cases": 470,
           "mismatches": 0,
@@ -219,6 +240,12 @@
         },
         "md4c_text.axs": {
           "cases": 8687,
+          "mismatches": 0,
+          "ok": true,
+          "timeout": false
+        },
+        "numbers.axs": {
+          "cases": 1550,
           "mismatches": 0,
           "ok": true,
           "timeout": false
@@ -295,13 +322,13 @@
           "ok": true,
           "timeout": false
         },
-        "stdlib.axs": {
-          "cases": 2000,
+        "strings.ax": {
+          "cases": 500,
           "mismatches": 0,
           "ok": true,
           "timeout": false
         },
-        "strings.ax": {
+        "strings.axs": {
           "cases": 500,
           "mismatches": 0,
           "ok": true,
@@ -511,6 +538,73 @@
           "parse_value": "#a6e7871f2ee9",
           "skip_ws": "#977b346eb6cc"
         },
+        "lists.axs": {
+          "append": "#d99ccc2c801e",
+          "clamp": "#a716470f792a",
+          "count": "#da8a95a26114",
+          "dedup": "#84a9d189dcb4",
+          "drop": "#44b94890d155",
+          "flatten": "#86ad3c9fdc27",
+          "init": "#fc311bc03348",
+          "insert": "#5564b746c8cc",
+          "intersperse": "#6cd42fe56149",
+          "is_sorted": "#20977354c8ea",
+          "last__0": "#074923f22e67",
+          "max2": "#54bd54c45606",
+          "max__0": "#ce125cea6150",
+          "member": "#5732b7ff76f8",
+          "merge": "#98d5ebd5c96d",
+          "min2": "#acb846ea31f8",
+          "min__0": "#2d4474c9b21c",
+          "remove": "#b66c9f530b36",
+          "replicate": "#223fced52248",
+          "reverse": "#87fccb414cd5",
+          "sort": "#9052834e5313",
+          "take": "#fc108d904e47"
+        },
+        "main.axs": {
+          "lists.append": "#d99ccc2c801e",
+          "lists.clamp": "#a716470f792a",
+          "lists.count": "#da8a95a26114",
+          "lists.dedup": "#84a9d189dcb4",
+          "lists.drop": "#44b94890d155",
+          "lists.flatten": "#86ad3c9fdc27",
+          "lists.init": "#fc311bc03348",
+          "lists.insert": "#5564b746c8cc",
+          "lists.intersperse": "#6cd42fe56149",
+          "lists.is_sorted": "#20977354c8ea",
+          "lists.last__0": "#074923f22e67",
+          "lists.max2": "#54bd54c45606",
+          "lists.max__0": "#ce125cea6150",
+          "lists.member": "#5732b7ff76f8",
+          "lists.merge": "#98d5ebd5c96d",
+          "lists.min2": "#acb846ea31f8",
+          "lists.min__0": "#2d4474c9b21c",
+          "lists.remove": "#b66c9f530b36",
+          "lists.replicate": "#223fced52248",
+          "lists.reverse": "#87fccb414cd5",
+          "lists.sort": "#9052834e5313",
+          "lists.take": "#fc108d904e47",
+          "numbers.collatz_steps": "#ed7d9a511b84",
+          "numbers.factorial": "#1e8f9a8ce9e3",
+          "numbers.gcd": "#28853c0a4e05",
+          "numbers.is_prime": "#0f5dae90e463",
+          "numbers.lcm": "#b60dde670ee0",
+          "numbers.no_div": "#0923352700f8",
+          "numbers.primes_up_to": "#6254330cabe4",
+          "numbers.sum_list": "#e9d048f01054",
+          "numbers.sum_range": "#b05dfc863512",
+          "strings.contains": "#33ce97f67379",
+          "strings.count_sub": "#3f8fb43cec95",
+          "strings.ends_with": "#2a2339612b39",
+          "strings.is_palindrome": "#31611e90261a",
+          "strings.join": "#79960201c4a8",
+          "strings.replace": "#ccb808d4c530",
+          "strings.reverse_str": "#3e402fa9c73d",
+          "strings.split_acc": "#375c9c122514",
+          "strings.split_on": "#8f6f0dd54534",
+          "strings.starts_with": "#c738d466a97e"
+        },
         "math_stats.axs": {
           "abs_f": "#920fbe14caf3",
           "mean": "#1c05f7cecfe3",
@@ -602,6 +696,39 @@
           "strip_quote": "#55af74e2fbb3",
           "strip_trailing": "#5c332f73b192",
           "url_safe": "#2255ee1af184"
+        },
+        "numbers.axs": {
+          "collatz_steps": "#ed7d9a511b84",
+          "factorial": "#1e8f9a8ce9e3",
+          "gcd": "#28853c0a4e05",
+          "is_prime": "#0f5dae90e463",
+          "lcm": "#b60dde670ee0",
+          "lists.append": "#d99ccc2c801e",
+          "lists.clamp": "#a716470f792a",
+          "lists.count": "#da8a95a26114",
+          "lists.dedup": "#84a9d189dcb4",
+          "lists.drop": "#44b94890d155",
+          "lists.flatten": "#86ad3c9fdc27",
+          "lists.init": "#fc311bc03348",
+          "lists.insert": "#5564b746c8cc",
+          "lists.intersperse": "#6cd42fe56149",
+          "lists.is_sorted": "#20977354c8ea",
+          "lists.last__0": "#074923f22e67",
+          "lists.max2": "#54bd54c45606",
+          "lists.max__0": "#ce125cea6150",
+          "lists.member": "#5732b7ff76f8",
+          "lists.merge": "#98d5ebd5c96d",
+          "lists.min2": "#acb846ea31f8",
+          "lists.min__0": "#2d4474c9b21c",
+          "lists.remove": "#b66c9f530b36",
+          "lists.replicate": "#223fced52248",
+          "lists.reverse": "#87fccb414cd5",
+          "lists.sort": "#9052834e5313",
+          "lists.take": "#fc108d904e47",
+          "no_div": "#0923352700f8",
+          "primes_up_to": "#6254330cabe4",
+          "sum_list": "#e9d048f01054",
+          "sum_range": "#b05dfc863512"
         },
         "prove_complete.axs": {
           "abs": "#b53a2c3fb092",
@@ -825,48 +952,6 @@
           "rotl": "#b6f62274b1c7",
           "rotr": "#70190ed779f7"
         },
-        "stdlib.axs": {
-          "append": "#d99ccc2c801e",
-          "clamp": "#a716470f792a",
-          "collatz_steps": "#ed7d9a511b84",
-          "contains": "#33ce97f67379",
-          "count": "#da8a95a26114",
-          "count_sub": "#3f8fb43cec95",
-          "dedup": "#84a9d189dcb4",
-          "drop": "#44b94890d155",
-          "ends_with": "#2a2339612b39",
-          "factorial": "#1e8f9a8ce9e3",
-          "flatten": "#86ad3c9fdc27",
-          "gcd": "#28853c0a4e05",
-          "init": "#fc311bc03348",
-          "insert": "#5564b746c8cc",
-          "intersperse": "#6cd42fe56149",
-          "is_palindrome": "#31611e90261a",
-          "is_prime": "#0f5dae90e463",
-          "is_sorted": "#20977354c8ea",
-          "join": "#79960201c4a8",
-          "last__0": "#074923f22e67",
-          "lcm": "#b60dde670ee0",
-          "max2": "#54bd54c45606",
-          "max__0": "#ce125cea6150",
-          "member": "#5732b7ff76f8",
-          "merge": "#98d5ebd5c96d",
-          "min2": "#acb846ea31f8",
-          "min__0": "#2d4474c9b21c",
-          "no_div": "#0923352700f8",
-          "primes_up_to": "#6254330cabe4",
-          "remove": "#b66c9f530b36",
-          "replace": "#ccb808d4c530",
-          "replicate": "#223fced52248",
-          "reverse": "#87fccb414cd5",
-          "reverse_str": "#3e402fa9c73d",
-          "sort": "#9052834e5313",
-          "split_acc": "#375c9c122514",
-          "split_on": "#8f6f0dd54534",
-          "starts_with": "#c738d466a97e",
-          "sum_range": "#b05dfc863512",
-          "take": "#fc108d904e47"
-        },
         "strings.ax": {
           "before": "#17420e6bf907",
           "caesar": "#f9d3e435fbfe",
@@ -878,6 +963,18 @@
           "rejoin": "#4a785ac2b389",
           "sorted": "#a7c43dea07a1",
           "words": "#5eb9cfc86485"
+        },
+        "strings.axs": {
+          "contains": "#33ce97f67379",
+          "count_sub": "#3f8fb43cec95",
+          "ends_with": "#2a2339612b39",
+          "is_palindrome": "#31611e90261a",
+          "join": "#79960201c4a8",
+          "replace": "#ccb808d4c530",
+          "reverse_str": "#3e402fa9c73d",
+          "split_acc": "#375c9c122514",
+          "split_on": "#8f6f0dd54534",
+          "starts_with": "#c738d466a97e"
         },
         "surface.axs": {
           "bsearch": "#b215d8b3d4d8",
@@ -993,6 +1090,40 @@
         }
       }
     },
+    "modules_bad": {
+      "cases": [
+        {
+          "expected": "E_IMPORT_CYCLE",
+          "file": "cycle_a.axs",
+          "got": "E_IMPORT_CYCLE",
+          "message": "import cycle: cycle_a.axs -> cycle_b.axs -> cycle_a.axs",
+          "ok": true
+        },
+        {
+          "expected": "E_IMPORT",
+          "file": "missing.axs",
+          "got": "E_IMPORT",
+          "message": "cannot find module 'no_such_module'",
+          "ok": true
+        },
+        {
+          "expected": "E_DUPLICATE",
+          "file": "clash.axs",
+          "got": "E_DUPLICATE",
+          "message": "import 'lib' clashes with a function or type of the same name in this module",
+          "ok": true
+        },
+        {
+          "expected": "E_PRIVATE",
+          "file": "private.axs",
+          "got": "E_PRIVATE",
+          "message": "'lib.secret' is private to module 'lib'",
+          "ok": true
+        }
+      ],
+      "ok": true,
+      "summary": "OK: 4/4 negative module cases produced their expected error"
+    },
     "prove": {
       "per_file": {
         "base64.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 16 skipped",
@@ -1011,8 +1142,11 @@
         "ffi.ax": "OK: 0 proved, 0 refuted, 1 unbounded, 1 skipped",
         "huffman.axs": "OK: 0 proved, 0 refuted, 3 unbounded, 13 skipped",
         "json.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 25 skipped",
+        "lists.axs": "OK: 0 proved, 0 refuted, 12 unbounded, 10 skipped",
+        "main.axs": "OK: 0 proved, 0 refuted, 20 unbounded, 21 skipped",
         "math_stats.axs": "OK: 0 proved, 0 refuted, 4 unbounded, 5 skipped",
         "md4c_text.axs": "OK: 0 proved, 0 refuted, 0 unbounded, 79 skipped",
+        "numbers.axs": "OK: 0 proved, 0 refuted, 19 unbounded, 12 skipped",
         "prove_complete.axs": "OK: 29 proved, 0 refuted, 1 unbounded, 0 skipped",
         "prove_soundness.axs": "FAIL: 0 proved, 38 refuted, 4 unbounded, 0 skipped, refuted: pick, pick_req, always_a, bad_clamp, acc, bad_append, five, cat3, cons_len, push_len, list_len, bad_double, first, half, rem7, last_el, drop_len, half_f, pop_head, bad_str_len, bad_str_eq, bad_cat_len, bad_len, bad_rev_len, u64_add_wrap, bad_float_neg, bad_float_cmp, bad_gen_id, dec_to_zero, wrong_len_rec, bad_loop, bad_loop2, bad_loop_inv, bad_min, bad_abs, tail_sum, bad_id, bad_max2",
         "purity.ax": "OK: 2 proved, 0 refuted, 0 unbounded, 0 skipped",
@@ -1025,8 +1159,8 @@
         "sha256.axs": "OK: 0 proved, 0 refuted, 1 unbounded, 14 skipped",
         "stbds.axs": "OK: 0 proved, 0 refuted, 3 unbounded, 13 skipped",
         "stbds_hash.axs": "OK: 0 proved, 0 refuted, 2 unbounded, 2 skipped",
-        "stdlib.axs": "OK: 0 proved, 0 refuted, 19 unbounded, 21 skipped",
         "strings.ax": "OK: 0 proved, 0 refuted, 4 unbounded, 6 skipped",
+        "strings.axs": "OK: 0 proved, 0 refuted, 1 unbounded, 9 skipped",
         "surface.axs": "OK: 0 proved, 0 refuted, 5 unbounded, 5 skipped",
         "surface_more.axs": "OK: 1 proved, 0 refuted, 3 unbounded, 3 skipped",
         "symbolic.axs": "OK: 11 proved, 0 refuted, 0 unbounded, 0 skipped",
@@ -1054,7 +1188,7 @@
         "buggy.ax",
         "prove_soundness.axs"
       ],
-      "passed": 35,
+      "passed": 38,
       "per_file": {
         "base64.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 5/5 unit tests passed, 2/16 functions property-tested, 5 warnings\"}",
         "basics.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 8/8 unit tests passed, 6/7 functions property-tested\"}",
@@ -1072,8 +1206,11 @@
         "ffi.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 1/2 functions property-tested, 1 warnings\"}",
         "huffman.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 5/5 unit tests passed, 4/16 functions property-tested, 4 warnings\"}",
         "json.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 23/23 unit tests passed, 1/25 functions property-tested, 12 warnings\"}",
+        "lists.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 0/22 functions property-tested, 2 warnings\"}",
+        "main.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 24/24 unit tests passed, 15/41 functions property-tested, 7 warnings\"}",
         "math_stats.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 9/9 unit tests passed, 5/9 functions property-tested, 1 warnings\"}",
         "md4c_text.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 29/29 unit tests passed, 3/79 functions property-tested\"}",
+        "numbers.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 7/31 functions property-tested, 6 warnings\"}",
         "prove_complete.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 30/30 functions property-tested\"}",
         "prove_soundness.axs": "{\"ok\": false, \"summary\": \"FAIL: 0 errors, 0/0 unit tests passed, 0/42 functions property-tested, counterexamples in pick, pick_req, always_a, bad_clamp, acc, bad_append, five, cat3, cons_len, push_len, list_len, bad_double, first, half, rem7, last_el, drop_len, half_f, pop_head, bad_str_len, bad_str_eq, bad_cat_len, bad_len, bad_rev_len, u64_add_wrap, bad_float_neg, bad_float_cmp, bad_opt, dec_to_zero, wrong_len_rec, no_termination, bad_loop, bad_loop2, bad_loop_inv, bad_min, bad_abs, bad_to_float, tail_sum, bad_sort_len, bad_id, bad_max2\"}",
         "purity.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 7/7 unit tests passed, 2/2 functions property-tested\"}",
@@ -1086,8 +1223,8 @@
         "sha256.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 3/3 unit tests passed, 1/15 functions property-tested, 14 warnings\"}",
         "stbds.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 6/6 unit tests passed, 7/16 functions property-tested, 5 warnings\"}",
         "stbds_hash.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 4/4 unit tests passed, 3/4 functions property-tested\"}",
-        "stdlib.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 24/24 unit tests passed, 14/40 functions property-tested, 6 warnings\"}",
         "strings.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 6/6 unit tests passed, 10/10 functions property-tested, 2 warnings\"}",
+        "strings.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 8/10 functions property-tested, 1 warnings\"}",
         "surface.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 11/11 unit tests passed, 9/10 functions property-tested\"}",
         "surface_more.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 9/9 unit tests passed, 7/7 functions property-tested\"}",
         "symbolic.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 0/0 unit tests passed, 11/11 functions property-tested\"}",
@@ -1095,9 +1232,9 @@
         "utf8.axs": "{\"ok\": true, \"summary\": \"OK: 0 errors, 7/7 unit tests passed, 2/7 functions property-tested\"}",
         "v06.ax": "{\"ok\": true, \"summary\": \"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested, 2 warnings\"}"
       },
-      "total": 38,
+      "total": 41,
       "unexpected_failures": []
     }
   },
-  "summary": "OK: all steps green in 503.0s"
+  "summary": "OK: all steps green in 544.6s"
 }
