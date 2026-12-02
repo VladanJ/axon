@@ -59,7 +59,7 @@ gate does not run them yet; move each case into the regular suites once its find
 | P1-4 type system | Part 1 of 3 | Generic sum types behave on the reviewer's probes except R7. Suites 16/30 must-not, 15 functions/30 must-check (complete them with parts 2–3). |
 | P2, P3 | Not started | — |
 
-### R1 (P0, critical) — Six false "proved" results in the SMT backend
+### R1 (P0, critical) — Six false "proved" results in the SMT backend — DONE (v0.67)
 
 **Why.** Each of these functions has a wrong contract (`python3 axon.py test` finds a counterexample
 for every one, and `tools/adversarial.py` flags all six), yet `python3 axon.py prove` reports

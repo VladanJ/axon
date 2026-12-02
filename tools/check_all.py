@@ -105,13 +105,36 @@ def main(argv):
 
     # 2. prove
     prove = {}
+    internal_reasons = []  # ToDo R1: any `internal:` reason is a prover bug and fails the gate
     for p in examples():
         rc, j = run(["python3", "axon.py", "prove", p])
         prove[os.path.basename(p)] = j.get("summary", "parse error")
-    report["steps"]["prove"] = {"per_file": prove}
+        if isinstance(j, dict):
+            for f in j.get("functions", []):
+                if isinstance(f.get("reason"), str) and f["reason"].startswith("internal:"):
+                    internal_reasons.append(f"{os.path.basename(p)}:{f['fn']}: {f['reason']}")
+    report["steps"]["prove"] = {"per_file": prove, "internal_reasons": internal_reasons}
+    failures += [f"prove internal: {r}" for r in internal_reasons]
     # P0-1 hard assertions: the must-not-prove and completeness suites.
     if "0 proved" not in prove.get("prove_soundness.axs", ""):
         failures.append(f"prove_soundness.axs: {prove.get('prove_soundness.axs')}")
+    # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
+    # be present in prove_soundness.axs and not proved.
+    cov = {"constructs": {}}
+    n_before = len(failures)
+    try:
+        cov = json.load(open("tools/smt_coverage.json"))
+        rc, j = run(["python3", "axon.py", "prove", cov["file"]])
+        statuses = {f["fn"]: f["status"] for f in j.get("functions", [])} if isinstance(j, dict) else {}
+        for construct, case in cov["constructs"].items():
+            if case not in statuses:
+                failures.append(f"smt_coverage: case '{case}' ({construct}) missing from {cov['file']}")
+            elif statuses[case] == "proved":
+                failures.append(f"smt_coverage: case '{case}' ({construct}) was proved — the SMT is unsound")
+    except (OSError, ValueError, KeyError) as e:
+        failures.append(f"smt_coverage: {e}")
+    report["steps"]["smt_coverage"] = {"constructs": len(cov["constructs"]),
+                                       "failures": failures[n_before:]}
     m = re.search(r"(\d+) proved", prove.get("prove_complete.axs", ""))
     if m and int(m.group(1)) < 20:
         failures.append(f"prove_complete.axs: {prove.get('prove_complete.axs')}")

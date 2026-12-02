@@ -3117,7 +3117,8 @@ def _smt_or_legacy(fn, mod):
             s, c = prover(fn, mod)
             if s == "refuted":
                 return "refuted", c, how
-        return "unbounded", None, None
+        # keep the SMT's reason: an `internal:` reason is a prover bug and must fail the gate
+        return "unbounded", cex if isinstance(cex, str) else None, None
     for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                         (ordered_prove, "ordered")):
         s, c = prover(fn, mod)
@@ -3157,8 +3158,11 @@ def prove(mod, names, budget=200_000):
             elif status == "refuted":
                 results.append({"fn": name, "status": "refuted", how: True, **cex})
             else:
-                results.append({"fn": name, "status": "unbounded",
-                                "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"})
+                entry = {"fn": name, "status": "unbounded",
+                         "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"}
+                if isinstance(cex, str) and cex:  # the SMT's reason, e.g. `internal: ...` (ToDo R1)
+                    entry["reason"] = cex
+                results.append(entry)
             continue
         total = 1
         for b in bounds: total *= len(b)

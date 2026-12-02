@@ -1,10 +1,11 @@
-// Prover soundness regressions (v0.51+, v0.63). Every contract below is WRONG: property testing finds a
-// counterexample for each, so `prove` must never report "proved" (expected: "unbounded", or "refuted"
-// when the counterexample search can name a concrete input). Each one was either falsely
+// Prover soundness regressions (v0.51+, v0.63, v0.67). Every contract below is WRONG: property testing
+// finds a counterexample for each, so `prove` must never report "proved" (expected: "unbounded", or
+// "refuted" when the counterexample search can name a concrete input). Each one was either falsely
 // "proved" before v0.51, or attacks the same soundness hole in a different shape. Since v0.63 the
-// SMT backend (z3) decides these: 0 proved, 39 refuted with certified counterexamples, 3 honest
-// "unknown" (an Option/sum-type match, a call to another function, and a recursion without
-// termination).
+// SMT backend (z3) decides these; v0.67 (ToDo R1) added obligation accounting and the R1 cases at
+// the end of this file: 0 proved, 42 refuted with certified counterexamples, 7 honest "unknown"
+// (an Option/sum-type match, a call to another function, a recursion without termination, two
+// list-of-Float equalities and the SMT-LIB string-range case).
 //
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
@@ -217,3 +218,103 @@ ensures result != x
 fn bad_max2(x: Int, y: Int) -> Int
 ensures result < x
 { if x > y { x } else { y } }
+
+// ---- ToDo R1 (v0.67): obligation accounting — every construct the SMT backend translates must
+// have a must-not-prove case. These eight were falsely "proved" by v0.66 (the obligation was
+// created and never verified). The full construct->case table lives in tools/smt_coverage.json
+// and the gate checks it.
+
+// R1a: arguments of the recursive call other than the decreasing one are evaluated (k / 0 raises)
+fn rec_arg(xs: List<Int>, k: Int) -> Int
+ensures result >= 0
+{ if xs.len() == 0 { 0 } else { rec_arg(xs.slice(1, xs.len()), k / 0) } }
+
+// R1b: obligations of a loop `with` binding (a let inside a while body)
+fn with_div(n: Int) -> Int
+requires n >= 0 && n < 1000
+ensures result == n
+{
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    decreases n - i
+    {
+        let d = n / (i - i)
+        i = if d > 0 { i + 1 } else { i + 1 }
+    }
+    i
+}
+
+// R1c: obligations of a `let` binding before a loop
+fn let_before_loop(n: Int) -> Int
+requires n >= 0 && n < 1000
+ensures result == n
+{
+    let k = 100 / n
+    var i = 0
+    while i < n
+    invariant 0 <= i && i <= n
+    decreases n - i
+    {
+        i = if k > 0 { i + 1 } else { i + 1 }
+    }
+    i
+}
+
+// R1d2: obligations of the path condition of a branch that ends in a loop
+fn cond_before_loop(n: Int) -> Int
+requires n >= 0 && n < 1000
+ensures result == n
+{
+    if 100 / n > -1 {
+        var i = 0
+        while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+        { i += 1 }
+        i
+    } else { n }
+}
+
+// R1d: both branches end in a loop, so nothing re-checks the condition's `100 / n`
+fn cond_loops(n: Int) -> Int
+requires n >= 0 && n < 1000
+ensures result == n
+{
+    if 100 / n > -1 {
+        var i = 0
+        while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+        { i += 1 }
+        i
+    } else {
+        var j = 0
+        while j < n
+        invariant 0 <= j && j <= n
+        decreases n - j
+        { j += 1 }
+        j
+    }
+}
+
+// R1e: equality on List<Float> is Python element equality in the interpreter (0.0 == -0.0),
+// structural in Z3 — so the SMT must refuse, not prove
+fn list_zero(x: Float) -> Bool
+requires x == 0.0
+ensures !result
+{ [x] == [neg(x)] }
+
+// R1f: equality on a List<Float> containing a computed NaN (inf - inf): two distinct NaN objects
+fn nan_list2(x: Float) -> Bool
+requires x == x
+ensures result
+{ [x - x] == [x - x] }
+
+// R1g: a string literal above 0x2FFFF (SMT-LIB's character range): the SMT must refuse.
+// Counterexample via run: `max_char("\U00030000")` fails with E_ENSURES.
+fn max_char(s: Str) -> Bool
+requires s.len() == 1
+ensures result
+{ s <= "𯿿" }
+

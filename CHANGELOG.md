@@ -4,6 +4,45 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.67: the SMT backend may no longer report a false "proved" (ToDo R1)
+
+A reviewer found **six ways** the SMT backend reported "proved" for wrong contracts (`axon.py test`
+and `tools/adversarial.py` refute every one; the reproducer was
+`examples/review_v066/smt_false_proofs.axs`, now deleted after merging its cases into
+`examples/prove_soundness.axs`): obligations created but never verified — recursive-call arguments
+other than the decreasing one, loop `with` bindings, `let` bindings before a loop, path conditions
+of branches ending in a loop, list-of-Float equality (Python element equality vs Z3 structural
+equality), and string literals above SMT-LIB's 0x2FFFF character range. All of it was one bug class:
+`axon_smt.py` appended an obligation and nothing discharged it.
+
+- **Obligation accounting makes the class impossible.** `SMT.obligation(cond, what)` registers
+  every precondition (`what` names the construct, e.g. `"fdiv: divisor != 0"`); `_verify` marks an
+  obligation discharged only when it is proved; and if a function comes out "proved" with an
+  undischarged obligation, the result is `unknown` with reason `internal: unverified obligation:
+  <what>`. The gate **fails on any `internal:` reason** (`tools/check_all.py` now scans every
+  prove result), so a future "forgot to verify" is a red gate, never a shipped false proof.
+- **The six sites are fixed**, each with its must-not-prove case: every recursive-call argument is
+  translated once and its obligations verified under the step path; `with`/`let`-before-loop
+  obligations are verified in order; path-condition obligations are verified under their *prefix*
+  (never under the condition itself — circular); `==` on `List<Float>` and string literals with a
+  code point ≥ 0x20000 answer `unknown`; the obligations of the loop state at V' are verified
+  instead of deleted; evaluating an `ensures`/`invariant` can raise, so those translations carry
+  obligations too (three more instances of the same class, found by the accounting itself).
+- **`python3 axon.py prove examples/prove_soundness.axs` → 0 proved, 42 refuted, 7 unbounded**
+  (the merged reproducer cases refute with replayed counterexamples or answer unknown);
+  `examples/prove_complete.axs` still **29 proved**; `tools/prove_mutants.py` 0 violations over
+  1,721 mutants.
+- **Coverage table (G13):** `tools/smt_coverage.json` maps every construct the SMT translates to a
+  must-not-prove case; the gate fails if a named case is missing or proved.
+- **Negative control (G4):** with the `with`-verification deliberately removed, `with_div` reports
+  `unknown` with `internal: unverified obligation: …` (never "proved") and the gate fails with
+  `FAIL (1): prove internal: prove_soundness.axs:with_div: internal: unverified obligation: Int
+  result fits in i64 (E_OVERFLOW)`; with the fix restored the gate is green. Both outputs quoted
+  above; the temporary patch was exactly: drop the `_verify(smt, pos, smt.obl[obl_with:], ...)`
+  call in `_z3_loop`.
+- Scope note: R2 (the prover fuzzer), R3–R5 and R6–R11 of the review are still open and follow in
+  order.
+
 ## v0.66: generic sum types (ToDo P1-4, part 1 of 3)
 
 Sum types and records could not take type parameters (only the built-in `Option`), so a tree or a
