@@ -43,8 +43,16 @@ requires n >= 0 && n <= 1000000 && k >= 0 && k <= 1000
 ensures result >= n || k == 0
 { n * k }
 
+fn origin() -> Point { Point(x: 0, y: 0) }   // build a record; read it with p.x
+
+fn first_even(xs: List<Int>) -> Option<Int> {
+    for x in xs { if x % 2 == 0 { return Some(x) } }
+    None
+}
+
 test area_rect: area(Rect(w: 2, h: 3)) == 6
 test outside fails E_REQUIRES: scale(5, 2000)
+test opt: match first_even([1, 4]) { Some(v) => v == 4, None => false }
 ```
 
 Other clauses: `effects io` (print/files), `effects fail` / `effects fail T` (call `fail(...)`),
@@ -68,6 +76,10 @@ for i in 0..n { ... }      for x in xs { ... }    return e     break     continu
 fail("msg")                print(s)   // needs effects io
 ```
 
+A `while` needs a measure: it is inferred only from a comparison (`i < n` gives `n - i`); any other
+condition (`while !done`) needs `decreases EXPR` (else `E_MISSING_DECREASES`). Before every iteration
+that runs, the measure must be ≥ 0 and smaller than before; the exiting check is not measured.
+
 No shadowing: a second `let x` in scope is an error; use `var` and assign. Operators: `+ - * / %`
 (`/` and `%` truncate; `div`/`mod` floor), `== != < <= > >=`, `&& || !`, `& | ^ << >> ~`. `+` joins
 strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str). Method style: `x.f(a)` is `f(x, a)`.
@@ -88,7 +100,10 @@ Lists: `xs.len()`, `push(x)`, `pop()`, `last()`, `set(i, x)`, `slice(a, b)`, `co
 Strings: `len`, `s[i]`, `slice(a, b)`, `contains`, `find`, `split(sep)`, `join(sep)` (on List<Str>),
 `trim`, `starts_with`, `ends_with`, `upper`, `lower`, `chars`, `reverse`, `parse_int() -> Option<Int>`,
 `code()`, `codes(s)`, `str_from_code(n)`, `is_digit` `is_alpha` `is_alnum` `is_space` `is_upper`
-`is_lower` (ASCII), `to_str(x)`, `show(x)`.
+`is_lower` (ASCII), `to_str(x)`, `show(x)`. `<` on Str is lexicographic by code point (`"B" < "a"`,
+`"a" < "ab"`). `"".split(",")` is `[""]`, `"a,,b".split(",")` is `["a", "", "b"]`; an empty separator
+is `E_REQUIRES`. `parse_int` accepts an optional `-` and decimal digits (leading zeros allowed); `+`,
+spaces, an empty string or an i64 overflow give `None`.
 Numbers: `abs`, `min(a, b)`, `max(a, b)`, `div`, `mod`, `shl`, `shr`. Options: `unwrap_or(o, d)`,
 `is_some`, `is_none`, or `match`.
 Every partial operation (index, divisor, `pop` of `[]`) has a checked precondition: a violation is
@@ -127,6 +142,8 @@ Every partial operation (index, divisor, `pop` of `[]`) has a checked preconditi
 | `E_INVARIANT` / `E_DECREASES` | a loop invariant broke / the measure did not decrease | fix `next` values, the invariant, or the measure |
 | `E_DEPTH` | recursion too deep or non-terminating | bound the input, make it a tail call, or use a loop |
 | `E_IMPORT` / `E_PRIVATE` / `E_IMPORT_CYCLE` | module problems | import it / mark it `pub` / break the cycle |
+| `E_MISSING_DECREASES` | no measure can be inferred for a `while` | add `decreases EXPR` |
 | `W_NAMED_REQUIRED` | a positional argument looks swapped | use the named call in the `fix` |
+| `W_WEAK_COVERAGE` | the property test rejected > 90% of inputs (`requires`) | add `domain`, or test through a wrapper that builds valid inputs |
 | `W_SLOW` | one property-test case took > 2 s | bound the inputs; if it says "may not terminate", check the decrease |
 | `W_IMPLICIT_CONSTRAINT` | a generic `T` is compared without `T: Ord` | declare `fn f<T: Ord>` |

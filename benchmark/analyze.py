@@ -64,11 +64,12 @@ def main():
             st = status.get(n, {})
             conf = st.get("confidence")
             if conf is not None and conf >= 0.9 and not ok: overconf.append(n)
-            path = os.path.join(wsdir, "solutions", n + (".axs" if ws == "axon-s" else ".ax")) if lang == "axon" else \
+            surface = ws in ("axon-s", "axon-llm")
+            path = os.path.join(wsdir, "solutions", n + (".axs" if surface else ".ax")) if lang == "axon" else \
                 os.path.join(wsdir, "solutions", n, "src", "lib.rs")
             it = tt = 0
             if os.path.exists(path):
-                impl, tests = split_tests("axon-s" if ws == "axon-s" else lang, open(path).read())
+                impl, tests = split_tests("axon-s" if surface else lang, open(path).read())
                 it, tt = tokens(impl), tokens(tests)
             impl_tok += it; test_tok += tt
             na = [a for a in attempts if a["task"] == n]

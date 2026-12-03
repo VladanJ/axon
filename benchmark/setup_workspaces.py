@@ -33,10 +33,11 @@ def surface_sig(t):
 
 
 def render(t, lang):
-    sig = {"axon": axon_sig, "axon-s": surface_sig}.get(lang, rust_sig)(t)
+    sig = {"axon": axon_sig, "axon-s": surface_sig, "axon-llm": surface_sig}.get(lang, rust_sig)(t)
     fence = "lisp" if lang == "axon" else "rust"
     where = {"axon": f"`solutions/{t['name']}.ax` (one module; the function name must be exactly as below)",
-             "axon-s": f"`solutions/{t['name']}.axs` (the function name and types must be exactly as below)"}.get(
+             "axon-s": f"`solutions/{t['name']}.axs` (the function name and types must be exactly as below)",
+             "axon-llm": f"`solutions/{t['name']}.axs` (the function name and types must be exactly as below)"}.get(
         lang, f"`solutions/{t['name']}/src/lib.rs` (keep the exact signature)")
     fname = t["name"].replace("_", "-") if lang == "axon" else t["name"]
     ex = "\n".join(f"- `{fname}({', '.join(json.dumps(a, ensure_ascii=False) for a in args)})` → "
@@ -97,10 +98,11 @@ def make(root):
             open(os.path.join(d, "src", "lib.rs"), "w").write(rust_sig(t) + " {\n    todo!()\n}\n")
         kinds = {"rust": ["test"], "rust-tools": ["test", "clippy", "mutants"],
                  "axon": ["test", "check", "mutate", "context", "render"],
-                 "axon-s": ["test", "check", "mutate", "render"]}[lang]
+                 "axon-s": ["test", "check", "mutate", "render"],
+                 "axon-llm": ["test", "check", "prove", "render"]}[lang]
         p = os.path.join(ws, "check")
         open(p, "w").write(CHECK.format(lang="axon" if lang.startswith("axon") else "rust", kinds=json.dumps(kinds),
-                                        ext=".axs" if lang == "axon-s" else ".ax"))
+                                        ext=".axs" if lang in ("axon-s", "axon-llm") else ".ax"))
         os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
         open(os.path.join(ws, "attempts.jsonl"), "w").close()
         if lang == "axon-s":  # surface syntax: implementation, guide and surface examples only
@@ -109,6 +111,11 @@ def make(root):
             for f in ("axon.py", "axon_surface.py", "SURFACE.md"): shutil.copy(os.path.join(REPO, f), a)
             for f in ("surface.axs", "surface_more.axs"):
                 shutil.copy(os.path.join(REPO, "examples", f), os.path.join(a, "examples"))
+        if lang == "axon-llm":  # ToDo P3-7 (v0.83): the implementation and AXON_FOR_LLMS.md only
+            a = os.path.join(ws, "axon")
+            os.makedirs(a, exist_ok=True)
+            for f in ("axon.py", "axon_surface.py", "axon_smt.py", "AXON_FOR_LLMS.md"):
+                shutil.copy(os.path.join(REPO, f), a)
         if lang == "axon":  # the language: implementation, reference, examples (no benchmark files)
             a = os.path.join(ws, "axon")
             os.makedirs(os.path.join(a, "examples"), exist_ok=True)

@@ -1,0 +1,4 @@
+; R.2 F21 (v0.84): a module with tests but no functions. `rust` crashed with E_INTERNAL
+; (RustGen.cur_fn was only set by emit_fn) when a test used `let`.
+(test let_in_test (let ((x 1)) (= (+ x 1) 2)))
+(test list_in_test (let ((xs (list 1 2 3))) (= (len xs) 3)))

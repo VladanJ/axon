@@ -4,6 +4,52 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.84: the P3-7 benchmark from the cheat sheet alone; R.2 F20 (transpile via the API emitted no functions), F21
+
+- **LLM benchmark (ToDo P3-7 proof).** A fresh contestant (a general-purpose subagent with no
+  memory) got only `AXON_FOR_LLMS.md`, no SURFACE.md and no examples, and solved the 7 round-2
+  tasks (`BENCH_TASKS=tasks2`).
+  - New workspace variant `axon-llm` in `benchmark/setup_workspaces.py`: copies `axon.py`,
+    `axon_surface.py`, `axon_smt.py` and the cheat sheet; the `./check` kinds are
+    test/check/prove/render.
+  - `benchmark/analyze.py` scores `axon-llm` as surface.
+  - Scored with `harness.py score` (compiled Rust, contracts on): **1078/1078 hidden cases**,
+    7/7 tasks, 3,842 implementation tokens, 11 tool runs (1 failed), 140 s span.
+  - Baselines: Rust 1078/1078, 3,332 tokens, 8 runs; Axon v0.9 with the 9 KB guide and 2
+    examples 1078/1078, 3,638 tokens, 14 runs. BENCHMARK.md round 2d; raw data and the
+    contestant's report in `benchmark/results/round2-llm-v083/`.
+  - **Scope:** one contestant, one run. Being limited to the cheat sheet was an instruction, not a
+    sandbox.
+- **Cheat sheet gaps reported by the contestant, fixed:**
+  - `while` measures: when one is inferred, `E_MISSING_DECREASES`, and that the measure is checked
+    only before an iteration that runs.
+  - A record constructor and a function returning `Option` with a `match` test.
+  - `Str <` ordering, `split` on `""` and with an empty separator, and what `parse_int` accepts.
+    Each fact was checked with `axon.py test` (12 probes).
+  - `E_MISSING_DECREASES` and `W_WEAK_COVERAGE` added to the table.
+  - Size: 9,055 bytes, **2,754 tokens** (`cl100k_base`) and 2,773 (`o200k_base`), still under
+    3,000.
+  - The example module checks and passes 3/3 tests; `prove` proves 1 function.
+- **R.2 F20 (high), found by scoring.** `axon_rust.transpile` on a module from `axon.load()`, the
+  Python API that `benchmark/harness.py` uses, emitted **no functions, only the tests**.
+  - Cause: `RustGen.crate` kept a root function only if `fn_mod.get(name) == ""`, and a module
+    without a module graph has no `fn_mod`. Broken since v0.65: every Axon solution failed to
+    compile in the harness. The CLI (`load_file`) was not affected.
+  - Fix: `fn_mod.get(name, "")`.
+  - New gate step `api_transpile` (also in `--quick`, no cargo): the 50 import-free examples (633
+    functions) are loaded with `axon.load`, checked, and transpiled; each function must appear
+    as `fn NAME`.
+  - **Negative control:** with the fix reverted, the step fails.
+- **R.2 F21 (low).** `axon.py rust` on a module with tests but no functions failed with
+  `E_INTERNAL` when a test used `let` (`RustGen.cur_fn` was set only by `emit_fn`). Tests
+  emitted after functions also looked up the last function's `?`-let records.
+  - Fix: `cur_fn` is initialised and reset to `None` for the tests.
+  - `examples/tests_only.ax`: check/test/prove/hash/render OK, `rust` + `cargo test` 2/2,
+    difftest 0 mismatches.
+- Quick gate on z3 5.4.1: **OK: all steps green in 621.0 s** (test 55/59 with `tests_only.ax`;
+  `no_internal` 295; `api_transpile` 633 functions, 0 missing; `no_generated_names` 0).
+- G5: `axon.py` (checker, hasher) is unchanged in this version; no hash can change.
+
 ## v0.83: fluency for LLMs — no `__N` in output, a targeted `W_NAMED_REQUIRED`, `AXON_FOR_LLMS.md` (ToDo P3-7, part)
 
 - **No generated names in user-facing output.** The surface translator renames a user function

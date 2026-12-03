@@ -519,6 +519,7 @@ class RustGen:
         self.vec = set()
         self.tail_ids = set()  # ToDo P2-5: self calls in tail position of the current fn
         self.cur_fail_type = None
+        self.cur_fn = None  # R.2 F21: tests are emitted outside any fn (no `?`-let record)
 
     def fresh(self, p): self.n += 1; return f"__ax_{p}{self.n}"
 
@@ -1132,7 +1133,7 @@ class RustGen:
 
     def emit_tests(self):
         if not self.mod.tests: return ""
-        self.cur_fail_type = None
+        self.cur_fail_type, self.cur_fn = None, None
         out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
         for name, e, code in self.mod.tests:
             err = self.test_err(e)
@@ -1166,7 +1167,8 @@ class RustGen:
             parts.append(f"pub mod {ident(prefix)} {{\n    use super::*;\n")
             parts += body
             parts.append("}\n")
-        parts += [self.emit_fn(fn) for fn in self.mod.fns.values() if fn_mod.get(fn.name) == ""]
+        # a module from `load()` (no module graph, no fn_mod) has only root functions (R.2 F20)
+        parts += [self.emit_fn(fn) for fn in self.mod.fns.values() if fn_mod.get(fn.name, "") == ""]
         parts += [self.emit_c_extern(ex) for ex in getattr(self.mod, "externs", {}).values()
                   if getattr(ex, "c", None) is not None]
         parts.append(self.emit_tests())

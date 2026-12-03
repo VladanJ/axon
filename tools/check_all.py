@@ -10,6 +10,7 @@ Steps (full mode):
   2. `prove`  every example (summary per file)
      `no_internal`: `check`/`render`/`rust` on every example — never E_INTERNAL (G12, R7)
      `no_generated_names`: no `name__N` in `test`/`prove`/`check`/`render` output (ToDo P3-7)
+     `api_transpile`: `axon_rust.transpile(axon.load(src))` emits every function (R.2 F20)
   3. `hash`   every example
   4. `tools/adversarial.py`  (no violations)
   5. `tools/pyoracle.py`     (0 mismatches); prove_mutants, replay_refutations, prove_fuzz --quick;
@@ -51,6 +52,23 @@ def key(p):
     """Report key of an example: its path below examples/ (`stdlib/main.axs` and
     `modules_types/main.axs` must not collide, as their basenames would)."""
     return os.path.relpath(p, "examples")
+
+
+API_TRANSPILE = r"""
+import json, re, sys, tempfile, axon as A, axon_rust as R
+missing, n = [], 0
+for p in sys.argv[1:]:
+    try: mod = A.load(open(p).read(), surface=p.endswith(".axs"))
+    except A.AxError: continue
+    ck = A.Checker(mod); ck.check()
+    if ck.errors: continue
+    with tempfile.TemporaryDirectory() as d:
+        R.transpile(mod, d); rs = open(d + "/src/lib.rs").read()
+    for f in mod.fns:
+        n += 1
+        if not re.search(r"\bfn " + re.escape(R.ident(f)) + r"\b", rs): missing.append(p + ":" + f)
+print(json.dumps({"ok": not missing, "functions": n, "missing": missing[:10]}))
+"""
 
 
 def transpilable():
@@ -338,6 +356,13 @@ def main(argv):
     failures += [f"E_INTERNAL: {x}" for x in internal]
     report["steps"]["no_generated_names"] = {"commands": 4 * len(examples()), "found": generated}
     failures += [f"generated name in output: {x}" for x in generated]
+    # R.2 F20: `axon_rust.transpile` on a module from the Python API (`axon.load`, no module graph,
+    # as benchmark/harness.py uses it) must emit every function, not only the tests.
+    rc, j = run(["python3", "-c", API_TRANSPILE, *[p for p in transpilable() if "\nimport " not in
+                                                   "\n" + open(p).read()]])
+    report["steps"]["api_transpile"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append(f"api_transpile: {j.get('missing') if isinstance(j, dict) else j}")
 
     # 3. hash
     hsh = {}

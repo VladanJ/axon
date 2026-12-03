@@ -167,6 +167,31 @@ A fresh contestant (no memory of previous runs) repeated round 2 with Axon v0.9:
   and the plain-Rust contestant had none to use.
 - Raw data: [results/round2-surface-v09/](./benchmark/results/round2-surface-v09).
 
+### Round 2d: from the cheat sheet alone (Axon v0.83, ToDo P3-7)
+
+A fresh contestant (a general-purpose subagent with no memory of earlier runs) got only
+[AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md): 2,412 tokens, with no SURFACE.md and no example files. It solved the same
+7 tasks through the same `./check` wrapper. The workspace variant `axon-llm` in
+`benchmark/setup_workspaces.py` copies only `axon.py`, `axon_surface.py`, `axon_smt.py` and the cheat sheet.
+Being limited to the cheat sheet was an instruction, not a sandbox.
+
+| Contender | Hidden cases | Impl. tokens | Test tokens | Tool runs (failed) | Span of tool runs |
+|---|---|---|---|---|---|
+| rust (round 2) | 1078/1078 | **3,332** | 1,322 | **8 (1)** | 78 s |
+| axon surface v0.9 (9 KB guide + 2 examples) | 1078/1078 | 3,638 | n/a | 14 (2) | 164 s |
+| **axon surface v0.83 (cheat sheet only)** | **1078/1078** | 3,842 | 1,206 | 11 (1) | 140 s |
+
+- **Pass rate is unchanged at 100%**: 7/7 tasks and 1,078/1,078 hidden cases, with less documentation
+  than v0.9. Implementation tokens are 15% above Rust (v0.9: 9%). Tool runs fell to 11, which is fewer
+  than v0.9 and 3 more than plain Rust. Total time for the agent, reading included, was 173 s.
+- The one failed run was `E_MISSING_DECREASES` on a `while !done` loop. The cheat sheet did not list that
+  code. Its other gaps were constructing a record, the ordering of `Str <`, `split("")` and what
+  `parse_int` accepts. All of them are fixed in v0.84, which brings the sheet to 2,754 tokens.
+- Scoring found a backend bug (R.2 F20). Before v0.84, `axon_rust.transpile` on a module from
+  `axon.load()`, the Python API this harness uses, emitted no functions. Every Axon solution therefore
+  failed to compile in the harness, which had been true since v0.65. The CLI was not affected.
+- Raw data: [results/round2-llm-v083/](./benchmark/results/round2-llm-v083), including the contestant's report.
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**

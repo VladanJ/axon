@@ -1,0 +1,11 @@
+{"ts": 1796324872.363758, "secs": 0.62, "task": "roman_strict", "kind": "test", "ok": true}
+{"ts": 1796324880.0281553, "secs": 0.21, "task": "wrap_text", "kind": "test", "ok": true}
+{"ts": 1796324891.256125, "secs": 0.13, "task": "csv_fields", "kind": "test", "ok": false}
+{"ts": 1796324901.95297, "secs": 0.56, "task": "csv_fields", "kind": "test", "ok": true}
+{"ts": 1796324916.6461437, "secs": 0.44, "task": "fifo_profit", "kind": "test", "ok": true}
+{"ts": 1796324923.7651682, "secs": 0.43, "task": "fifo_profit", "kind": "test", "ok": true}
+{"ts": 1796324942.851014, "secs": 0.53, "task": "date_add", "kind": "test", "ok": true}
+{"ts": 1796324951.0313554, "secs": 0.5, "task": "date_add", "kind": "test", "ok": true}
+{"ts": 1796324973.903628, "secs": 0.26, "task": "semver_cmp", "kind": "test", "ok": true}
+{"ts": 1796325004.6153429, "secs": 0.71, "task": "glob_match", "kind": "test", "ok": true}
+{"ts": 1796325012.8049777, "secs": 0.8, "task": "glob_match", "kind": "test", "ok": true}
