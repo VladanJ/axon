@@ -4,6 +4,34 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.69: `prove` never crashes because of z3, and never falsely proves without it (ToDo R3, R4)
+
+Without z3, `prove` crashed with `E_INTERNAL` on 28 example files, and with z3 4.8.12 (Ubuntu's
+`apt install python3-z3`) it crashed on `z3.Abs`; meanwhile the fallback path let the hand-written
+provers report "proved" for unbounded Ints (they predate v0.64's i64 semantics). Both are gone.
+
+- **R3 — robust import and version handling.** The `I64_LO, I64_HI = z3.IntVal(...), z3.IntVal(...)
+  if z3 else ...` precedence bug is fixed (the conditional bound only the second element, so
+  `IntVal` ran on `None` without z3); `z3.Abs` (absent on 4.8.12, used 3×) is replaced by a local
+  `_abs(x) = If(x >= 0, x, -x)`; the version is read at import and anything below 4.9.0 is treated
+  as missing with reason `z3 X.Y.Z too old (need >= 4.9.0)`; `AXON_NO_Z3=1` simulates a missing
+  z3; and `_smt_or_legacy` wraps the SMT call so a crash is an honest `unknown` with
+  `internal: smt error: <type>: <message>` (the gate fails on `internal:` reasons — R1).
+- **R4 — without z3, nothing proves falsely.** The hand-written `symbolic`/`inductive`/`ordered`
+  provers may now only *refute*, and only with a counterexample confirmed by the interpreter
+  replay; with z3 present they are the same refutation cross-check. Without z3, `prove` reports
+  `unbounded` with the z3 reason for every function without a `(domain ...)` — only the bounded
+  exhaustive `(domain ...)` prover may say "proved". Proofs: `AXON_NO_Z3=1 python3 axon.py prove
+  examples/symbolic.axs` → **0 proved**; `tools/adversarial.py` reports 0 symbolic proofs;
+  `prove_complete.axs` keeps 29 proved with z3 and 1 (the bounded-domain function) without.
+- **Gate.** New step `prove_no_z3`: `AXON_NO_Z3=1` prove on every example — no `internal:` reasons
+  and no `smt`-marked "proved" with z3 disabled. The gate report also records the environment
+  (python, z3 version, commit, rustc/cargo) — the R11 reproducibility groundwork.
+- Docs: README install section and DESIGN.md §16 corrected (`Int` as i64 with overflow
+  obligations, non-NaN as obligations, the z3 requirement and the without-z3 behaviour). Scope
+  note: the gate runs on z3 4.13.3 here; 4.8.12 is handled by the version guard rather than by a
+  second gate run.
+
 ## v0.68: the prover fuzzer (ToDo R2)
 
 The must-not-prove suite was written by hand and missed six constructs. `tools/prove_fuzz.py`

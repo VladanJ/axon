@@ -246,14 +246,23 @@ mandatory termination (now usually inferred), content hashing.
 ### The trusted core of `prove` (SMT backend, `axon_smt.py`)
 
 When `z3` is installed and a function has no `(domain ...)`, `prove` trusts only the SMT backend for
-"proved": the hand-written provers (`symbolic_prove`, `inductive_prove`, `ordered_prove`) are kept
-purely as a cross-check and **may never be the only reason for "proved"** (ground rule G6).
+"proved": the hand-written provers (`symbolic_prove`, `inductive_prove`, `ordered_prove`) may only
+**refute** (a concrete counterexample, confirmed by replaying it in the interpreter) and **may never
+be the only reason for "proved"** (ground rules G6, R4). **Requirements (R3):** `pip install
+"z3-solver>=4.9"` (Ubuntu's `apt install python3-z3` is 4.8.12, which lacks the API the backend
+needs — it is detected at import and treated as missing). Without z3, `prove` answers `unbounded`
+(reason `z3 not installed` / the version) for every function without a `(domain ...)`; the bounded
+exhaustive prover over `(domain ...)` remains the only prover that can say "proved", and an SMT
+crash is reported as `unknown` with an `internal: smt error: …` reason (the gate fails on it) —
+never `E_INTERNAL`. `AXON_NO_Z3=1` simulates a missing z3.
 
 The trusted core is small on purpose:
 
 - **Translation (~200 lines):** each AST node into Z3 terms, with the exact Axon semantics — `Int` as
-  mathematical integers, `U64` as 64-bit bit-vectors, `Float` as IEEE-754 doubles (with Python's
-  -0.0 == +0.0 and non-NaN assumption), `Str`/`List<Int>` as Z3 sequences, `quot`/`rem` truncating
+  i64 with explicit overflow obligations (v0.64: mathematical-integer *results* were removed — every
+  overflowing operation contributes an obligation), `U64` as 64-bit bit-vectors, `Float` as IEEE-754
+  doubles (with Python's -0.0 == +0.0, and **non-NaN inputs as obligations**, not assumptions —
+  v0.64), `Str`/`List<Int>` as Z3 sequences, `quot`/`rem` truncating
   and `div`/`mod` floor, and every partial operation (`get`, `slice`, `pop`, `/`, `to_float`,
   `to_int`) contributing a precondition **obligation**.
 - **Verification conditions (~80 lines):** per path, `requires ∧ path ∧ ¬ensures` UNSAT plus all

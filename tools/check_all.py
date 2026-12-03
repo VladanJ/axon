@@ -49,9 +49,9 @@ def is_expected_fail(path):
     return any(s in b for s in EXPECTED_FAIL)
 
 
-def sh(cmd, cwd=None, timeout=3600):
+def sh(cmd, cwd=None, timeout=3600, env=None):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired:
         return -1, "", f"TIMEOUT after {timeout}s"
@@ -68,8 +68,8 @@ def last_json(stdout):
     return None
 
 
-def run(cmd, cwd=None, timeout=3600):
-    rc, out, err = sh(cmd, cwd=cwd, timeout=timeout)
+def run(cmd, cwd=None, timeout=3600, env=None):
+    rc, out, err = sh(cmd, cwd=cwd, timeout=timeout, env=env)
     return rc, last_json(out) or last_json(err) or {}
 
 
@@ -115,6 +115,20 @@ def main(argv):
                     internal_reasons.append(f"{os.path.basename(p)}:{f['fn']}: {f['reason']}")
     report["steps"]["prove"] = {"per_file": prove, "internal_reasons": internal_reasons}
     failures += [f"prove internal: {r}" for r in internal_reasons]
+    # ToDo R3: with z3 disabled (or missing), `prove` must not crash and the hand-written provers
+    # must not be the reason for "proved" — only the bounded (domain ...) prover may (R4).
+    no_z3_internal = []
+    for p in examples():
+        env = dict(os.environ, AXON_NO_Z3="1")
+        rc, j = run(["python3", "axon.py", "prove", p], env=env)
+        if isinstance(j, dict):
+            for f in j.get("functions", []):
+                if isinstance(f.get("reason"), str) and f["reason"].startswith("internal:"):
+                    no_z3_internal.append(f"{os.path.basename(p)}:{f['fn']}: {f['reason']}")
+                if f.get("status") == "proved" and f.get("smt"):
+                    no_z3_internal.append(f"{os.path.basename(p)}:{f['fn']}: smt proved with z3 disabled")
+    report["steps"]["prove_no_z3"] = {"internal": no_z3_internal}
+    failures += [f"prove_no_z3: {r}" for r in no_z3_internal]
     # P0-1 hard assertions: the must-not-prove and completeness suites.
     if "0 proved" not in prove.get("prove_soundness.axs", ""):
         failures.append(f"prove_soundness.axs: {prove.get('prove_soundness.axs')}")
@@ -231,6 +245,20 @@ def main(argv):
     report["failures"] = failures
     report["summary"] = (f"FAIL ({len(failures)}): {'; '.join(failures[:5])}" if failures else
                          f"OK: all steps green in {report['elapsed_seconds']}s")
+    # ToDo R11/R3: record the environment the gate ran in (python, z3, cargo, commit)
+    try:
+        import axon_smt as _smt
+        report["environment"] = {
+            "python": sys.version.split()[0],
+            "z3": getattr(_smt, "Z3_VERSION", None),
+            "z3_disabled": getattr(_smt, "Z3_REASON", None),
+            "commit": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                                     text=True).stdout.strip(),
+            "rustc": subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip(),
+            "cargo": subprocess.run(["cargo", "--version"], capture_output=True, text=True).stdout.strip(),
+        }
+    except Exception as e:
+        report["environment"] = {"error": str(e)}
 
     if a.json:
         print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))

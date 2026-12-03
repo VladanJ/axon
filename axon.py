@@ -3103,30 +3103,33 @@ def _domain_bounds(fn, budget=200_000):
 
 
 def _smt_or_legacy(fn, mod):
-    """Primary: the SMT backend (`z3`). The hand-written symbolic/inductive/ordered provers are kept
-    only as a cross-check: they may refute (a concrete counterexample is a sound witness) but, when
-    the SMT is available, they may never be the only reason for "proved" (ToDo P0-1, G6). When z3 is
-    not installed the SMT yields "unknown", and the hand-written provers are the fallback."""
+    """Primary: the SMT backend (`z3`). The hand-written symbolic/inductive/ordered provers are
+    kept only as a refutation cross-check: they may report "refuted" only with a counterexample
+    confirmed by the interpreter replay, and they may NEVER be the only reason for "proved"
+    (ToDo P0-1 G6, R4). An SMT crash is an honest unknown with an `internal:` reason (ToDo R3)."""
     import axon_smt
     if axon_smt.z3 is not None:
-        status, cex = axon_smt.z3_prove(fn, mod)
+        try:
+            status, cex = axon_smt.z3_prove(fn, mod)
+        except Exception as e:
+            return "unbounded", f"internal: smt error: {type(e).__name__}: {e}", None
         if status in ("proved", "refuted"):
             return status, cex or {}, "smt"
         for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                             (ordered_prove, "ordered")):
             s, c = prover(fn, mod)
-            if s == "refuted":
+            if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c):
                 return "refuted", c, how
         # keep the SMT's reason: an `internal:` reason is a prover bug and must fail the gate
         return "unbounded", cex if isinstance(cex, str) else None, None
+    # Without z3 (R4): the hand-written provers may only *refute*, gated by the replay — never
+    # "proved". The bounded (domain ...) prover remains the only prover that can say "proved".
     for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                         (ordered_prove, "ordered")):
         s, c = prover(fn, mod)
-        if s == "proved":
-            return "proved", None, how
-        if s == "refuted":
+        if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c):
             return "refuted", c, how
-    return "unbounded", None, None
+    return "unbounded", axon_smt.Z3_REASON or "z3 not available", None
 
 
 def prove(mod, names, budget=200_000):

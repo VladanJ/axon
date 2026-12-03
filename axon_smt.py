@@ -23,10 +23,30 @@ functions, shifts, `code`/`text`/`split`, Str indexing builtins.
 """
 import axon as A
 
+import os
+
 try:
     import z3
 except ImportError:
     z3 = None
+
+Z3_VERSION = None
+Z3_REASON = None
+if z3 is not None and os.environ.get("AXON_NO_Z3"):
+    z3 = None
+    Z3_REASON = "disabled by AXON_NO_Z3"
+elif z3 is not None:
+    # z3 4.8.12 (Ubuntu 24.04's python3-z3) lacks the API this backend needs (e.g. Int2BV's new
+    # argument order); below the minimum, behave as if z3 were missing instead of crashing (ToDo R3)
+    try:
+        Z3_VERSION = tuple(int(x) for x in z3.get_version_string().split(".")[:3])
+    except Exception:
+        Z3_VERSION = None
+    if Z3_VERSION is not None and Z3_VERSION < (4, 9, 0):
+        Z3_REASON = f"z3 {z3.get_version_string()} too old (need >= 4.9.0)"
+        z3 = None
+else:
+    Z3_REASON = Z3_REASON or "z3 not installed"
 
 if z3 is not None:
     import inspect
@@ -36,17 +56,24 @@ if z3 is not None:
 
     def _int2bv(a, n):
         return z3.Int2BV(a, n) if _INT2BV_NEW else z3.Int2BV(n, a)
+
+    def _abs(x):
+        return z3.If(x >= 0, x, -x)  # z3.Abs does not exist on 4.8.12 (ToDo R3)
 else:
     _INT2BV_NEW = True
 
     def _int2bv(a, n):  # pragma: no cover — z3 is missing
         return None
 
+    def _abs(x):  # pragma: no cover — z3 is missing
+        return None
+
 ARITH = {"+", "-", "*"}
 CMP = {"<", "<=", ">", ">=", "=", "!="}
 
 MAX_DOUBLE = 2**1024 - 2**971  # the largest finite IEEE-754 double, exactly
-I64_LO, I64_HI = z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1) if z3 else (None, None)
+I64_LO, I64_HI = (z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1)) if z3 else (None, None)  # ToDo R3: the
+# `if z3 else` used to bind only the second element, so IntVal ran on None and crashed without z3
 
 
 class SMT:
@@ -277,7 +304,7 @@ class SMT:
             if a is None: return None
             # the interpreter raises E_REQUIRES exactly when float(n) overflows:
             # |n| >= MAX_DOUBLE + 2**970 (RNE at the midpoint rounds up to 2**1024)
-            self.obligation(z3.Abs(a) <= MAX_DOUBLE + 2**970 - 1, "to_float: |n| within float range")
+            self.obligation(_abs(a) <= MAX_DOUBLE + 2**970 - 1, "to_float: |n| within float range")
             return z3.fpToFP(z3.RNE(), z3.ToReal(a), z3.Float64())
         if h == "to_u64" and len(e) == 2:
             a = self.val(e[1])
@@ -297,7 +324,7 @@ class SMT:
 
     def _trunc(self, a, b):
         """Axon quot/rem: truncation toward zero. Returns (q, r)."""
-        d = z3.Abs(a) / z3.Abs(b)
+        d = _abs(a) / _abs(b)
         q = z3.If(a * b < 0, -d, d)
         return q, a - b * q
 
@@ -544,7 +571,7 @@ def _solve_refute(smt, conds, timeout):
         o = z3.Optimize(); o.set("timeout", int(timeout * 1000)); o.add(*smt.assume, *conds)
         for (p, _) in smt.fn.params:
             v = smt.env[p]
-            if z3.is_int(v): o.minimize(z3.Abs(v))
+            if z3.is_int(v): o.minimize(_abs(v))
             elif z3.is_bv(v): o.minimize(z3.BV2Int(v, is_signed=False))
         if o.check() == z3.sat:
             cex = _cex(smt, o.model())
@@ -585,7 +612,7 @@ def _scan_strs(e, out):
 def z3_prove(fn, mod, timeout=5):
     """Return ("proved", None), ("refuted", cex dict), or ("unknown", reason)."""
     if z3 is None:
-        return "unknown", "z3 not installed"
+        return "unknown", Z3_REASON or "z3 not installed"
     # SMT-LIB strings only hold code points up to 0x2FFFF; Python strings go to 0x10FFFF. A literal
     # at or above 0x20000 cannot be compared soundly, so refuse the whole function (ToDo R1 item g).
     for src in (fn.body, *fn.requires, *fn.ensures):

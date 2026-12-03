@@ -150,7 +150,7 @@ fuzzer explores combinations nobody thinks of.
 - After R1: **0 violations over ≥ 20,000 functions** (paste counts and the seed).
 - The gate runs `--quick` (≥ 500 functions, fixed seed).
 
-### R3 (P0) — `prove` must never crash because of z3
+### R3 (P0) — `prove` must never crash because of z3 — DONE (v0.69)
 
 **Why.**
 - Without z3, `prove` crashes with `E_INTERNAL` on 28 of the example files. Cause, `axon_smt.py`
@@ -185,7 +185,7 @@ fuzzer explores combinations nobody thinks of.
   `z3.get_version_string()`) in the CHANGELOG.
 - The gate reports the z3 version it ran with.
 
-### R4 (P0) — Without z3, the hand-written provers must not say "proved"
+### R4 (P0) — Without z3, the hand-written provers must not say "proved" — DONE (v0.69)
 
 **Why.** `_smt_or_legacy` (in `axon.py`) falls back to `symbolic_prove`/`inductive_prove`/
 `ordered_prove` when z3 is missing and returns their "proved". That violates G6 and P0-1 point 4
