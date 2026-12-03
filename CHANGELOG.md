@@ -4,6 +4,28 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.77: the full gate on z3 4.9.0, the documented minimum (ToDo R12, part)
+
+G15 says a version requirement must be established by running the gate and the fuzzer on the
+versions it names. v0.76 had done that only for 5.4.1.
+
+- **Full gate on z3-solver 4.9.0.0** (venv with `setuptools<70`, Python 3.12.3, rustc/cargo
+  1.99.1, commit 63fd441 = v0.76), run with
+  `PYTHONWARNINGS=ignore python3 tools/check_all.py --json --update-r10`:
+  **OK: all steps green in 1202.9 s**.
+  - test 49/53 (the 4 expected failures); `no_internal` 265 commands, 0 `E_INTERNAL`.
+  - Fuzzer `--quick --seed 42`: 0 violations over 210 checked.
+  - `prove_mutants`: 0 violations over 3,236 mutants. Replay: 49/49.
+  - `adversarial`: 0 violations. difftest: 59,701 cases, 0 mismatches.
+- **R10 snapshot:** `tools/r10_snapshot.json` now pins `4.9.0` and `5.4.1`. A fresh
+  `prove examples/prove_soundness.axs` on 4.9.0 reproduces the pinned entry exactly, and the two
+  entries are identical.
+- **Correction to v0.76:** the note that `bad_loop2` is unbounded on 4.9.0 (49 refuted,
+  12 unbounded) was a load artifact. It was measured while the full gate and two 25,000-function
+  fuzzer runs shared the machine. Its reason, "no replayable counterexample found", is in the R10
+  volatile class. On an idle machine, 4.9.0 refutes it like 5.4.1.
+- **Still open (R12):** the gate on 4.13.x, the implementer's environment.
+
 ## v0.76: review of v0.67–v0.75 — call assumptions only where the call runs; the replay search works again (ToDo R.1)
 
 A reviewer re-ran R1–R11 and attacked the new code; ToDo.md section **R.1** lists all 14 findings

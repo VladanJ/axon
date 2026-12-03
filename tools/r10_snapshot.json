@@ -1,5 +1,434 @@
 {
  "by_z3": {
+  "4.9.0": {
+   "acc": {
+    "hint": null,
+    "line": 42,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "always_a": {
+    "hint": null,
+    "line": 30,
+    "obligation": "ensures: (= result b)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_abs": {
+    "hint": null,
+    "line": 198,
+    "obligation": "abs: abs(i64::MIN) overflows (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_append": {
+    "hint": null,
+    "line": 47,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_cat_len": {
+    "hint": null,
+    "line": 121,
+    "obligation": "ensures: (= result (len s))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_clamp": {
+    "hint": null,
+    "line": 35,
+    "obligation": "ensures: (<= result hi)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_double": {
+    "hint": null,
+    "line": 77,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_float_cmp": {
+    "hint": null,
+    "line": 144,
+    "obligation": "Float parameter is non-NaN (a NaN input breaks ==)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_float_neg": {
+    "hint": null,
+    "line": 140,
+    "obligation": "Float parameter is non-NaN (a NaN input breaks ==)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_gen_id": {
+    "hint": null,
+    "line": 149,
+    "obligation": "ensures: (not (= result x))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_id": {
+    "hint": null,
+    "line": 216,
+    "obligation": "ensures: (not (= result x))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_len": {
+    "hint": null,
+    "line": 126,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_loop": {
+    "hint": null,
+    "line": 175,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_loop2": {
+    "hint": null,
+    "line": 180,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_loop_inv": {
+    "hint": null,
+    "line": 187,
+    "obligation": "ensures 1",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_min": {
+    "hint": null,
+    "line": 193,
+    "obligation": "ensures: (= result y)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_mod_call": {
+    "hint": null,
+    "line": 229,
+    "obligation": "mod_inc: requires",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_mod_inc": {
+    "hint": null,
+    "line": 235,
+    "obligation": "ensures: (= result x)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_opt": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "unsupported parameter type ('Adt', 'Opt', ())",
+    "status": "unbounded"
+   },
+   "bad_rev_len": {
+    "hint": null,
+    "line": 130,
+    "obligation": "ensures: (= result (- (len xs) 1))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_sort_len": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "unsupported body expression",
+    "status": "unbounded"
+   },
+   "bad_str_eq": {
+    "hint": null,
+    "line": 117,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_str_len": {
+    "hint": null,
+    "line": 113,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "bad_to_float": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "solver timeout on an ensures",
+    "status": "unbounded"
+   },
+   "cat3": {
+    "hint": null,
+    "line": 58,
+    "obligation": "ensures: (= result (+ (len s) 1))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "cond_before_loop": {
+    "hint": null,
+    "line": 356,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "cond_loops": {
+    "hint": null,
+    "line": 371,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "cons_len": {
+    "hint": null,
+    "line": 62,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "dec_to_zero": {
+    "hint": null,
+    "line": 161,
+    "obligation": "ensures: (= result n)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "div_nonneg": {
+    "hint": null,
+    "line": 309,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "drop_len": {
+    "hint": null,
+    "line": 100,
+    "obligation": "len(slice(xs, i, j)): 0 <= i <= j <= len(xs)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "first": {
+    "hint": null,
+    "line": 84,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "five": {
+    "hint": null,
+    "line": 53,
+    "obligation": "len(slice(xs, i, j)): 0 <= i <= j <= len(xs)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "guarded_call": {
+    "hint": null,
+    "line": 286,
+    "obligation": "ensures: (>= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "half": {
+    "hint": null,
+    "line": 88,
+    "obligation": "ensures: (= result x)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "half_f": {
+    "hint": null,
+    "line": 104,
+    "obligation": "Float parameter is non-NaN (a NaN input breaks ==)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "if_call_leak": {
+    "hint": null,
+    "line": 291,
+    "obligation": "ensures: (>= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "last_el": {
+    "hint": null,
+    "line": 96,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "let_before_loop": {
+    "hint": null,
+    "line": 340,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "list_len": {
+    "hint": null,
+    "line": 71,
+    "obligation": "ensures: (= result (len xs))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "list_zero": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "unsupported body expression",
+    "status": "unbounded"
+   },
+   "max_char": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "string literal above the SMT-LIB character range (code point >= 0x20000)",
+    "status": "unbounded"
+   },
+   "mutual_a": {
+    "hint": "prove the callee first (its contract is what the caller may assume)",
+    "line": null,
+    "obligation": null,
+    "reason": "relies on unproved mutual_b",
+    "status": "unbounded"
+   },
+   "mutual_b": {
+    "hint": "prove the callee first (its contract is what the caller may assume)",
+    "line": null,
+    "obligation": null,
+    "reason": "relies on unproved mutual_a",
+    "status": "unbounded"
+   },
+   "nan_list2": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "unsupported body expression",
+    "status": "unbounded"
+   },
+   "no_term_callee": {
+    "hint": null,
+    "line": 246,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "no_termination": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "induction needs a top-level if",
+    "status": "unbounded"
+   },
+   "pick": {
+    "hint": null,
+    "line": 19,
+    "obligation": "ensures: (= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "pick_req": {
+    "hint": null,
+    "line": 24,
+    "obligation": "ensures: (= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "pop_head": {
+    "hint": null,
+    "line": 108,
+    "obligation": "pop(xs): len(xs) > 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "push_len": {
+    "hint": null,
+    "line": 66,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "rec_arg": {
+    "hint": null,
+    "line": 319,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "rem7": {
+    "hint": null,
+    "line": 92,
+    "obligation": "ensures: (= result x)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "tail_sum": {
+    "hint": null,
+    "line": 206,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "then_call": {
+    "hint": null,
+    "line": 303,
+    "obligation": "ensures: (>= result -100)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "u64_add_wrap": {
+    "hint": null,
+    "line": 135,
+    "obligation": "ensures: (>= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "via_bad_inc": {
+    "hint": "add `requires d != 0` to every path that reaches this division",
+    "line": null,
+    "obligation": null,
+    "reason": "relies on unproved bad_mod_inc",
+    "status": "unbounded"
+   },
+   "via_mod_pos": {
+    "hint": null,
+    "line": 262,
+    "obligation": "ensures: (> result 5)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "via_no_term": {
+    "hint": "prove the callee first (its contract is what the caller may assume)",
+    "line": null,
+    "obligation": null,
+    "reason": "relies on unproved no_term_callee",
+    "status": "unbounded"
+   },
+   "with_div": {
+    "hint": null,
+    "line": 324,
+    "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "wrong_len_rec": {
+    "hint": null,
+    "line": 166,
+    "obligation": "ensures: (= result (- (len xs) 1))",
+    "reason": null,
+    "status": "refuted"
+   }
+  },
   "5.4.1": {
    "acc": {
     "hint": null,
