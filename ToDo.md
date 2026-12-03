@@ -803,7 +803,7 @@ registered Python reference implementation. Contracts on an extern are checked a
 
 ---
 
-## P3-7 — Fluency for LLMs
+## P3-7 — Fluency for LLMs — Status: part done (v0.83: no `__N` in output with the gate step `no_generated_names`, targeted `W_NAMED_REQUIRED` 109 → 1, `AXON_FOR_LLMS.md` 2,412 tokens, surface the only authoring syntax); open: the LLM benchmark
 
 **Why.**
 - An LLM knows Python and Rust from billions of examples, but Axon only from `SPEC.md`, read again
@@ -925,5 +925,8 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 - **P2-5** (rest) — interpreter push/set in place (O(1) amortized), compiled string append in
   loops (a String mode like the Vec mode), deeper non-tail recursion. Done in v0.81: self tail
   calls (both backends), `_flat`, `bench/perf.py`; `difftest examples/toolkit.axs 50` completes.
-- **P3-7** — fluency for LLMs (surface as the only syntax, no `__N` suffixes, `AXON_FOR_LLMS.md`,
-  targeted `W_NAMED_REQUIRED`).
+- **P3-7** (rest) — the LLM benchmark proof (a fresh model given only `AXON_FOR_LLMS.md`).
+  Done in v0.83: no `__N` in any `check`/`test`/`prove`/`render` output (gate step
+  `no_generated_names`; 632 → 0 hits), `W_NAMED_REQUIRED` only on a plausible swap (warnings
+  116 → 8), `AXON_FOR_LLMS.md` (2,412 tokens), surface the only authoring syntax. Rust
+  identifiers still contain `__N`.

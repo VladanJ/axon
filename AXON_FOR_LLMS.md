@@ -1,0 +1,132 @@
+# Axon for LLMs — the complete cheat sheet
+
+Write **surface Axon** (`.axs`). It looks like Rust without lifetimes or traits; every function can
+carry a contract that is tested, and often proved, automatically. Core S-expressions (`.ax`) are an
+intermediate form for tools: read them, don't write them.
+
+## The loop
+
+```sh
+python3 axon.py check  f.axs        # types, effects, exhaustiveness -> JSON (errors carry a "fix")
+python3 axon.py test   f.axs        # unit tests + property tests of every contract
+python3 axon.py prove  f.axs        # proved / refuted (with a counterexample) / unbounded (with a reason)
+python3 axon.py run    f.axs fn 1 2 # call one function
+python3 axon.py render f.axs        # readable view;  context f.axs fn / impact f.axs fn: what an edit touches
+python3 axon.py rust   f.axs out/   # compile to a Rust crate (same semantics; cargo test runs the tests)
+```
+
+Edit → `check` until `"ok": true` → `test` → `prove`. Every diagnostic is JSON with `code`, `message`,
+`line` and usually `fix`: apply the fix literally. `refuted` comes with input values that break the
+contract. `unbounded` with a `reason`/`hint` means "not proved, not refuted"; it is not a failure.
+
+## A module
+
+```rust
+module shapes                       // optional; the file name is used otherwise
+import lists                        // loads lists.axs next to this file; call lists.reverse(xs)
+
+type Shape = Circle(r: Int) | Rect(w: Int, h: Int)     // sum type
+type Point { x: Int, y: Int }                          // record (one constructor)
+type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)
+
+pub fn area(s: Shape) -> Int        // pub: importable by other modules
+ensures result >= 0                 // clauses, one per line, before {
+{
+    match s {                       // every constructor, no `_ =>`
+        Circle(r) => if r < 0 || r > 1000000 { 0 } else { 3 * r * r },
+        Rect(w, h) => if w < 0 || h < 0 || w > 1000000 || h > 1000000 { 0 } else { w * h }
+    }
+}
+
+fn scale(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 1000000 && k >= 0 && k <= 1000
+ensures result >= n || k == 0
+{ n * k }
+
+test area_rect: area(Rect(w: 2, h: 3)) == 6
+test outside fails E_REQUIRES: scale(5, 2000)
+```
+
+Other clauses: `effects io` (print/files), `effects fail` / `effects fail T` (call `fail(...)`),
+`domain n in 0..100` (property-test range for an Int or List<Int> parameter), `doc "text"`.
+
+## Types
+
+`Int` (i64; overflow is the error `E_OVERFLOW`, never wraps), `Float` (f64), `U64` (wrapping, literals
+`5u64`), `Bool`, `Str` (Unicode code points), `Unit`, `List<T>`, `Option<T>` (`Some(x)`, `None`),
+declared types, function types `Fn(Int, Int) -> Int`. There are no implicit conversions: use
+`to_float`, `to_int`, `to_u64`. Generic functions: `fn largest<T: Ord>(xs: List<T>) -> T`, with the
+constraints `Ord` (comparable with `< <= > >=`: Int, Float, U64, Str), `Eq` and `Show`.
+
+## Statements and expressions
+
+```rust
+let x = e            var y: List<Int> = []        y = y.push(3)      y[0] = 7      y.push(4)
+if c { a } else if d { b } else { e }             // an expression: the last line of a block is its value
+while i < n invariant i >= 0 decreases n - i { ... }   // measure inferred from `i < n` if omitted
+for i in 0..n { ... }      for x in xs { ... }    return e     break     continue
+fail("msg")                print(s)   // needs effects io
+```
+
+No shadowing: a second `let x` in scope is an error; use `var` and assign. Operators: `+ - * / %`
+(`/` and `%` truncate; `div`/`mod` floor), `== != < <= > >=`, `&& || !`, `& | ^ << >> ~`. `+` joins
+strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str). Method style: `x.f(a)` is `f(x, a)`.
+Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
+
+Lambdas and function values: `|x| x + 1`, `|acc, x| acc + x`, `|x: Int| x * 2`. A lambda without
+annotations must appear where a function type is expected (the list functions below, a parameter
+`f: Fn(Int) -> Int`, `let g: Fn(Int) -> Int = |x| ...`, a return type). Pure named functions are
+values: `apply(inc, 3)`; call a value with `f(x)` or `adder(3)(4)`. Function values must be pure and
+cannot be compared, shown, or put into lists or types.
+
+## Library
+
+Lists: `xs.len()`, `push(x)`, `pop()`, `last()`, `set(i, x)`, `slice(a, b)`, `contains(x)`,
+`find(x) -> Option<Int>`, `sort()`, `reverse()`, `sum()`, `map(f)`, `filter(p)`, `fold(init, f)`,
+`any(p)`, `all(p)`, `count(p)`, `position(p) -> Option<Int>`, `cons(x, xs)`, `cat(a, b)`,
+`range(n)`, `range(a, b)`.
+Strings: `len`, `s[i]`, `slice(a, b)`, `contains`, `find`, `split(sep)`, `join(sep)` (on List<Str>),
+`trim`, `starts_with`, `ends_with`, `upper`, `lower`, `chars`, `reverse`, `parse_int() -> Option<Int>`,
+`code()`, `codes(s)`, `str_from_code(n)`, `is_digit` `is_alpha` `is_alnum` `is_space` `is_upper`
+`is_lower` (ASCII), `to_str(x)`, `show(x)`.
+Numbers: `abs`, `min(a, b)`, `max(a, b)`, `div`, `mod`, `shl`, `shr`. Options: `unwrap_or(o, d)`,
+`is_some`, `is_none`, or `match`.
+Every partial operation (index, divisor, `pop` of `[]`) has a checked precondition: a violation is
+`E_REQUIRES` with the failing values, never undefined behaviour.
+
+## Contracts and tests that work
+
+- **State the property, not the algorithm**: `ensures result >= 0 && result <= xs.len()`,
+  `ensures result == xs.len() + ys.len()`. A contract is executable code; `result` is the return value.
+- Give every **recursive or partial** function a `requires` that bounds its inputs
+  (`requires n >= 0 && n <= 1000`, `requires i < xs.len()`). The property tester only generates inputs
+  that satisfy it. Unbounded recursion fails with `E_DEPTH` at 3,000 frames; self calls in tail
+  position (`if n == 0 { acc } else { f(n - 1, acc + n) }`) run in constant stack.
+- `test name: expr` for examples, `test name fails CODE: expr` for expected errors (`E_OVERFLOW`,
+  `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_DECREASES`, `fail`).
+- `prove` handles Int/Bool/Str/List/U64/Float, recursion with a structural decrease (`n - 1`,
+  `xs.slice(1, xs.len())`), loops with `invariant`/`decreases`, and calls to proved functions. For a
+  loop, write the invariant that makes the `ensures` follow.
+- Keep a helper's contract **as strong as its callers need**: callers may only assume what it ensures.
+
+## Error codes and their usual fix
+
+| Code | Meaning | Usual fix |
+|---|---|---|
+| `E_SYNTAX` / `E_FORM` | malformed code | follow the `fix` text |
+| `E_UNBOUND` | unknown name, field or function | check spelling (the `fix` suggests one) or import it |
+| `E_TYPE` | type mismatch | convert explicitly or change the declaration |
+| `E_TYPE_SYNTAX` | bad type, e.g. `Tree` without `<T>` | write `Tree<Int>` |
+| `E_ARITY` | wrong number of arguments or binders | match the signature |
+| `E_NONEXHAUSTIVE` | a `match` misses constructors | add the missing arms (no `_`) |
+| `E_SHADOW` | a name redeclared | rename, or use `var` + assignment |
+| `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`) | add `effects ...` or remove the effect |
+| `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |
+| `E_ENSURES` | a postcondition failed | fix the body or the contract |
+| `E_OVERFLOW` | i64 overflow | bound the inputs with `requires`, or use U64 for wrapping |
+| `E_INVARIANT` / `E_DECREASES` | a loop invariant broke / the measure did not decrease | fix `next` values, the invariant, or the measure |
+| `E_DEPTH` | recursion too deep or non-terminating | bound the input, make it a tail call, or use a loop |
+| `E_IMPORT` / `E_PRIVATE` / `E_IMPORT_CYCLE` | module problems | import it / mark it `pub` / break the cycle |
+| `W_NAMED_REQUIRED` | a positional argument looks swapped | use the named call in the `fix` |
+| `W_SLOW` | one property-test case took > 2 s | bound the inputs; if it says "may not terminate", check the decrease |
+| `W_IMPLICIT_CONSTRAINT` | a generic `T` is compared without `T: Ord` | declare `fn f<T: Ord>` |

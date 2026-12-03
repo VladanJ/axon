@@ -1,7 +1,9 @@
 # Axon language specification (prototype v0.8)
 
-> This is the **core** language: the canonical, hashed, verified form. Most code is easier to write in the
-> **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files), which translates to this core.
+> This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
+> **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
+> is the only documented *authoring* syntax; core stays a parseable intermediate form for tools and for
+> reading what the surface translates to.
 
 ## 1. Lexical
 
@@ -233,7 +235,7 @@ Because of rule (3), every loop provably terminates once the check passes: a non
 
 A call to a user function or constructor is either **positional** `(f a b)` or **named** `(f :x a :y b)`. Named arguments may come in any order; each parameter must be given exactly once, and named and positional arguments cannot be mixed.
 
-**Rule:** if a callee has **two or more parameters of the same type**, positional calls emit `W_NAMED_REQUIRED`, because swapping those arguments would still type-check. The warning's `fix` contains the complete named rewrite of the call, which reveals any existing swap:
+**Rule:** if a callee has **two or more parameters of the same type**, a positional call emits `W_NAMED_REQUIRED` when a swap is **plausible** (v0.83, ToDo P3-7): an argument is a variable named after a *different* parameter of the same type, as in `clamp(lo, x, hi)` for `clamp(x, lo, hi)`. Literals, expressions and unrelated names do not warn (until v0.82 every such positional call warned: 109 warnings over the examples, nearly all noise). The warning's `fix` contains the complete named rewrite of the call, which reveals the swap:
 
 ```json
 {"code": "W_NAMED_REQUIRED", "path": "fn:clamp-score/body",

@@ -9,6 +9,7 @@ Steps (full mode):
   1. `test`   every example (normalized JSON; output scanned for E_INTERNAL/Traceback)
   2. `prove`  every example (summary per file)
      `no_internal`: `check`/`render`/`rust` on every example — never E_INTERNAL (G12, R7)
+     `no_generated_names`: no `name__N` in `test`/`prove`/`check`/`render` output (ToDo P3-7)
   3. `hash`   every example
   4. `tools/adversarial.py`  (no violations)
   5. `tools/pyoracle.py`     (0 mismatches); prove_mutants, replay_refutations, prove_fuzz --quick;
@@ -202,11 +203,16 @@ def main(argv):
     # 1. test
     tests = {}
     internal = []  # G12: E_INTERNAL anywhere (see the no_internal step below)
+    generated = []  # ToDo P3-7: a translator-generated `name__N` in user-facing output
 
     def run_scan(cmd, what):
         rc, out, err = sh(cmd)
         if "E_INTERNAL" in out or "E_INTERNAL" in err or "Traceback" in err:
             internal.append(what)
+        if cmd[2] in ("test", "prove", "check", "render"):
+            hits = sorted(set(re.findall(r"\w+__\d+\b", out + err)))
+            if hits:
+                generated.append(f"{what}: {', '.join(hits[:5])}")
         return rc, last_json(out) or last_json(err) or {}
     for p in examples():
         rc, j = run_scan(["python3", "axon.py", "test", p], f"test {key(p)}")
@@ -330,6 +336,8 @@ def main(argv):
             run_scan(["python3", "axon.py", "rust", p, d], f"rust {key(p)}")
     report["steps"]["no_internal"] = {"commands": 5 * len(examples()), "internal": internal}
     failures += [f"E_INTERNAL: {x}" for x in internal]
+    report["steps"]["no_generated_names"] = {"commands": 4 * len(examples()), "found": generated}
+    failures += [f"generated name in output: {x}" for x in generated]
 
     # 3. hash
     hsh = {}

@@ -449,7 +449,11 @@ def resolve_args(e, params, path, who, allow_positional=False):
         if pos and not allow_positional:
             ts_ = [t for _, t in free[:len(pos)]]
             base_ = lambda a: re.sub(r"__\d+$", "", str(a)) if isinstance(a, Sym) else None
-            if any(ts_.count(t) > 1 and base_(a) != n for (a, _), (n, t) in zip(pos, free)):
+            # ToDo P3-7: only a plausible swap warns — an argument that is a variable named after a
+            # *different* parameter of the same type
+            if any(ts_.count(t) > 1 and base_(a) != n
+                   and base_(a) in {m for m, tm in free[:len(pos)] if tm == t and m != n}
+                   for (a, _), (n, t) in zip(pos, free)):
                 raise AxError("E_NAMED_REQUIRED", f"'{who}': the positional arguments include several of the same "
                               "type, which could be swapped without a type error", path,
                               fix="name them too: " + ", ".join(f"{n}: ..." for n, _ in free[:len(pos)]))
@@ -461,7 +465,11 @@ def resolve_args(e, params, path, who, allow_positional=False):
         raise AxError("E_ARITY", f"'{who}' takes {len(params)} argument(s), got {len(args)}", path,
                       parameters=[f"{n}: {tstr(t)}" for n, t in params])
     base = lambda a: re.sub(r"__\d+$", "", str(a)) if isinstance(a, Sym) else None
-    shared_ok = all(base(a) == n for a, (n, t) in zip(args, params) if [x for _, x in params].count(t) > 1)
+    # ToDo P3-7: a positional call warns only when a swap is plausible: an argument is a variable
+    # named after a *different* parameter of the same type (`f(y, x)` for `f(x, y)`). Literals,
+    # expressions and other names do not (that was 109 warnings over the examples, nearly all noise).
+    shared_ok = not any(base(a) in {m for m, tm in params if tm == t and m != n}
+                        for a, (n, t) in zip(args, params) if [x for _, x in params].count(t) > 1)
     if needs_named(params) and not allow_positional and not shared_ok:
         shared = sorted({tstr(t) for _, t in params if [x for _, x in params].count(t) > 1})
         if SURFACE["on"]:
@@ -2820,7 +2828,9 @@ def prop_test(mod, fn, n=300, seed=0, quiet=False):
     t0 = time.time()
     res = _prop_test(mod, fn, n, seed)
     res["secs"] = round(time.time() - t0, 2)
-    if not quiet: print(f"[test] {fn.name}: {res['status']} ({res.get('cases', 0)} cases, {res['secs']} s)", file=sys.stderr)
+    if not quiet:
+        shown_name = fn.name if not getattr(mod, "surface", False) else re.sub(r"__\d+$", "", fn.name)
+        print(f"[test] {shown_name}: {res['status']} ({res.get('cases', 0)} cases, {res['secs']} s)", file=sys.stderr)
     return res
 
 
@@ -4215,9 +4225,33 @@ def render(mod):
 CURRENT = {"mod": None}
 
 
+def generated_names(mod):
+    """ToDo P3-7: the identifiers the surface translator generated (a `__N` suffix: a user function
+    named like a builtin, `max` -> `max__0`, or a reassigned variable, `best` -> `best__1`), mapped
+    back to the names the author wrote. Only these exact tokens are rewritten in output."""
+    if not getattr(mod, "surface", False): return {}
+    names = set(mod.fns) | {p for fn in mod.fns.values() for p, _ in fn.params}
+
+    def walk(e):
+        if isinstance(e, Sym): names.add(str(e))
+        elif isinstance(e, list):
+            for x in e: walk(x)
+    for fn in mod.fns.values():
+        for x in [fn.body, *fn.requires, *fn.ensures]: walk(x)
+    for _, e, _ in mod.tests: walk(e)
+    return {n: re.sub(r"__\d+$", "", n) for n in names if re.search(r"[A-Za-z0-9_]__\d+$", n)}
+
+
+def undecorate(text, mod):
+    gen = generated_names(mod) if mod is not None else {}
+    if not gen: return text
+    alt = "|".join(re.escape(n) for n in sorted(gen, key=len, reverse=True))
+    return re.sub(r"(?<![\w.])(" + alt + r")(?!\w)", lambda m: gen[m.group(1)], text)
+
+
 def emit(obj):
     if CURRENT["mod"] is not None and getattr(CURRENT["mod"], "surface", False): add_lines(obj, CURRENT["mod"])
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    print(undecorate(json.dumps(obj, indent=2, ensure_ascii=False), CURRENT["mod"]))
 
 
 def main(argv):
@@ -4230,7 +4264,7 @@ def main(argv):
     except AxError as err:
         emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     CURRENT["mod"] = mod
-    if cmd == "render": sys.stdout.write(render(mod)); return 0
+    if cmd == "render": sys.stdout.write(undecorate(render(mod), mod)); return 0
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)
     if cmd == "rust":

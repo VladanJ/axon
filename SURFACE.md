@@ -128,10 +128,10 @@ Binary operators, tightest first (as in Rust and Python): `* / %`, then `+ -`, t
 
 ### Named arguments
 
-If a function has **two or more parameters of the same type**, calls must name them, because swapping them would
-still type-check: `clamp(x: v, lo: 0, hi: 10)`. Positional calls are still fine when every argument of the shared
-type is a variable with the parameter's name (`clamp(x, lo, hi)`), and in tests when all arguments are literals.
-The error message contains the rewritten call. Named and positional arguments may be mixed: named ones bind
+Arguments may be positional or named (`clamp(x: v, lo: 0, hi: 10)`). If a function has **two or more parameters of
+the same type**, a positional call warns (`W_NAMED_REQUIRED`) when a swap is plausible: an argument is a variable named
+after a *different* parameter of that type, as in `clamp(lo, x, hi)` (v0.83; literals and other expressions do not
+warn). The warning contains the rewritten named call. Named and positional arguments may be mixed: named ones bind
 first and positional ones fill the remaining parameters in order (`h("x", n: 5, w: 2)`); the same swap rule applies
 to the positional part.
 

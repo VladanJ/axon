@@ -10,9 +10,10 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 
 | File | Contents |
 |---|---|
+| [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md) | **Start here when writing Axon**: the complete surface syntax, library, contract and test idioms, the check → test → prove loop and every error code with its fix, in under 3,000 tokens |
 | [DESIGN.md](./DESIGN.md) | Rationale: what makes LLMs inefficient, and how each feature addresses it |
-| [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`): how to write Axon day to day |
-| [SPEC.md](./SPEC.md) | Core language reference: grammar, types, effects, contracts, hashing, error format, CLI |
+| [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`), the only authoring syntax: how to write Axon day to day |
+| [SPEC.md](./SPEC.md) | Core language reference (the intermediate form tools read and `render`/`context` print; write surface `.axs` instead): grammar, types, effects, contracts, hashing, error format, CLI |
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
 | [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |

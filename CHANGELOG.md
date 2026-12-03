@@ -4,6 +4,51 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.83: fluency for LLMs — no `__N` in output, a targeted `W_NAMED_REQUIRED`, `AXON_FOR_LLMS.md` (ToDo P3-7, part)
+
+- **No generated names in user-facing output.** The surface translator renames a user function
+  that collides with a builtin (`max` → `max__0`) and each reassignment of a variable
+  (`best` → `best__1`); those names leaked into `check`, `test`, `prove`, `render` and `hash`.
+  - `generated_names(mod)` collects the translator's `name__N` identifiers of a surface module
+    (functions, parameters, every symbol in bodies, contracts and tests, imported modules
+    included). `emit` and `render` map exactly those tokens back to the written name, and the
+    `[test]` property-test lines on stderr do the same.
+  - The core keeps `name__N`, so hashes and in-process tools are unchanged.
+  - Measured with `grep -oE "\w+__[0-9]+\b"` over `check` + `render` of every
+    `examples/*.axs`: 632 hits on v0.82, **0** on v0.83. An imported surface module that renames
+    `max` shows as `lib.max` in `prove`, also in a refutation path.
+  - **Gate:** new step `no_generated_names`. Every `test`/`prove`/`check`/`render` output the
+    gate already collects (4 × 58 commands) must not contain `\w+__\d+\b`.
+- **`W_NAMED_REQUIRED` warns only on a plausible swap.** A positional call to a function with
+  several parameters of the same type warns only when an argument is a variable named after a
+  *different* parameter of that type (`clamp(lo, x, hi)` for `clamp(x, lo, hi)`). Literals,
+  expressions and unrelated names no longer warn. The surface mixed named/positional rule
+  (`E_NAMED_REQUIRED`) uses the same test.
+  - Warnings over all examples (`axon.py check`): **116 → 8**. `W_NAMED_REQUIRED` went from
+    109 to 1, `W_DEEP_NESTING` stays at 7.
+  - The remaining `W_NAMED_REQUIRED` is a true positive: `sha256.axs` calls
+    `add(state, rounds(…))` where `add` has parameters `(s, state)`. The first argument is named
+    after the *second* parameter. The call is correct (addition commutes) and the warning shows
+    the named rewrite.
+  - The 7 `W_DEEP_NESTING` warnings are in the core examples kept as "before" versions:
+    `rewrite_json.ax` (6, the JSON parser that `rewrite_json.axs` flattens) and `v06.ax`
+    (`eval-digits`). They are unchanged.
+- **`AXON_FOR_LLMS.md`** (new): the complete surface syntax, types, builtins, contract and test
+  idioms (`fails E_*`, `requires`/`ensures`, loops with `invariant`/`decreases`), the edit →
+  `check` → `test` → `prove` loop, and the error codes with their fixes.
+  - Size: 7,935 bytes, 1,319 words. **2,412 tokens** (tiktoken `cl100k_base`) and 2,428
+    (`o200k_base`), under the 3,000 limit.
+  - Its worked example module passes `check`, `test` (2/2) and the property test (2/2).
+- **Surface is the only authoring syntax.** README, SPEC.md and SURFACE.md now say so. Core
+  stays the parseable intermediate form that tools read and that `render`/`context` print.
+- **Not done in this version:**
+  - Generated Rust identifiers still contain `__N` (they are not user-facing output).
+  - The LLM benchmark is the remaining P3-7 proof (v0.84).
+- Quick gate on z3 5.4.1: **OK: all steps green in 576.3 s** (test 54/58; `no_internal` 290;
+  `no_generated_names` 232 outputs, 0 found; `must_not` 38/38).
+- G5: all 871 hashes of the 124 files under `examples/` are identical to v0.82 (`axon.py hash`,
+  values compared; names in the output are now undecorated).
+
 ## v0.82: FFI that works in both backends (ToDo P2-6)
 
 Until v0.81 an `extern` named a Rust function, so code calling it could not run, be tested, be
