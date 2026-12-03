@@ -328,7 +328,7 @@ fail on the previous commit" was not met; overflow is covered only indirectly by
   `+` expected-failure test must fail (paste both runs).
 - A test with a wrong expected code fails with a clear message (add one case to a must-not suite).
 
-### R9 (P1) — Restore the work order and fix documentation drift
+### R9 (P1) — Restore the work order and fix documentation drift — DONE (v0.74)
 
 - **This file:** v0.63–v0.66 rewrote P0-1, P0-2 and P1-3 as "what was done" reports. The rewrite
   removed the modular-calls requirement and added two false statements ("a missing package yields

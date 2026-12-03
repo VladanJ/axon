@@ -296,6 +296,11 @@ marks a function importable, and **every command works on the module graph** —
 
 ## v0.64: one semantics — the interpreter and compiled Rust mean the same thing (ToDo P0-2)
 
+> **Correction (v0.73, ToDo R9/G5):** this entry's hash list is incomplete. In
+> `examples/binsearch_recursive.ax`, `is-sorted-from` gained `requires (<= i (len xs))`, and its
+> seven transitive callers changed hashes with it (8 changed hashes in that file, not the 1 the
+> list implies). The entry's omission is documented here rather than rewritten, per G5.
+
 `Int` was unbounded in the interpreter and `i64` in Rust, so verified code could behave differently
 in production: `stdlib.factorial` returned a huge number in the interpreter but panicked in Rust,
 and `tools/difftest.py` had to count Rust overflow panics separately (`i64_overflow`). Now **`Int`
