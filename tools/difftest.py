@@ -56,7 +56,9 @@ def main():
     try:
         rnd, cases = random.Random(1), []
         for fn in mod.fns.values():
-            if fn.effects or fn.name not in good: continue  # pure functions only
+            # pure functions, and (ToDo P2-6) functions whose only effect is ffi through C externs
+            if (fn.effects - {"ffi"}) or fn.name not in good: continue
+            if "ffi" in fn.effects and not A.ffi_runnable(mod, fn): continue
             # a generic function is exercised at Int (comparable, so every Comparable constraint holds)
             inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
             ptypes = [A.subst(inst, t) for _, t in fn.params]

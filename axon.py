@@ -717,16 +717,65 @@ def parse_fn(f):
               pub="pub" in cl, tbounds=tbounds)
 
 
+C_KINDS = {"long": "Int", "int": "Int", "ulong": None, "uint": None, "double": "Float"}  # None: Int or U64
+
+
+def _bind_c(name, c, params, ret, p):
+    """ToDo P2-6: check a C binding against the Axon signature and resolve the symbol (load time).
+    (c SYMBOL LIBRARY (ARG-KIND...) RET-KIND): each kind takes the next Axon parameter in order;
+    `long int ulong uint double` are scalars, `bytes` takes a List<Int> (bytes 0..255) or a Str
+    (UTF-8) and passes a pointer and its length (unsigned int)."""
+    import ctypes, ctypes.util
+    if not (len(c) == 4 and isinstance(c[0], Str) and isinstance(c[1], Str) and isinstance(c[2], list)
+            and isinstance(c[3], Sym)):
+        raise AxError("E_FORM", "C binding must be (c \"symbol\" \"library\" (ARG-KIND...) RET-KIND)", p,
+                      fix="e.g. (c \"crc32\" \"z\" (ulong bytes) ulong)")
+    sym, lib, kinds, rk = str(c[0]), str(c[1]), [str(k) for k in c[2]], str(c[3])
+    if len(kinds) != len(params):
+        raise AxError("E_FFI", f"extern '{name}': the C signature has {len(kinds)} argument kind(s), the "
+                      f"extern {len(params)} parameter(s)", p, fix="one kind per parameter, in order")
+    for (pn, pt), k in zip(params, kinds):
+        ok = pt in (("List", "Int"), "Str") if k == "bytes" else \
+            (k in C_KINDS and (pt in ("Int", "U64") if C_KINDS[k] is None else pt == C_KINDS[k]))
+        if not ok:
+            raise AxError("E_FFI", f"extern '{name}': parameter '{pn}' ({tstr(pt)}) cannot be passed as C "
+                          f"'{k}'", p, fix="long/int: Int; ulong/uint: Int or U64; double: Float; "
+                                           "bytes: List<Int> or Str")
+    if rk not in C_KINDS or not (ret in ("Int", "U64") if C_KINDS[rk] is None else ret == C_KINDS[rk]):
+        raise AxError("E_FFI", f"extern '{name}': the C result '{rk}' cannot be returned as {tstr(ret)}", p)
+    path = ctypes.util.find_library(lib) or (lib if os.path.exists(lib) else None)
+    if path is None:
+        raise AxError("E_FFI", f"extern '{name}': cannot find the C library '{lib}'", p,
+                      fix=f"install it (e.g. lib{lib}.so), or name the library file")
+    try:
+        cf = getattr(ctypes.CDLL(path), sym)
+    except (OSError, AttributeError) as e:
+        raise AxError("E_FFI", f"extern '{name}': symbol '{sym}' not found in '{path}' "
+                      f"({type(e).__name__})", p, fix="check the symbol name")
+    ct = {"long": ctypes.c_long, "int": ctypes.c_int, "ulong": ctypes.c_ulong, "uint": ctypes.c_uint,
+          "double": ctypes.c_double}
+    argtypes = []
+    for k in kinds:
+        argtypes += [ctypes.c_char_p, ctypes.c_uint] if k == "bytes" else [ct[k]]
+    cf.argtypes, cf.restype = argtypes, ct[rk]
+    return {"sym": sym, "lib": lib, "kinds": kinds, "ret": rk, "fn": cf}
+
+
 def parse_extern(f):
-    """(extern NAME (params ...) (returns T) (rust "path::to::fn") [(crate "name" "ver")...])"""
+    """(extern NAME (params ...) (returns T) (rust "path::to::fn") [(crate "name" "ver")...]), or
+    with a C binding (ToDo P2-6): (c "symbol" "library" (ARG-KIND...) RET-KIND), callable from the
+    interpreter (ctypes) and from compiled Rust (#[link]); (requires ...)/(ensures ...) are checked
+    at the boundary in both."""
     if len(f) < 2 or not isinstance(f[1], Sym):
         raise AxError("E_FORM", "extern needs a name: (extern NAME clauses...)", "extern:?")
     name = str(f[1]); p = f"extern:{name}"
     cl = {}
     for c in f[2:]:
-        if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0] in ("params", "returns", "rust", "crate")):
+        if not (isinstance(c, list) and c and isinstance(c[0], Sym)
+                and c[0] in ("params", "returns", "rust", "crate", "c", "requires", "ensures")):
             raise AxError("E_FORM", f"unknown extern clause {show(c)}", p,
-                          fix="clauses: (params ...), (returns T), (rust \"path::to::fn\"), (crate \"name\" \"version\")")
+                          fix="clauses: (params ...), (returns T), (rust \"path::to::fn\") or (c ...), "
+                              "(crate \"name\" \"version\"), (requires ...), (ensures ...)")
         if c[0] in cl: raise AxError("E_FORM", f"duplicate clause ({c[0]} ...)", p)
         cl[str(c[0])] = c[1:]
     params = []
@@ -736,12 +785,16 @@ def parse_extern(f):
             raise AxError("E_FORM", "extern parameter must be (NAME TYPE)", pp)
         params.append((str(prm[0]), parse_type(prm[1], pp)))
     ret = parse_type(cl["returns"][0], p) if len(cl.get("returns", [])) == 1 else "Unit"
-    rust = cl.get("rust")
-    if not rust or not isinstance(rust[0], Str):
-        raise AxError("E_FORM", "extern needs (rust \"path::to::fn\")", p)
+    rust, cbind = cl.get("rust"), None
+    if "c" in cl:
+        if rust: raise AxError("E_FORM", "an extern is either (rust ...) or (c ...), not both", p)
+        cbind = _bind_c(name, cl["c"], params, ret, p)
+    elif not rust or not isinstance(rust[0], Str):
+        raise AxError("E_FORM", "extern needs (rust \"path::to::fn\") or (c \"symbol\" \"library\" ...)", p)
     return Fn(name=name, params=params, ret=ret, effects={"ffi"}, fail_type=None,
-              rust_path=str(rust[0]), crate=[str(x) for x in cl.get("crate", [])],
-              requires=[], ensures=[], domain={}, doc="", body=None)
+              rust_path=str(rust[0]) if rust else None, crate=[str(x) for x in cl.get("crate", [])], c=cbind,
+              requires=[desugar(r, p) for r in cl.get("requires", [])],
+              ensures=[desugar(r, p) for r in cl.get("ensures", [])], domain={}, doc="", body=None)
 
 
 def nest_depth(e):
@@ -2025,6 +2078,14 @@ class Checker:
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
+        for ex in getattr(self.mod, "externs", {}).values():  # ToDo P2-6: contracts at the boundary
+            self.cur_fn, self.tparams, self.compared = ex.name, [], set()
+            self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}
+            try:
+                for i, r in enumerate(ex.requires): self.contract(r, dict(ex.params), f"extern:{ex.name}/requires[{i}]")
+                for i, r in enumerate(ex.ensures):
+                    self.contract(r, {**dict(ex.params), "result": ex.ret}, f"extern:{ex.name}/ensures[{i}]")
+            except AxError as err: self.errors.append(err.d)
         # Nudge hand-written core toward the surface syntax (or flatter helpers) when a body is
         # deeply nested: that is exactly where parentheses get lost when authoring S-expressions.
         if not getattr(self.mod, "surface", False):
@@ -2042,7 +2103,11 @@ class Checker:
                 t, effs = self.tc(e, {}, f"test:{name}")
                 if code is None:  # ToDo R8: an expected-failure test may have any type
                     self.want(t, "Bool", f"test:{name}", "test")
-                if "io" in effs or "ffi" in effs: raise AxError("E_EFFECT", "tests may not perform io or ffi", f"test:{name}")
+                if "io" in effs or ("ffi" in effs and not ffi_runnable(self.mod, Fn(
+                        requires=[], ensures=[], body=e, params=[], ret="Unit", fail_type=None))):
+                    # ToDo P2-6: ffi is fine when every extern it reaches is bound to C (both backends)
+                    raise AxError("E_EFFECT", "tests may not perform io, or ffi through a Rust-only extern",
+                                  f"test:{name}")
             except AxError as err: self.errors.append(err.d)
         self.in_test = False
         return ok
@@ -2134,13 +2199,15 @@ class Interp:
             return acc
         cp_ = callee_params(self.mod, h)
         if cp_ is not None:
-            if h in getattr(self.mod, "externs", {}):
+            if h in getattr(self.mod, "externs", {}) and getattr(self.mod.externs[h], "c", None) is None:
                 raise AxError("E_FFI", f"extern '{h}' can only be run in compiled Rust", path,
-                              fix="compile with `axon.py rust FILE OUT` and call it from Rust")
+                              fix="compile with `axon.py rust FILE OUT` and call it from Rust, or bind a C "
+                                  "symbol with (c ...) to run it here too")
             key = id(e)
             if key not in self.mod.__dict__.setdefault("argcache", {}):
                 self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h, allow_positional=True))
             vals = [self.ev(x, env, xp) for x, xp in self.mod.argcache[key][1]]
+            if h in getattr(self.mod, "externs", {}): return self.call_c(self.mod.externs[h], vals, path)
             return Con(h, vals) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
@@ -2335,6 +2402,35 @@ class Interp:
             new = [self.ev(nx, env3, f"{path}/{ni}/{k}") for k, nx in enumerate(nexts, 1)]
             for (n, _, _, _), v in zip(lvars, new): env2[n] = v
             step += 1
+
+    def call_c(self, ext, vals, site):
+        """ToDo P2-6: call a C extern through ctypes, with its contracts checked at the boundary.
+        Marshalling matches the compiled Rust wrapper: a byte list passes `x & 0xff`, scalars convert
+        like Rust's `as` casts, and a result that does not fit an Int is E_OVERFLOW."""
+        env = {p: v for (p, _), v in zip(ext.params, vals)}
+        shown = lambda: {p: dshow(v) for p, v in env.items()}
+        for i, r in enumerate(ext.requires):
+            if not self.ev(r, env, f"extern:{ext.name}/requires[{i}]"):
+                raise AxError("E_REQUIRES", f"precondition of '{ext.name}' violated: {src_of(r)}", site,
+                              callee=f"extern:{ext.name}/requires[{i}]", args=shown(),
+                              fix="the caller must establish this condition")
+        c, args, keep = ext.c, [], []
+        for v, k in zip(vals, c["kinds"]):
+            if k == "bytes":
+                b = _flat(v).encode("utf-8") if isinstance(v, (str, Rope)) else bytes(x & 0xFF for x in v)
+                keep.append(b); args += [b, len(b)]
+            elif k == "double": args.append(float(v))
+            else: args.append(int(v))
+        res = c["fn"](*args)
+        if ext.ret == "U64": res = U64(res & _M64)
+        elif ext.ret == "Int": res = _i64(int(res), "the C result does not fit in Int", site)
+        env["result"] = res
+        for i, r in enumerate(ext.ensures):
+            if not self.ev(r, env, f"extern:{ext.name}/ensures[{i}]"):
+                raise AxError("E_ENSURES", f"postcondition of '{ext.name}' violated: {src_of(r)}",
+                              f"extern:{ext.name}/ensures[{i}]", args=shown(), result=dshow(res),
+                              fix="the C function does not behave as declared, or the contract is wrong")
+        return res
 
     def apply(self, fv, vals, site):
         """ToDo P1-4 part 2: call a function value (a lambda closure or a named function)."""
@@ -2560,7 +2656,10 @@ class Hasher:
                 tn = CTORS[h]
                 cidx = sorted(TYPES[tn]).index(str(h))
                 head = f"ctor:{type_hashes()[tn]}.{cidx}"
-            elif h in getattr(self.mod, "externs", {}): head = f"ffi:{self.mod.externs[h].rust_path}"
+            elif h in getattr(self.mod, "externs", {}):
+                ex = self.mod.externs[h]
+                head = (f"ffi:{ex.rust_path}" if ex.c is None else  # ToDo P2-6: a C symbol and its ABI
+                        f"ffi:c:{ex.c['lib']}:{ex.c['sym']}:{','.join(ex.c['kinds'])}:{ex.c['ret']}")
             elif h == me: head = "@self"
             else:
                 hh = self.h(h)
@@ -2725,10 +2824,26 @@ def prop_test(mod, fn, n=300, seed=0, quiet=False):
     return res
 
 
+def ffi_runnable(mod, fn):
+    """ToDo P2-6: every extern `fn` can reach is bound to C, so the interpreter can run it."""
+    seen, todo = set(), [fn]
+    while todo:
+        f = todo.pop()
+        for k, m in fn_refs(f):
+            if k != "fn" or m in seen: continue
+            seen.add(m)
+            if m in getattr(mod, "externs", {}):
+                if getattr(mod.externs[m], "c", None) is None: return False
+            elif m in mod.fns:
+                todo.append(mod.fns[m])
+    return True
+
+
 def _prop_test(mod, fn, n, seed):
     if getattr(fn, "type_params", None):
         return {"fn": fn.name, "status": "skipped", "reason": "generic: tested through its concrete instantiations"}
-    if fn.effects & {"io", "ffi"}: return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
+    if "io" in fn.effects or ("ffi" in fn.effects and not ffi_runnable(mod, fn)):
+        return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
     if any(has_fn(t) for _, t in fn.params):  # ToDo P1-4 part 2: no generator for function values
         return {"fn": fn.name, "status": "skipped", "reason": "takes a function: tested through its callers"}
     rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()

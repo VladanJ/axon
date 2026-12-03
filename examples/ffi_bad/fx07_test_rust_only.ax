@@ -1,0 +1,4 @@
+; expect: E_EFFECT  (a test calling a Rust-only extern cannot run in the interpreter)
+(module fx07)
+(extern fib (params (n Int)) (returns Int) (rust "crate::ax_fib"))
+(test t (= (fib 3) 2))

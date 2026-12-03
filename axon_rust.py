@@ -768,8 +768,9 @@ class RustGen:
             if not params: return f"{tn}::{local}", ret
             args = [f"Rc::new({a})" if is_boxed(pt) else a for a, (_, pt) in zip(args, params)]
             return f"{tn}::{local}(" + ", ".join(args) + ")", ret
-        if h in self.mod.externs:
-            return f"{self.mod.externs[h].rust_path}(" + ", ".join(args) + ")", ret
+        if h in self.mod.externs:  # ToDo P2-6: a C extern is called through its generated wrapper
+            ex = self.mod.externs[h]
+            return f"{ex.rust_path or 'crate::' + ident(h)}(" + ", ".join(args) + ")", ret
         hh = str(h)
         if "." in hh:
             m, _, f = hh.partition(".")
@@ -1065,6 +1066,42 @@ class RustGen:
         out.append("}\n")
         return "\n".join(out)
 
+    def emit_c_extern(self, ex):
+        """ToDo P2-6: a C extern becomes a #[link] declaration plus a safe wrapper with the same
+        marshalling as the interpreter (bytes `as u8`, scalars `as` casts) and the same contracts."""
+        c = ex.c
+        ct = {"long": "std::os::raw::c_long", "int": "std::os::raw::c_int", "ulong": "std::os::raw::c_ulong",
+              "uint": "std::os::raw::c_uint", "double": "f64"}
+        cargs, call, pre = [], [], []
+        for i, ((p, t), k) in enumerate(zip(ex.params, c["kinds"])):
+            if k == "bytes":
+                cargs += [f"a{i}: *const u8", f"a{i}_len: std::os::raw::c_uint"]
+                pre.append(f"let __b{i}: Vec<u8> = " + (f"{ident(p)}.as_bytes().to_vec();" if t == "Str" else
+                                                        f"{ident(p)}.iter().map(|x| *x as u8).collect();"))
+                call += [f"__b{i}.as_ptr()", f"__b{i}.len() as std::os::raw::c_uint"]
+            else:
+                cargs.append(f"a{i}: {ct[k]}")
+                call.append(f"{ident(p)} as {ct[k]}")
+        env = dict(ex.params)
+        reqs = "".join(f"    ax_check!({self.emit(r, env, set())[0]}, "
+                       f"{rstr(f'precondition of {ex.name} violated (caller is to blame): ' + show(r))});\n"
+                       for r in ex.requires)
+        env_r = {**env, "result": ex.ret}
+        ens = "".join(f"    ax_check!({self.emit(r, env_r, set())[0]}, "
+                      f"{rstr(f'postcondition of {ex.name} violated: ' + show(r))});\n" for r in ex.ensures)
+        ret = rty(ex.ret)
+        conv = f"__r as {ret}" if ex.ret in ("Int", "U64") else "__r"
+        if ex.ret == "Int" and c["ret"] == "ulong":
+            conv = 'i64::try_from(__r as u64).expect("the C result does not fit in Int")'
+        sig = ", ".join(f"{ident(p)}: {rty(t)}" for p, t in ex.params)
+        return (f"#[link(name = {rstr(c['lib'])})]\nextern \"C\" {{ #[link_name = {rstr(c['sym'])}] "
+                f"fn ax_c_{ident(ex.name)}({', '.join(cargs)}) -> {ct[c['ret']]}; }}\n"
+                f"/// Axon extern `{ex.name}`: C `{c['sym']}` from lib{c['lib']} (ToDo P2-6)\n"
+                f"pub fn {ident(ex.name)}({sig}) -> {ret} {{\n{reqs}"
+                + "".join(f"    {x}\n" for x in pre)
+                + f"    let __r = unsafe {{ ax_c_{ident(ex.name)}({', '.join(call)}) }};\n"
+                f"    let result: {ret} = {conv};\n{ens}    result\n}}\n")
+
     def reach_fns(self, e):
         """All user functions transitively reachable from expression e (including via bodies)."""
         seen, todo = set(), [e]
@@ -1130,6 +1167,8 @@ class RustGen:
             parts += body
             parts.append("}\n")
         parts += [self.emit_fn(fn) for fn in self.mod.fns.values() if fn_mod.get(fn.name) == ""]
+        parts += [self.emit_c_extern(ex) for ex in getattr(self.mod, "externs", {}).values()
+                  if getattr(ex, "c", None) is not None]
         parts.append(self.emit_tests())
         return "\n".join(parts)
 

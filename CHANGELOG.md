@@ -4,6 +4,52 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.82: FFI that works in both backends (ToDo P2-6)
+
+Until v0.81 an `extern` named a Rust function, so code calling it could not run, be tested, be
+property-tested or be proved in the interpreter (`E_FFI`).
+
+- **C externs.** `(extern NAME (params ...) (returns T) (requires ...) (ensures ...) (c "symbol"
+  "library" (ARG-KIND...) RET-KIND))`.
+  - Argument kinds: `long`/`int` (Int), `ulong`/`uint` (Int or U64), `double` (Float), and
+    `bytes` (a `List<Int>` as `x & 0xff` bytes, or a `Str` as UTF-8), which passes a pointer
+    and its length.
+  - Interpreter: `ctypes`. The library is located with `ctypes.util.find_library` and the
+    symbol resolved **at load time**.
+  - Rust: a `#[link(name = …)] extern "C"` block plus a safe wrapper with the same marshalling
+    (`as u8`, `as` casts) and the same contracts.
+  - The extern's `requires`/`ensures` are type-checked and checked at the boundary in both
+    backends.
+  - The `ffi` effect stays explicit in every caller. Functions and tests whose externs are all
+    C-bound are property-tested and difftested like pure ones (`ffi_runnable`); Rust-only
+    externs keep the old rules.
+  - The hasher identifies a C extern by library, symbol and ABI.
+- **Proof** (`examples/ffi_zlib.ax`): zlib's `crc32` is bound and compared with the pure Axon
+  CRC-32 of `examples/checksum.axs` (now `pub fn crc32`; `pub` is not hashed).
+  - `crc_zlib`'s `ensures` is `result == checksum.crc32(bytes)`; `crc_concat` checks zlib's
+    running checksum against `checksum.crc32(a ++ b)`.
+  - `axon.py test`: 12/12 unit tests. The property test runs 300 cases each for `crc_zlib` and
+    `crc_concat` against the Axon implementation: 0 counterexamples.
+  - `cargo test`: 12/12, linked against libz.
+  - `tools/difftest.py examples/ffi_zlib.ax 100`: 1,329 cases (100 each for `crc_zlib` and
+    `crc_concat`), interpreter (ctypes) vs Rust (linked), 0 mismatches.
+  - **Negative control:** bound to zlib's `adler32` (same C signature), both functions get
+    counterexamples and 3 unit tests fail. difftest still agrees, rightly: both backends call
+    the same wrong symbol.
+- **Load-time errors** (`examples/ffi_bad/`, 7 cases in `tools/check_must_not.py`, which now
+  holds 38 cases):
+  - `E_FFI`: missing library (`cannot find the C library 'no_such_axon_lib'`), missing symbol,
+    a Str parameter passed as `long`, kind count, result type, unknown kind.
+  - `E_EFFECT`: a test calling a Rust-only extern.
+- **Gate:** `toolkit.axs` is difftested again; its exclusion as "hanging" was stale (it
+  completes in ~2.5 minutes). CI installs `zlib1g-dev` for the full gate's cargo builds.
+  - Quick gate on z3 5.4.1: **OK: all steps green in 532.2 s** (test 54/58; `no_internal` 290;
+    `must_not` 38/38; replay 55/55).
+  - G5: all 782 hashes of v0.81 are unchanged.
+  - G8: `axon.py test` JSON identical to v0.81 for every example except the new one
+    (`prove_soundness`, `tail_calls` and `toolkit` were not rerun for this comparison: FFI does
+    not touch them, and they take minutes).
+
 ## v0.81: self tail calls in constant stack; `_flat` without copies; `bench/perf.py` (ToDo P2-5, part)
 
 - **Self tail calls** (both backends). A call of the function itself in tail position (through

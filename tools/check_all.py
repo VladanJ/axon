@@ -56,8 +56,9 @@ def transpilable():
     return [p for p in examples() if os.path.basename(p) != "buggy.ax"]
 
 
-# Examples whose difftest hangs on an exponential function (fib) — the P2-5 slowness, not yet fixed.
-DIFFTEST_EXCLUDE = ("ffi.ax", "toolkit.axs")
+# ffi.ax calls a Rust-only extern (the interpreter cannot run it). toolkit.axs was excluded as
+# "hanging"; it completes (3,050 cases, ~2.5 minutes), so it is difftested again since v0.82.
+DIFFTEST_EXCLUDE = ("ffi.ax",)
 
 
 def difftest_list():

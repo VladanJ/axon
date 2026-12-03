@@ -1,0 +1,34 @@
+; ToDo P2-6 (v0.82): FFI that works in BOTH backends. The extern binds zlib's C function
+;   uLong crc32(uLong crc, const Bytef *buf, uInt len)
+; with (c SYMBOL LIBRARY (ARG-KIND...) RET-KIND): `ulong` takes `crc`, `bytes` passes the byte list
+; as a pointer and its length. The interpreter calls it through ctypes, compiled Rust through a
+; #[link(name = "z")] block; both check the extern's contracts at the boundary. Calling it is the
+; `ffi` effect, declared by every caller. crc_zlib's ensures compares every result with the pure
+; Axon implementation in checksum.axs, so the property tester (and difftest, interpreter vs Rust)
+; checks the two implementations against each other.
+(module ffi_zlib)
+(import checksum)
+
+(extern zlib_crc32
+  (params (crc Int) (bytes (List Int)))
+  (returns Int)
+  (requires (and (>= crc 0) (<= crc 4294967295)) (all bytes (lambda (b) (and (>= b 0) (<= b 255)))))
+  (ensures (and (>= result 0) (<= result 4294967295)))
+  (c "crc32" "z" (ulong bytes) ulong))
+
+(fn crc_zlib (params (bytes (List Int))) (returns Int) (effects ffi)
+  (requires (all bytes (lambda (b) (and (>= b 0) (<= b 255)))))
+  (ensures (= result (checksum.crc32 bytes)))
+  (body (zlib_crc32 0 bytes)))
+
+; zlib's crc32 continues a running checksum: crc(a ++ b) = crc32(crc(a), b)
+(fn crc_concat (params (a (List Int)) (b (List Int))) (returns Int) (effects ffi)
+  (requires (all a (lambda (x) (and (>= x 0) (<= x 255)))) (all b (lambda (x) (and (>= x 0) (<= x 255)))))
+  (ensures (= result (checksum.crc32 (cat a b))))
+  (body (zlib_crc32 (zlib_crc32 0 a) b)))
+
+(test empty (= (crc_zlib (nil Int)) 0))
+(test hello (= (crc_zlib (codes "hello")) 907060870))
+(test fox (= (crc_zlib (codes "The quick brown fox jumps over the lazy dog")) 1095738169))
+(test running (= (crc_concat (codes "hel") (codes "lo")) 907060870))
+(test bad_byte (fails E_REQUIRES (crc_zlib (list 1 256))))

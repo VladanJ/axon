@@ -18,6 +18,8 @@
 (type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
 (fn NAME CLAUSE...)
 (extern NAME (params ...) (returns T) (rust "path::to::fn"))   ; foreign Rust function, see §5
+(extern NAME (params ...) (returns T) [(requires ...)] [(ensures ...)]
+        (c "symbol" "library" (ARG-KIND...) RET-KIND))           ; foreign C function, both backends (v0.82)
 (test NAME EXPR)                        ; EXPR : Bool, no io
 ```
 
@@ -258,7 +260,13 @@ It is a warning rather than an error because the author of a module wrote both t
 
 Effects: `io`, `fail`, `ffi`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
 
-`ffi` is contributed by calling an `(extern ...)` (a foreign Rust function declared with a `(rust "path")`). FFI functions type-check and compile to Rust, but cannot run in the interpreter (`E_FFI`).
+`ffi` is contributed by calling an `(extern ...)`. A foreign **Rust** function, declared with `(rust "path")`, type-checks and compiles to Rust but cannot run in the interpreter (`E_FFI`).
+
+A foreign **C** function (v0.82, ToDo P2-6), declared with `(c "symbol" "library" (ARG-KIND...) RET-KIND)`, runs in both backends: the interpreter calls it through `ctypes`, compiled Rust through a `#[link(name = "library")]` block and a generated wrapper.
+- **Argument kinds** take the extern's parameters in order: `long`/`int` (Int), `ulong`/`uint` (Int or U64), `double` (Float), and `bytes` (a `List<Int>`, passed as `x & 0xff` bytes, or a `Str`, as UTF-8), which passes a pointer and its length (`unsigned int`). The result kind is one of the scalar kinds.
+- **Load-time errors** (`E_FFI`): the library or the symbol is not found, or the kinds do not match the parameter or result types.
+- **Contracts:** the extern's `(requires ...)` and `(ensures ...)` are checked at the boundary in both backends.
+- **Effects:** `ffi` stays explicit in every caller. A function or test whose externs are all C-bound is property-tested and difftested like a pure one.
 
 `fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
 

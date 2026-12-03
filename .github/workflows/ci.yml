@@ -76,8 +76,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install z3
-        run: python3 -m pip install "z3-solver==5.4.1.0"
+      - name: Install z3 and zlib (examples/ffi_zlib.ax links libz, ToDo P2-6)
+        run: |
+          python3 -m pip install "z3-solver==5.4.1.0"
+          sudo apt-get install -y --no-install-recommends zlib1g-dev
       - name: Show environment
         run: |
           python3 --version

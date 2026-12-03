@@ -3,7 +3,7 @@
 module checksum
 
 // ---- CRC-32 (reflected, polynomial 0xEDB88320, init/final ~0) ----
-fn crc32(bytes: List<Int>) -> Int { crc32_acc(bytes, 0, 0xffffffff) }
+pub fn crc32(bytes: List<Int>) -> Int { crc32_acc(bytes, 0, 0xffffffff) }
 
 fn crc32_acc(bytes: List<Int>, i: Int, crc: Int) -> Int {
     if i >= bytes.len() { (~crc) & 0xffffffff }

@@ -1,0 +1,3 @@
+; expect: E_FFI  (the C library does not exist)
+(module fx01)
+(extern crc (params (crc Int) (bytes (List Int))) (returns Int) (c "crc32" "no_such_axon_lib" (ulong bytes) ulong))

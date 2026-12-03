@@ -7,7 +7,8 @@ A case file starts with `// expect: E_CODE  (why)` (surface) or `; expect: E_COD
 The case passes iff loading + checking it reports exactly that code first (a load-time error
 counts). A case that checks cleanly, reports another code, or crashes fails the suite.
 
-usage: python3 tools/check_must_not.py [DIR...]   (default: examples/fn_bad examples/constraint_bad)
+usage: python3 tools/check_must_not.py [DIR...]   (default: examples/fn_bad examples/constraint_bad
+       examples/ffi_bad)
 exit 0 iff every case produced its expected code.
 """
 import glob, json, os, re, sys
@@ -16,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import axon as A  # noqa: E402
 
-DEFAULT = ["examples/fn_bad", "examples/constraint_bad"]
+DEFAULT = ["examples/fn_bad", "examples/constraint_bad", "examples/ffi_bad"]
 
 
 def expected(path):
