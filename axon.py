@@ -3102,7 +3102,7 @@ def _domain_bounds(fn, budget=200_000):
     return out, total
 
 
-def _smt_or_legacy(fn, mod):
+def _smt_or_legacy(fn, mod, proved=None):
     """Primary: the SMT backend (`z3`). The hand-written symbolic/inductive/ordered provers are
     kept only as a refutation cross-check: they may report "refuted" only with a counterexample
     confirmed by the interpreter replay, and they may NEVER be the only reason for "proved"
@@ -3110,7 +3110,7 @@ def _smt_or_legacy(fn, mod):
     import axon_smt
     if axon_smt.z3 is not None:
         try:
-            status, cex = axon_smt.z3_prove(fn, mod)
+            status, cex = axon_smt.z3_prove(fn, mod, proved=proved)
         except Exception as e:
             return "unbounded", f"internal: smt error: {type(e).__name__}: {e}", None
         if status in ("proved", "refuted"):
@@ -3141,6 +3141,29 @@ def prove(mod, names, budget=200_000):
     if ck.errors:
         return {"ok": False, "errors": ck.errors}
     results = []
+    # ToDo R5: prove callees before callers — a caller may assume a callee's contract only if the
+    # callee is already proved. Mutual recursion (a cycle of length > 1) stays unknown.
+    calls, _callers = call_graph(mod)
+    smt_status, visiting = {}, set()
+
+    def deps_status(name):
+        """(status, cex, how) of the fn after its callees have been decided; memoized."""
+        if name in smt_status:
+            return smt_status[name]
+        if name in visiting:  # a cycle: both fns stay unknown
+            return "unbounded", f"mutual recursion with {name}", None
+        visiting.add(name)
+        proved_callees = set()
+        for callee in sorted(calls.get(name, ()) - {name}):
+            st, cex, _ = deps_status(callee)
+            if st == "proved":
+                proved_callees.add(callee)
+        visiting.discard(name)
+        fn = mod.fns[name]
+        st, cex, how = _smt_or_legacy(fn, mod, proved=proved_callees)
+        smt_status[name] = (st, cex, how)
+        return st, cex, how
+
     for name in names:
         fn = mod.fns[name]
         if fn.effects & {"io", "ffi"} or name not in good or not (fn.requires or fn.ensures):
@@ -3154,7 +3177,7 @@ def prove(mod, names, budget=200_000):
                             "fix": f"the domain has {total} cases; narrow it or raise the budget"})
             continue
         if bounds is None:
-            status, cex, how = _smt_or_legacy(fn, mod)
+            status, cex, how = deps_status(name)
             if status == "proved":
                 results.append({"fn": name, "status": "proved", how: True,
                                 "cases": "all inputs"})

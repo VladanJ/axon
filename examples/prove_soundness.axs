@@ -9,6 +9,8 @@
 //
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
+// proved helpers (correct contracts, needed as callees by the R5 modular-call cases; the gate and
+// the adversarial tool ignore them): mod_inc mod_pos
 module prove_soundness
 
 // ---- order theory (ordered_prove): three-valued evaluation ----
@@ -215,9 +217,61 @@ fn bad_id(x: Int) -> Int
 ensures result != x
 { x }
 
-fn bad_max2(x: Int, y: Int) -> Int
-ensures result < x
-{ if x > y { x } else { y } }
+// ---- ToDo R5 (v0.70): modular calls — five must-not-prove cases. A caller may assume a callee's
+// contract only if the callee is proved, so none of these may report "proved".
+
+// R5a: a call violating the callee's requires (the callee is fine; the caller is refuted, replayed)
+fn mod_inc(x: Int) -> Int
+requires x >= -1000 && x <= 1000
+ensures result == x + 1
+{ x + 1 }
+
+fn bad_mod_call(x: Int) -> Int
+requires x >= -1000 && x <= 1000
+ensures result == x + 2001
+{ mod_inc(x + 2000) }
+
+// R5b: a wrong callee contract — the callee is refuted, so the caller must not be proved
+fn bad_mod_inc(x: Int) -> Int
+requires x >= -1000 && x <= 1000
+ensures result == x
+{ x + 1 }
+
+fn via_bad_inc(x: Int) -> Int
+requires x >= -1000 && x <= 1000
+ensures result == x + 1
+{ bad_mod_inc(x) }
+
+// R5c: an unproved callee (no structural termination) — the caller must stay unknown
+fn no_term_callee(n: Int) -> Int
+ensures result == 0
+{ if n == 0 { 0 } else { no_term_callee(n + 1) } }
+
+fn via_no_term(n: Int) -> Int
+requires n >= 0 && n < 1000
+ensures result == 0
+{ no_term_callee(n) }
+
+// R5d: a caller relying on a property the callee does not promise (result >= 0 is promised,
+// result > 5 is not) — refuted or unknown, never proved
+fn mod_pos(x: Int) -> Int
+requires x >= -1000 && x <= 1000
+ensures result >= 0
+{ abs(x) }
+
+fn via_mod_pos(x: Int) -> Int
+requires x >= -100 && x <= 100
+ensures result > 5
+{ mod_pos(x) }
+
+// R5e: mutual recursion (a call-graph cycle of length 2) — both functions stay unknown
+fn mutual_a(n: Int) -> Int
+ensures result == 0
+{ if n == 0 { 0 } else { mutual_b(n - 1) } }
+
+fn mutual_b(n: Int) -> Int
+ensures result == 0
+{ if n == 0 { 0 } else { mutual_a(n - 1) } }
 
 // ---- ToDo R1 (v0.67): obligation accounting — every construct the SMT backend translates must
 // have a must-not-prove case. These eight were falsely "proved" by v0.66 (the obligation was

@@ -19,7 +19,7 @@ required to have zero "proved" functions.
 
 usage: python3 tools/adversarial.py [--seeds N] [--cases N] [FILE...]   (default: all examples)
 """
-import sys, os, glob, json, argparse
+import sys, os, glob, json, argparse, re
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import axon as A
 
@@ -50,7 +50,11 @@ def main(argv):
         for r in res["functions"]:
             if r["status"] != "proved":
                 continue
-            if adversarial:
+            helpers = set()
+            with open(path) as fh:
+                m = re.search(r"// proved helpers[^:]*: (.*)", fh.read())
+                helpers = set(m.group(1).split()) if m else set()
+            if adversarial and r["fn"] not in helpers:
                 violations.append({"file": base, "fn": r["fn"],
                                    "reason": "must-not-prove file proved a function"})
                 continue

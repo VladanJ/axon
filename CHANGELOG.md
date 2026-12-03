@@ -4,6 +4,38 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.70: modular calls in the SMT backend (ToDo R5)
+
+P0-1 required "calls are modular: at a call site, prove the callee's `requires`, then assume its
+`ensures`" — v0.63 never implemented it, so any call to another function made `prove` answer
+unknown and only leaf functions could be proved. Now the SMT backend translates a call `g(a₁, …, aₙ)`
+to a proved, pure, non-generic callee as: the translated arguments (their obligations verified),
+the callee's `requires[params := args]` as obligations, and a fresh constant of the callee's return
+sort with the callee's `ensures` (plus i64 bounds for an Int result) as assumptions — threaded
+through every path, loop clause, and induction step.
+
+- **Soundness (the dependency order).** `prove` proves callees before callers (reverse topological
+  order of the call graph); a caller may assume a callee's contract only if the callee is proved —
+  otherwise it reports `unknown` with `relies on unproved g`. A call-graph cycle of length > 1
+  (mutual recursion) stays unknown; self-recursion keeps the structural-induction rule; a callee
+  without `ensures` contributes only its `requires`; a generic callee stays unknown, so its callers
+  do too.
+- **Proofs.** `examples/prove_modular.axs` (+ the imported `examples/prove_modular_util.axs`):
+  **18/18 proved** — 13 callers proved through callee contracts (sum2/sum3, clamp via max2/min2,
+  double_add, len_sum, joined, is_not_succ, …), including three **cross-module** callers
+  (`inc_twice`, `twice_double`, `abs_is_nonneg` via `prove_modular_util`). Five new must-not-prove
+  cases in `prove_soundness.axs` (R5a–e): a call violating the callee's `requires` (refuted,
+  replayed), a wrong callee contract (callee refuted, caller unproved), an unproved callee
+  (caller unknown), a caller relying on a property the callee does not promise (refuted), mutual
+  recursion (unknown) — all never proved. The suite now declares its correctly-proved *helpers* in
+  a header line that the gate and `tools/adversarial.py` honor.
+- **Fuzzer extended with calls** (the R2 promise): 30% of generated modules contain a helper `g`
+  with a true contract that `f` sometimes calls; the fuzzer proves `g` first and passes it as the
+  proved set. `--quick --seed 42`: 0 violations, 0 errors (28 proved through the helper contract).
+- **Regression checks:** `prove_complete.axs` still 29 proved; `prove_soundness.axs` 0 proved
+  non-helpers (2 declared helpers proved); `tools/prove_mutants.py` 0 violations over 2,952
+  mutants (604 refutable); full quick gate green in 238.6 s.
+
 ## v0.69: `prove` never crashes because of z3, and never falsely proves without it (ToDo R3, R4)
 
 Without z3, `prove` crashed with `E_INTERNAL` on 28 example files, and with z3 4.8.12 (Ubuntu's

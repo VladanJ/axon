@@ -85,6 +85,8 @@ class SMT:
         self.assume = []
         self.unsupported = None
         self.names = 0
+        self.proved = set()   # (ToDo R5) functions already proved — their contracts may be assumed
+        self.call_assume = []  # (ToDo R5) ensures of proved callees, per call site, per path
 
     def fresh(self, sort, tag):
         self.names += 1
@@ -212,6 +214,8 @@ class SMT:
             return r
         if h in CMP and len(e) == 3:
             return self.bool(e)  # comparisons are Bool-valued (body-level `x == y`, `s == "x"`, ...)
+        if h in ("not", "and", "or"):
+            return self.bool(e)  # Bool connectives in body position (v0.70, ToDo R5)
         if h == "+" and len(e) == 3:
             a = self.val(e[1]); b = self.val(e[2])
             if a is None or b is None: return None
@@ -320,7 +324,68 @@ class SMT:
             if z3.is_bv(a):
                 return {"&": a & b, "|": a | b, "^": a ^ b}[h]
             return None
+        if h in self.mod.fns:
+            return self.call_val(h, e)
         return None
+
+    def call_val(self, h, e):
+        """A modular call (ToDo R5): translate the arguments (their obligations are verified by the
+        caller's slicing), add the callee's `requires[params := args]` as obligations, and return a
+        fresh constant of the callee's return sort with the callee's `ensures` as assumptions (plus
+        the i64 bounds for an Int result). Only proved, pure, non-generic callees may be assumed."""
+        callee = self.mod.fns[str(h)]
+        if getattr(callee, "type_params", []):
+            self.unsupported = f"generic callee {h} (generic functions are never proved)"
+            return None
+        if getattr(callee, "effects", None):
+            self.unsupported = f"effectful callee {h}"
+            return None
+        if str(h) not in self.proved:
+            self.unsupported = f"relies on unproved {h}"
+            return None
+        ret_s = self.sort(A.subst(self.inst, callee.ret))
+        if ret_s is None:
+            self.unsupported = f"unsupported callee return type of {h}"
+            return None
+        if len(e) - 1 != len(callee.params):
+            self.unsupported = f"callee arity mismatch at {h}"
+            return None
+        avs = [self.val(x) for x in e[1:]]
+        if any(v is None for v in avs):
+            return None
+        saved = dict(self.env)
+        for (n, _), v in zip(callee.params, avs):
+            self.env[n] = v
+        ok = True
+        for r in callee.requires:
+            rz = self.bool(r)
+            if rz is None:
+                ok = False
+                break
+            self.obligation(rz, f"{h}: requires")
+        self.env.clear(); self.env.update(saved)
+        if not ok:
+            self.unsupported = f"unsupported callee requires of {h}"
+            return None
+        r = self.fresh(ret_s, f"call.{h}")
+        if ret_s == z3.IntSort():
+            self.call_assume.append(z3.And(I64_LO <= r, r <= I64_HI))
+        if callee.ensures:
+            saved = dict(self.env)
+            for (n, _), v in zip(callee.params, avs):
+                self.env[n] = v
+            self.env["result"] = r
+            for en in callee.ensures:
+                enz = self.bool(en)
+                if enz is None:
+                    ok = False
+                    break
+                self.call_assume.append(enz)
+            self.env.clear(); self.env.update(saved)
+            if not ok:
+                self.unsupported = f"unsupported callee ensures of {h}"
+                return None
+        return r
 
     def _trunc(self, a, b):
         """Axon quot/rem: truncation toward zero. Returns (q, r)."""
@@ -519,19 +584,21 @@ def _gate(st, cex, fn, mod):
     return "unknown", "counterexample did not fail on replay (spurious or unreachable state)"
 
 
-def _verify(smt, ctx, obls, ensures, timeout):
+def _verify(smt, ctx, obls, ensures, timeout, assume=()):
     """ctx/obls/ensures: lists of z3 bools / obligation entries. Ensures have `result` substituted.
+    `assume` holds the proved callees' ensures (ToDo R5) — part of every check's context.
     Every obligation entry in `obls` is marked discharged only when it is proved (ToDo R1):
     a proved result with an undischarged obligation is a prover bug and becomes `internal:`."""
+    ctx2 = [*ctx, *assume]
     for o in obls:
         cond = o["cond"] if isinstance(o, dict) else o
-        r, cex = _solve_refute(smt, [*ctx, z3.Not(cond)], timeout)
+        r, cex = _solve_refute(smt, [*ctx2, z3.Not(cond)], timeout)
         if r == "refuted": return "refuted", cex
         if r == "unknown": return "unknown", cex or "solver timeout on an obligation"
         if isinstance(o, dict):
             o["discharged"] = True
     for en in ensures:
-        r, cex = _solve_refute(smt, [*ctx, *(o["cond"] if isinstance(o, dict) else o for o in obls),
+        r, cex = _solve_refute(smt, [*ctx2, *(o["cond"] if isinstance(o, dict) else o for o in obls),
                                      z3.Not(en)], timeout)
         if r == "refuted": return "refuted", cex
         if r == "unknown": return "unknown", cex or "solver timeout on an ensures"
@@ -609,8 +676,10 @@ def _scan_strs(e, out):
             _scan_strs(x, out)
 
 
-def z3_prove(fn, mod, timeout=5):
-    """Return ("proved", None), ("refuted", cex dict), or ("unknown", reason)."""
+def z3_prove(fn, mod, timeout=5, proved=None):
+    """Return ("proved", None), ("refuted", cex dict), or ("unknown", reason).
+    `proved` (ToDo R5): the set of already-proved functions whose contracts may be assumed at
+    call sites; any call to a function outside it answers unknown ("relies on unproved g")."""
     if z3 is None:
         return "unknown", Z3_REASON or "z3 not installed"
     # SMT-LIB strings only hold code points up to 0x2FFFF; Python strings go to 0x10FFFF. A literal
@@ -621,6 +690,7 @@ def z3_prove(fn, mod, timeout=5):
         if any(ord(ch) >= 0x20000 for s in lits for ch in s):
             return "unknown", "string literal above the SMT-LIB character range (code point >= 0x20000)"
     smt = SMT(fn, mod)
+    smt.proved = set(proved or ())
     ret = A.subst(smt.inst, fn.ret)
     if ret not in ("Int", "Bool", "Str", "U64", "Float") or not fn.ensures:
         return "unknown", "unsupported return type or no ensures"
@@ -650,41 +720,50 @@ def _z3_body(fn, mod, smt, timeout):
     reqz = z3.And(*req) if req else z3.BoolVal(True)
     for steps, res_expr in smt._paths(fn.body):
         # every path condition's obligations are verified under its own prefix (ToDo R1)
-        pc = []
+        pc, pc_assume = [], []
         for prefix, c_expr, pol in steps:
             obl_c = len(smt.obl)
+            as_c = len(smt.call_assume)
             cz = smt.bool(c_expr)
             if cz is None:
-                return "unknown", "unsupported path condition"
-            st, cex = _verify(smt, [reqz, *pc], smt.obl[obl_c:], [], timeout)
+                return "unknown", smt.unsupported or "unsupported path condition"
+            st, cex = _verify(smt, [reqz, *pc], smt.obl[obl_c:], [], timeout,
+                              assume=[*pc_assume, *smt.call_assume[as_c:]])
             if st != "proved":
                 return st, cex
             pc.append(cz if pol else z3.Not(cz))
+            pc_assume += smt.call_assume[as_c:]
         # peel `let` bindings off the result expression (loops live under them)
         lets, core = [], res_expr
         while isinstance(core, list) and core and core[0] == "let" and len(core) == 4:
             lets.append((core[1], core[2])); core = core[3]
         if isinstance(core, list) and core and core[0] == "loop":
-            st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc])
+            st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc],
+                               assume=pc_assume)
             if st != "proved":
                 return st, cex
             continue
         obl1 = len(smt.obl)
+        as1 = len(smt.call_assume)
         for c in smt.nan_obl:  # the contract must imply non-NaN Float inputs
             smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
         rv = smt.val(res_expr)
         if rv is None:
-            return "unknown", "unsupported body expression"
+            return "unknown", smt.unsupported or "unsupported body expression"
         obls = smt.obl[obl1:]
+        assumes = smt.call_assume[as1:]
         saved = smt.env.get("result"); smt.env["result"] = rv
         obl_ens = len(smt.obl)
+        as_ens = len(smt.call_assume)
         ens = [smt.bool(en) for en in fn.ensures]
         ens_obls = smt.obl[obl_ens:]  # evaluating an ensures can raise, too (ToDo R1)
+        ens_assume = smt.call_assume[as_ens:]
         if saved is None: smt.env.pop("result", None)
         else: smt.env["result"] = saved
         if any(en is None for en in ens):
-            return "unknown", "unsupported ensures"
-        status, cex = _verify(smt, [reqz, *pc], obls + ens_obls, ens, timeout)
+            return "unknown", smt.unsupported or "unsupported ensures"
+        status, cex = _verify(smt, [reqz, *pc], obls + ens_obls, ens, timeout,
+                              assume=[*pc_assume, *assumes, *ens_assume])
         if status != "proved":
             return status, cex
     return "proved", None
@@ -706,22 +785,27 @@ def _decrease(fn, cond, step):
     return None
 
 
-def _z3_loop(fn, mod, smt, timeout, lets, node, ctx):
+def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     """Verify a `(loop ...)` result expression under the path context `ctx` (list of z3 bools).
+    `assume` carries the proved callees' ensures from outside the loop (ToDo R5).
 
     Every check is universal over an arbitrary iteration state V (fresh consts), so it covers all
     reachable states: initiation (the interpreter checks invariants at iteration 0), the obligations
     of the invariant/until/measure/next/result expressions, preservation, termination, and the exit
     ensures. A loop without `invariant` clauses can still be refuted (exit check over all states)
     but not proved, mirroring the interpreter's own guarantees."""
+    asms = list(assume)
     for n, e in lets:
         obl_let = len(smt.obl)
+        as_let = len(smt.call_assume)
         v = smt.val(e)
         if v is None:
-            return "unknown", "unsupported let binding before loop"
-        st, cex = _verify(smt, ctx, smt.obl[obl_let:], [], timeout)  # ToDo R1: let obligations
+            return "unknown", smt.unsupported or "unsupported let binding before loop"
+        st, cex = _verify(smt, ctx, smt.obl[obl_let:], [], timeout,  # ToDo R1: let obligations
+                          assume=asms + smt.call_assume[as_let:])
         if st != "proved":
             return st, cex
+        asms += smt.call_assume[as_let:]
         smt.env[n] = v
     lvars, cl = A.loop_parts(node, "")
     names = [n for n, _, _, _ in lvars]
@@ -744,107 +828,131 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx):
 
     # ---- initiation (the interpreter checks invariants at iteration 0) ----
     obl0 = len(smt.obl)
+    as0 = len(smt.call_assume)
     for c in smt.nan_obl:  # the contract must imply non-NaN Float inputs
         smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
     inits = {}
     for (n, t, init, _) in lvars:
         iv = smt.val(init)
         if iv is None:
-            return "unknown", "unsupported loop init"
+            return "unknown", smt.unsupported or "unsupported loop init"
         inits[n] = iv
     init_obls = smt.obl[obl0:]
+    asms += smt.call_assume[as0:]
     saved0 = set_vars(inits)
     obl_inv0 = len(smt.obl)
+    as_inv0 = len(smt.call_assume)
     inv0 = [smt.bool(x) for x in invs]
     inv0_obls = smt.obl[obl_inv0:]  # ToDo R1: evaluating the invariant at iteration 0 can raise, too
     restore(saved0)
     if any(x is None for x in inv0):
-        return "unknown", "unsupported invariant"
-    st, cex = _verify(smt, ctx, init_obls + inv0_obls, inv0, timeout)
+        return "unknown", smt.unsupported or "unsupported invariant"
+    st, cex = _verify(smt, ctx, init_obls + inv0_obls, inv0, timeout,
+                      assume=asms + smt.call_assume[as_inv0:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as_inv0:]
     # ---- arbitrary iteration state V (fresh consts: "for all states") ----
     vc = {n: smt.fresh(iv.sort(), "lv") for n, iv in inits.items()}
     # loop variables are i64 values in the interpreter; bound the arbitrary state the same way
     vb = [z3.And(I64_LO <= v, v <= I64_HI) for v in vc.values() if z3.is_int(v)]
     saved1 = set_vars(vc)
     obl1 = len(smt.obl)
+    as1 = len(smt.call_assume)
     invV = [smt.bool(x) for x in invs]
     obl_inv = smt.obl[obl1:]
     if any(x is None for x in invV):
-        return "unknown", "unsupported invariant"
-    inv_ctx = [*ctx, *invV, *vb]
-    st, cex = _verify(smt, inv_ctx, obl_inv, [], timeout)
+        return "unknown", smt.unsupported or "unsupported invariant"
+    inv_ctx = [*ctx, *invV, *vb, *asms, *smt.call_assume[as1:]]
+    st, cex = _verify(smt, [*ctx, *invV, *vb], obl_inv, [], timeout,
+                      assume=asms + smt.call_assume[as1:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as1:]
     obl2 = len(smt.obl)
+    as2 = len(smt.call_assume)
     un = smt.bool(until)
     obl_until = smt.obl[obl2:]
     if un is None:
-        return "unknown", "unsupported until"
-    st, cex = _verify(smt, inv_ctx, obl_until, [], timeout)
+        return "unknown", smt.unsupported or "unsupported until"
+    st, cex = _verify(smt, inv_ctx, obl_until, [], timeout,
+                      assume=smt.call_assume[as2:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as2:]
     pos = [*inv_ctx, z3.Not(un)]  # the loop continues
     obl3 = len(smt.obl)
+    as3 = len(smt.call_assume)
     m = smt.val(dec)
     obl_dec = smt.obl[obl3:]
     if m is None:
-        return "unknown", "unsupported decreases"
-    st, cex = _verify(smt, pos, obl_dec, [], timeout)
+        return "unknown", smt.unsupported or "unsupported decreases"
+    st, cex = _verify(smt, pos, obl_dec, [], timeout, assume=smt.call_assume[as3:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as3:]
     for wn, wx in ws:  # `with` bindings are sequential
         obl_with = len(smt.obl)
+        as_with = len(smt.call_assume)
         wv = smt.val(wx)
         if wv is None:
-            return "unknown", "unsupported with"
-        st, cex = _verify(smt, pos, smt.obl[obl_with:], [], timeout)  # ToDo R1: with obligations
+            return "unknown", smt.unsupported or "unsupported with"
+        st, cex = _verify(smt, pos, smt.obl[obl_with:], [], timeout,  # ToDo R1: with obligations
+                          assume=smt.call_assume[as_with:])
         if st != "proved":
             return st, cex
+        asms += smt.call_assume[as_with:]
         smt.env[wn] = wv
     obl4 = len(smt.obl)
+    as4 = len(smt.call_assume)
     vp = [smt.val(nx) for nx in nexts]
     obl_next = smt.obl[obl4:]
     restore(saved1)  # drop the V bindings; `with` names stay (the result cannot reference them)
     if any(v is None for v in vp):
-        return "unknown", "unsupported next"
-    st, cex = _verify(smt, pos, obl_next, [], timeout)
+        return "unknown", smt.unsupported or "unsupported next"
+    st, cex = _verify(smt, pos, obl_next, [], timeout, assume=smt.call_assume[as4:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as4:]
     # ---- preservation + termination at V' (their obligations are verified here, not dropped) ----
     saved2 = set_vars(dict(zip(names, vp)))
     obl5 = len(smt.obl)
+    as5 = len(smt.call_assume)
     invP = [smt.bool(x) for x in invs]
     mp = smt.val(dec)
     state_obls = smt.obl[obl5:]  # ToDo R1: obligations of inv/dec at V' were deleted before
     restore(saved2)
     if any(x is None for x in invP) or mp is None:
-        return "unknown", "unsupported next state"
-    st, cex = _verify(smt, pos, state_obls, [*invP, m >= 0, mp < m], timeout)
+        return "unknown", smt.unsupported or "unsupported next state"
+    st, cex = _verify(smt, pos, state_obls, [*invP, m >= 0, mp < m], timeout,
+                      assume=smt.call_assume[as5:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as5:]
     # ---- exit: inv ∧ until ==> ensures[result := res] ----
     exit_ctx = [*inv_ctx, un]
     saved3 = set_vars(vc)
     obl6 = len(smt.obl)
+    as6 = len(smt.call_assume)
     rv = smt.val(res)
     obl_res = smt.obl[obl6:]
     restore(saved3)
     if rv is None:
-        return "unknown", "unsupported loop result"
-    st, cex = _verify(smt, exit_ctx, obl_res, [], timeout)
+        return "unknown", smt.unsupported or "unsupported loop result"
+    st, cex = _verify(smt, exit_ctx, obl_res, [], timeout, assume=smt.call_assume[as6:])
     if st != "proved":
         return st, cex
+    asms += smt.call_assume[as6:]
     saved = smt.env.get("result"); smt.env["result"] = rv
     obl_ens = len(smt.obl)
+    as_ens = len(smt.call_assume)
     ens = [smt.bool(en) for en in fn.ensures]
     ens_obls = smt.obl[obl_ens:]  # evaluating an ensures can raise, too (ToDo R1)
     if saved is None: smt.env.pop("result", None)
     else: smt.env["result"] = saved
     if any(en is None for en in ens):
-        return "unknown", "unsupported ensures"
-    return _verify(smt, exit_ctx, ens_obls, ens, timeout)
+        return "unknown", smt.unsupported or "unsupported ensures"
+    return _verify(smt, exit_ctx, ens_obls, ens, timeout, assume=smt.call_assume[as_ens:])
 def _z3_induct(fn, mod, smt, timeout):
     if fn.ret != "Int":
         return "unknown", "induction only for Int results"
@@ -868,19 +976,24 @@ def _z3_induct(fn, mod, smt, timeout):
         return "unknown", "unsupported base condition"
     # ---- base case: reqz ∧ cond ----
     obl1 = len(smt.obl)
+    as_base = len(smt.call_assume)
     for c in smt.nan_obl:  # the contract must imply non-NaN Float inputs
         smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
     bv = smt.val(base)
-    if bv is None: return "unknown", "unsupported base"
+    if bv is None: return "unknown", smt.unsupported or "unsupported base"
     base_obls = smt.obl[obl1:]
+    base_assume = smt.call_assume[as_base:]
     saved = smt.env.get("result"); smt.env["result"] = bv
     obl_ens = len(smt.obl)
+    as_ens = len(smt.call_assume)
     base_ens = [smt.bool(en) for en in fn.ensures]
     ens_obls = smt.obl[obl_ens:]  # evaluating an ensures can raise, too (ToDo R1)
+    ens_assume = smt.call_assume[as_ens:]
     if saved is None: smt.env.pop("result", None)
     else: smt.env["result"] = saved
-    if any(en is None for en in base_ens): return "unknown", "unsupported base ensures"
-    st, cex = _verify(smt, [reqz, c0], base_obls + ens_obls, base_ens, timeout)
+    if any(en is None for en in base_ens): return "unknown", smt.unsupported or "unsupported base ensures"
+    st, cex = _verify(smt, [reqz, c0], base_obls + ens_obls, base_ens, timeout,
+                      assume=[*base_assume, *ens_assume])
     if st != "proved": return st, cex
     # ---- step case: reqz ∧ ¬cond, per path, at most one self-call each ----
     pos0 = [reqz, z3.Length(smt.env[xs]) >= 1] if not is_int else [reqz, smt.env[xs] != 0]
@@ -889,16 +1002,19 @@ def _z3_induct(fn, mod, smt, timeout):
         st, cex = _verify(smt, pos0, [], [smt.env[xs] >= 1], timeout)
         if st != "proved": return st, cex
     for steps, res_expr in smt._paths(step):
-        pc = []
+        pc, pc_assume = [], []
         for prefix, c_expr, pol in steps:
             obl_c = len(smt.obl)
+            as_c = len(smt.call_assume)
             cz = smt.bool(c_expr)
             if cz is None:
-                return "unknown", "unsupported path condition"
-            st, cex = _verify(smt, [*pos0, *pc], smt.obl[obl_c:], [], timeout)
+                return "unknown", smt.unsupported or "unsupported path condition"
+            st, cex = _verify(smt, [*pos0, *pc], smt.obl[obl_c:], [], timeout,
+                              assume=[*pc_assume, *smt.call_assume[as_c:]])
             if st != "proved":
                 return st, cex
             pc.append(cz if pol else z3.Not(cz))
+            pc_assume += smt.call_assume[as_c:]
         pos = [*pos0, *pc]
         calls = A._self_calls(res_expr, fn.name, [])
         if len(calls) > 1:
@@ -917,22 +1033,25 @@ def _z3_induct(fn, mod, smt, timeout):
             # obligations under pos (the previous code only substituted the ASTs into the
             # requires/ensures, so e.g. `rec_arg(xs, k / 0)` never checked `k / 0`)
             obl_args = len(smt.obl)
+            as_args = len(smt.call_assume)
             avs = [smt.val(a) for a in args]
             if any(v is None for v in avs):
-                return "unknown", "unsupported recursive call argument"
-            st, cex = _verify(smt, pos, smt.obl[obl_args:], [], timeout)
+                return "unknown", smt.unsupported or "unsupported recursive call argument"
+            st, cex = _verify(smt, pos, smt.obl[obl_args:], [], timeout,
+                              assume=[*pc_assume, *smt.call_assume[as_args:]])
             if st != "proved":
                 return st, cex
-            # bind the parameters to the translated values: each argument evaluated exactly once
+            pc_assume += smt.call_assume[as_args:]
             # the recursive call's requires must hold under pos (AST-substituted as before; the
             # arguments themselves were already translated and their obligations verified above)
             actual = {A.Sym(n): a for (n, _), a in zip(fn.params, args)}
             obl_ih = len(smt.obl)
+            as_ih = len(smt.call_assume)
             for r in fn.requires:
                 rz = smt.bool(A._subst_many(r, actual))
                 if rz is None:
-                    return "unknown", "unsupported recursive requires"
-                r_, cex = _solve_refute(smt, [*pos, z3.Not(rz)], timeout)
+                    return "unknown", smt.unsupported or "unsupported recursive requires"
+                r_, cex = _solve_refute(smt, [*pos, *pc_assume, z3.Not(rz)], timeout)
                 if r_ == "refuted": return "refuted", cex
                 if r_ == "unknown": return "unknown", cex or "timeout on recursive requires"
             # the induction hypothesis: ensures[params := args, result := ih]. The substitution is
@@ -954,21 +1073,28 @@ def _z3_induct(fn, mod, smt, timeout):
                 ihz.append(enz)
             # the retranslated slice/len inside the IH duplicates the already-verified argument
             # obligations; verify them under pos so the obligation accounting stays honest (ToDo R1)
-            st, cex = _verify(smt, pos, smt.obl[obl_ih:], [], timeout)
+            st, cex = _verify(smt, pos, smt.obl[obl_ih:], [], timeout,
+                              assume=[*pc_assume, *smt.call_assume[as_ih:]])
             if st != "proved":
                 return st, cex
+            pc_assume += smt.call_assume[as_ih:]
             replaced = A._replace_node(res_expr, call, A.Sym(str(ih)))
         obl2 = len(smt.obl)
+        as2 = len(smt.call_assume)
         sv = smt.val(replaced)
-        if sv is None: return "unknown", "unsupported step"
+        if sv is None: return "unknown", smt.unsupported or "unsupported step"
         step_obls = smt.obl[obl2:]
+        step_assume = smt.call_assume[as2:]
         saved = smt.env.get("result"); smt.env["result"] = sv
         obl_ens = len(smt.obl)
+        as_ens = len(smt.call_assume)
         step_ens = [smt.bool(en) for en in fn.ensures]
         ens_obls = smt.obl[obl_ens:]  # evaluating an ensures can raise, too (ToDo R1)
+        ens_assume = smt.call_assume[as_ens:]
         if saved is None: smt.env.pop("result", None)
         else: smt.env["result"] = saved
-        if any(en is None for en in step_ens): return "unknown", "unsupported step ensures"
-        st, cex = _verify(smt, [*pos, *ihz], step_obls + ens_obls, step_ens, timeout)
+        if any(en is None for en in step_ens): return "unknown", smt.unsupported or "unsupported step ensures"
+        st, cex = _verify(smt, [*pos, *ihz], step_obls + ens_obls, step_ens, timeout,
+                          assume=[*pc_assume, *step_assume, *ens_assume])
         if st != "proved": return st, cex
     return "proved", None

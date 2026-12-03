@@ -201,7 +201,7 @@ z3 they may only *refute*, and only with a counterexample confirmed by `_replay_
 **Proof of done.** With `AXON_NO_Z3=1`: `inc` above and `examples/symbolic.axs` report 0 proved;
 `tools/adversarial.py` reports 0 symbolic proofs; the R3 gate step passes.
 
-### R5 (P0, restored requirement) — Modular calls in the SMT backend
+### R5 (P0, restored requirement) — Modular calls in the SMT backend — DONE (v0.70)
 
 **Why.** P0-1 required "calls are modular: at a call site, prove the callee's `requires`, then
 assume its `ensures`". v0.63 did not implement it, and the v0.63 rewrite of this file removed the

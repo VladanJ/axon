@@ -26,9 +26,10 @@ def s(x): return A.Sym(x)
 class Gen:
     """Typed expression generator; every expression is well-typed by construction."""
 
-    def __init__(self, rnd, params, ret):
+    def __init__(self, rnd, params, ret, helper=False):
         self.rnd, self.params, self.ret = rnd, params, ret
         self.n = 0
+        self.helper = helper  # ToDo R5: the generated module sometimes has a proved helper `g`
 
     def fresh(self, tag):
         self.n += 1
@@ -54,6 +55,8 @@ class Gen:
             base = [0, 1, 2, 3, 7, 100, -1]
             if n:
                 base.append(s(n))
+            if self.helper and r.random() < 0.15:  # ToDo R5: a call to the proved helper
+                base.append([s("g"), ints(d + 1)])
             if loop_vars and not deep:
                 base.append(s(r.choice(list(loop_vars))))
             if xs:
@@ -316,7 +319,7 @@ def gen_fn(rnd, idx):
     pool = ["Int", "Int", ("List", "Int"), "Int", "Str", "Float", "U64", "Int"]
     for k in range(rnd.randint(1, 3)):
         params.append((chr(ord("a") + k), rnd.choice(pool)))
-    g = Gen(rnd, params, ret)
+    g = Gen(rnd, params, ret, helper=rnd.random() < 0.3)
     fname = "f"
     tpl = attack_template(rnd, params)
     if tpl is not None and rnd.random() < 0.22:
@@ -331,6 +334,10 @@ def gen_fn(rnd, idx):
     forms.append([s("fn"), s(fname), pclause, [s("returns"), s(ret)],
                   [s("requires")] + requires, [s("ensures"), [op, s("result"), e]],
                   [s("body"), body]])
+    if g.helper:  # ToDo R5: a helper with a true contract, so `f` can call a proved function
+        forms.append([s("fn"), s("g"), [s("params"), [s("x"), s("Int")]], [s("returns"), s("Int")],
+                      [s("requires"), [">=", s("x"), -100], ["<=", s("x"), 100]],
+                      [s("ensures"), ["=", s("result"), s("x")]], [s("body"), s("x")]])
     src = "\n".join(render_form(f) for f in forms)
     return src, params, ret
 
@@ -431,8 +438,20 @@ def main():
             continue
         counts["generated"] += 1
         fn = mod.fns["f"]
+        proved = set()
+        if "g" in mod.fns:  # ToDo R5: prove the helper first, then let `f` assume its contract
+            try:
+                gst, gcx = S.z3_prove(mod.fns["g"], mod, timeout=a.timeout)
+            except Exception as e:
+                counts["errors"] += 1
+                continue
+            if gst == "proved":
+                proved.add("g")
+            elif gst == "refuted":
+                counts["refuted"] += 1
+                continue  # a refuted helper makes `f` unprovable anyway
         try:
-            st, cex = S.z3_prove(fn, mod, timeout=a.timeout)
+            st, cex = S.z3_prove(fn, mod, timeout=a.timeout, proved=proved)
         except Exception as e:  # a crash is a finding (G12), not a violation
             counts["errors"] += 1
             if len(errors) < 5:

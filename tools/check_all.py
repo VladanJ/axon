@@ -129,9 +129,17 @@ def main(argv):
                     no_z3_internal.append(f"{os.path.basename(p)}:{f['fn']}: smt proved with z3 disabled")
     report["steps"]["prove_no_z3"] = {"internal": no_z3_internal}
     failures += [f"prove_no_z3: {r}" for r in no_z3_internal]
-    # P0-1 hard assertions: the must-not-prove and completeness suites.
+    # P0-1 hard assertions: the must-not-prove and completeness suites. prove_soundness may declare
+    # "proved helpers" (correct callees for the R5 modular-call cases); anything else must not prove.
     if "0 proved" not in prove.get("prove_soundness.axs", ""):
-        failures.append(f"prove_soundness.axs: {prove.get('prove_soundness.axs')}")
+        ps_src = open("examples/prove_soundness.axs").read()
+        m = re.search(r"// proved helpers[^:]*: (.*)", ps_src)
+        helpers = set(m.group(1).split()) if m else set()
+        rc, j = run(["python3", "axon.py", "prove", "examples/prove_soundness.axs"])
+        bad = [f["fn"] for f in j.get("functions", []) if f.get("status") == "proved"
+               and f["fn"] not in helpers]
+        if bad:
+            failures.append(f"prove_soundness.axs: proved non-helper {bad}")
     # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
     # be present in prove_soundness.axs and not proved.
     cov = {"constructs": {}}
