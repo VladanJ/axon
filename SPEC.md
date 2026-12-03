@@ -84,6 +84,7 @@ imported by several modules is loaded once.
   instantiated with the type arguments at `match`/`field` sites; exhaustiveness is per constructor
   name and unaffected. Hashing is position-based — renaming a type parameter changes no hash.
 - Function type parameters (`fn f<T>(...)`, core `(type-params T)`) are unchanged. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`U64`/`Str` is `E_TYPE`.
+- **Explicit constraints** (v0.80, ToDo P1-4 part 3): `fn f<T: Ord>(...)`, `fn g<T: Eq + Show, U>(...)`; core `(type-params (T Ord) (U Eq Show) V)`. `Ord`: ordered (`< <= > >=`; `Int`, `Float`, `U64`, `Str`), Rust bound `PartialOrd`. `Eq` (`==`) and `Show` (`show`) hold for every type a type parameter can stand for, so they document intent. A type parameter **with** declared constraints gets exactly those: comparing a `T: Eq` is `E_TYPE`. One **without** keeps the inferred Comparable constraint and gets the warning `W_IMPLICIT_CONSTRAINT` (a migration aid: declare `T: Ord`). A declared `Ord` is enforced at every call site even when the body does not compare (`constraint violated: 'f' requires T: Ord, got Bool`). An unknown constraint is `E_TYPE_SYNTAX`. Hashing: a declared `Ord` that the body already implies changes no hash (making an inferred constraint explicit is free); one the body does not need is part of the hash.
 
 ## 4. Expressions
 

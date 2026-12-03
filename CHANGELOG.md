@@ -4,6 +4,51 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.80: explicit constraints on type parameters (ToDo P1-4 part 3)
+
+Until v0.79 the only constraint was the implicit Comparable one, inferred from a `<` in the
+body: the signature did not say what a type parameter must support.
+
+- **Syntax.** `fn largest<T: Ord>(xs: List<T>) -> T`, `fn describe<T: Eq + Show, U>(...)`;
+  core `(type-params (T Ord) (U Eq Show) V)`.
+  - `Ord`: ordered `< <= > >=`; `Int`, `Float`, `U64`, `Str`; Rust `PartialOrd`.
+  - `Eq` (`==`) and `Show` (`show`) hold for every type a parameter can stand for (function
+    types cannot instantiate one), so they document intent.
+  - An unknown name is `E_TYPE_SYNTAX`.
+- **Rules.**
+  - A parameter **with** declared constraints gets exactly those: comparing a `T: Eq` is
+    `E_TYPE` ("declares only Eq; add the constraint: T: Ord").
+  - A parameter **without** keeps the inferred constraint and gets the new warning
+    `W_IMPLICIT_CONSTRAINT` ("declare it: fn f<T: Ord>"), the migration aid the ToDo asked for.
+  - A declared `Ord` holds for callers from the start of the fixpoint inference and is enforced
+    at every call site, even when the body does not compare: `constraint violated: 'keep'
+    requires T: Ord, got Bool`.
+- **Hashes.** Only an `Ord` the body does not already imply is hashed. Making an inferred
+  constraint explicit is free: declaring `T: Ord` on the 9 ordering functions of
+  `stdlib/lists.axs` changes none of `stdlib/main.axs`'s 43 hashes, and removes all 27
+  `W_IMPLICIT_CONSTRAINT` warnings (9 per stdlib file). An unneeded declared `Ord` changes the
+  hash (`declared_unused`: `#7130ce585cf2` vs `#1c9a32ca9e36` without it).
+- **Must-check** `examples/constraints.axs`: 10 functions and 12 tests. They cover `Ord` at Int,
+  Str, U64 and Float, sorting, `Eq + Show`, a declared-unused `Ord`, an ordered caller passing
+  its `T` to an ordered callee, and a function value over a constrained `T`. Results:
+  `axon.py test` 12/12, `cargo test` 12/12.
+- **Must-not** `examples/constraint_bad/` (9 files, `// expect:` headers, run by
+  `tools/check_must_not.py`): `Ord` with Bool, List and a sum type; an unknown constraint; `Eq`
+  compared; `Eq` passed to `Ord`; an unused `Ord` violated; a malformed core parameter; `Show`
+  compared.
+  - The P1-4 must-not total is **49** (18 generic + 22 function + 9 constraint).
+  - The must-check suites hold 58 accepted functions: `fn_values` 24, `constraints` 10,
+    `generic_types` 15, `r7_flex` 9.
+  - **Negative control:** without the declared-`Ord` seeding, `cb07_ord_unused_violated` is
+    accepted (30/31); restored, 31/31.
+- **Gate:** quick gate on z3 5.4.1, **OK: all steps green in 649.0 s** (with a full gate
+  running in parallel).
+  - test 52/56 (+`constraints.axs`); `no_internal` 280 commands.
+  - `must_not` 31/31.
+  - `prove_mutants`: 0 violations over 3,662 mutants. `adversarial`: 0 violations.
+- G5: all hashes unchanged except the intended `stdlib` ones of v0.79 (declaring `T: Ord`
+  changes none).
+
 ## v0.79: function types and values (ToDo P1-4 part 2)
 
 Until v0.78 a lambda could only be the last argument of `map filter fold any all count position`,

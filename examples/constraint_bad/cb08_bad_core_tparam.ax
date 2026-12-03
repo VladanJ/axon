@@ -1,0 +1,3 @@
+; expect: E_FORM  (a malformed constrained type parameter in core)
+(module cb08)
+(fn bad (type-params (T)) (params (x T)) (returns T) (body x))

@@ -713,7 +713,7 @@ it for single modules"). Real software cannot be rewritten in Axon, only isolate
 
 ---
 
-## P1-4 — Type system: generic sum types, function values, explicit constraints — Status: part 1 done (v0.72, the R7 gap closed); part 2 done (v0.79); part 3 open
+## P1-4 — Type system: generic sum types, function values, explicit constraints — Status: DONE (part 1 v0.72, part 2 v0.79, part 3 v0.80)
 
 **Why.** Without these an LLM writes the same code several times — the exact friction recorded in
 `INTROSPECTION.md`. Today sum types cannot take type parameters (only the built-in `Option`),
@@ -904,6 +904,7 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 | R8 — expected-failure tests | v0.73 | 12 `fails E_*` tests, 34/34 in the interpreter and `cargo test` |
 | P1-3 — modules: functions | v0.65 | imports, qualified names, module graphs in every command |
 | P1-4 part 1 — generic sum types | v0.66 | `Tree<T>`, `Result<T, E>`, `Box<T>` in checker/interpreter/hasher/Rust |
+| P1-4 part 3 — explicit constraints | v0.80 | `T: Ord / Eq / Show`, `W_IMPLICIT_CONSTRAINT`, Rust bounds; `constraints.axs` 12/12 both backends, `constraint_bad/` 9 cases |
 | P1-4 part 2 — function types and values | v0.79 | `Fn(A) -> B`, lambdas/closures/named functions as values in both backends; `fn_values.axs` (21/21 both backends), `fn_bad/` 22 must-not cases |
 | R7 — `?` is one unknown type | v0.72 | dual-location `E_TYPE`; 5 accept-cases check + transpile + `cargo test` |
 | R9 — work order, doc drift | v0.74 | CHANGELOG v0.64 G5 correction; DESIGN.md §16 current |
@@ -920,7 +921,6 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 
-- **P1-4 part 3** — explicit constraints instead of the hard-coded inferred `Comparable`.
 - **P2-5** — performance: tail calls, persistent interpreter vectors, Rust string append, `_flat`;
   `tools/difftest.py examples/toolkit.axs` does not finish in 10 minutes.
 - **P2-6** — FFI that works in both backends (`extern`, `ctypes` in the interpreter).

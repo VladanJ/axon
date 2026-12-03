@@ -1,5 +1,6 @@
 // The list library from stdlib.axs (v0.65 split, ToDo P1-3). Every function is `pub`: the
-// importing module calls them qualified (`lists.reverse(...)`).
+// importing module calls them qualified (`lists.reverse(...)`). v0.80 (ToDo P1-4 part 3): the
+// functions that order their elements declare `T: Ord` (it was inferred before; same hashes).
 module lists
 
 
@@ -43,15 +44,15 @@ pub fn dedup<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { cons(xs[0], dedup(remove(xs.slice(1, xs.len()), xs[0]))) }
 }
 
-pub fn max2<T>(a: T, b: T) -> T
+pub fn max2<T: Ord>(a: T, b: T) -> T
 ensures result >= a && result >= b
 { if a > b { a } else { b } }
 
-pub fn min2<T>(a: T, b: T) -> T
+pub fn min2<T: Ord>(a: T, b: T) -> T
 ensures result <= a && result <= b
 { if a < b { a } else { b } }
 
-pub fn clamp<T>(x: T, lo: T, hi: T) -> T
+pub fn clamp<T: Ord>(x: T, lo: T, hi: T) -> T
 requires lo <= hi
 ensures result >= lo && result <= hi
 { if x < lo { lo } else if x > hi { hi } else { x } }
@@ -61,15 +62,15 @@ pub fn reduce<T>(xs: List<T>, f: Fn(T, T) -> T) -> T
 requires xs.len() > 0
 { if xs.len() == 1 { xs[0] } else { f(xs[0], reduce(xs.slice(1, xs.len()), f)) } }
 
-pub fn max<T>(xs: List<T>) -> T
+pub fn max<T: Ord>(xs: List<T>) -> T
 requires xs.len() > 0
 { reduce(xs, |a, b| max2(a, b)) }
 
-pub fn min<T>(xs: List<T>) -> T
+pub fn min<T: Ord>(xs: List<T>) -> T
 requires xs.len() > 0
 { reduce(xs, |a, b| min2(a, b)) }
 
-pub fn is_sorted<T>(xs: List<T>) -> Bool {
+pub fn is_sorted<T: Ord>(xs: List<T>) -> Bool {
     if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { is_sorted(xs.slice(1, xs.len())) }
 }
 
@@ -93,14 +94,14 @@ pub fn intersperse<T>(xs: List<T>, sep: T) -> List<T> {
     if xs.len() == 0 { [] } else if xs.len() == 1 { xs } else { cons(xs[0], cons(sep, intersperse(xs.slice(1, xs.len()), sep))) }
 }
 
-pub fn insert<T>(x: T, xs: List<T>) -> List<T> {
+pub fn insert<T: Ord>(x: T, xs: List<T>) -> List<T> {
     if xs.len() == 0 { [x] } else if x <= xs[0] { cons(x, xs) } else { cons(xs[0], insert(x, xs.slice(1, xs.len()))) }
 }
 
-pub fn sort<T>(xs: List<T>) -> List<T> {
+pub fn sort<T: Ord>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { insert(xs[0], sort(xs.slice(1, xs.len()))) }
 }
 
-pub fn merge<T>(a: List<T>, b: List<T>) -> List<T> {
+pub fn merge<T: Ord>(a: List<T>, b: List<T>) -> List<T> {
     if a.len() == 0 { b } else if b.len() == 0 { a } else if a[0] <= b[0] { cons(a[0], merge(a.slice(1, a.len()), b)) } else { cons(b[0], merge(a, b.slice(1, b.len()))) }
 }

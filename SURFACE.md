@@ -35,6 +35,7 @@ type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)   // generic
 type Result<T, E> = Ok(value: T) | Err(error: E)               // a generic sum type with two parameters
 type Point { x: Int, y: Int }                // record: one constructor named like the type
 type Box<T> { value: T }                     // generic record
+fn largest<T: Ord>(xs: List<T>) -> T { ... } // a constrained type parameter (v0.80): Ord, Eq, Show
 pub fn name(a: Int, b: List<Int>) -> Int     // `pub`: importable from other modules (default: private to this file)
 fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     requires a >= 0                          // optional clauses, one per line, before `{`

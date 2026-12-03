@@ -278,7 +278,12 @@ class Parser:
         if self.at("<"):
             self.eat("<")
             while not self.at(">"):
-                tparams.append(self.eat(kind="ID")[1])
+                tp = self.eat(kind="ID")[1]
+                if self.at(":"):  # ToDo P1-4 part 3: fn f<T: Ord + Show>
+                    self.eat(":"); cons = [self.eat(kind="ID")[1]]
+                    while self.at("+"): self.eat("+"); cons.append(self.eat(kind="ID")[1])
+                    tp = (tp, cons)
+                tparams.append(tp)
                 if self.at(","): self.eat(",")
             self.eat(">")
         self.eat("(")
@@ -1113,7 +1118,9 @@ def translate(src):
                 effects.append([S("fail"), x[1]] if isinstance(x, list) else S(x))
             f = [S("fn"), S(core_name(name))]
             if cl.get("pub"): f.append([S("pub")])
-            if tparams: f.append([S("type-params")] + [S(tp) for tp in tparams])
+            if tparams:
+                f.append([S("type-params")] + [S(tp) if isinstance(tp, str) else [S(tp[0])] + [S(c) for c in tp[1]]
+                                               for tp in tparams])
             f += [[S("params")] + [[S(core_name(p)), t] for p, t in params],
                   [S("returns"), rett], [S("effects")] + effects]
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])

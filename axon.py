@@ -593,6 +593,11 @@ def loop_parts(e, path):
     return lvars, cl
 RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 
+# ToDo P1-4 part 3: explicit constraints on type parameters. Ord: ordered (< <= > >=, min/max;
+# satisfied by Int, Float, U64, Str); Eq: `==` and Show: `show` hold for every type a type
+# parameter can stand for (function types cannot instantiate one), so they document intent.
+CONSTRAINTS = {"Ord", "Eq", "Show"}
+COMPARABLE = ("Int", "Float", "U64", "Str")
 FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "pub", "body")
 
 
@@ -626,12 +631,22 @@ def parse_fn(f):
     for req in ("params", "returns", "body"):
         if req not in cl:
             raise AxError("E_MISSING_CLAUSE", f"fn '{name}' lacks ({req} ...); it is mandatory", p)
-    tparams = []
+    tparams, tbounds = [], {}
     for i, tp in enumerate(cl.get("type-params", [])):
         tpp = f"{p}/type-params[{i}]"
+        cons = []
+        if isinstance(tp, list):  # ToDo P1-4 part 3: (T Ord Show) — explicit constraints
+            if len(tp) < 2 or not all(isinstance(c, Sym) for c in tp):
+                raise AxError("E_FORM", f"a constrained type parameter is (T Constraint...), got {show(tp)}", tpp)
+            tp, cons = tp[0], [str(c) for c in tp[1:]]
+            for c in cons:
+                if c not in CONSTRAINTS:
+                    raise AxError("E_TYPE_SYNTAX", f"unknown constraint '{c}' on type parameter '{tp}'", tpp,
+                                  fix=suggest(c, CONSTRAINTS) or "constraints are " + ", ".join(sorted(CONSTRAINTS)))
         if not isinstance(tp, Sym) or str(tp) in BASE or str(tp) in TYPES or str(tp) in tparams:
             raise AxError("E_FORM", f"type parameter must be a fresh name, got {show(tp)}", tpp)
         tparams.append(str(tp))
+        if cons: tbounds[str(tp)] = set(cons)
     params, seen = [], set()
     for i, prm in enumerate(cl["params"]):
         pp = f"{p}/params[{i}]"
@@ -685,7 +700,7 @@ def parse_fn(f):
               requires=[desugar(r, p) for r in cl.get("requires", [])],
               ensures=[desugar(r, p) for r in cl.get("ensures", [])],
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain,
-              pub="pub" in cl)
+              pub="pub" in cl, tbounds=tbounds)
 
 
 def parse_extern(f):
@@ -1774,9 +1789,12 @@ class Checker:
                         continue  # left unconstrained by this call (e.g. an empty list)
                     if isinstance(b, tuple) and b[0] == "Var":
                         self.compared.add(b[1])  # bound to our own type parameter: we compare it too
-                    elif b not in ("Int", "Float", "U64", "Str"):
-                        raise AxError("E_TYPE", f"'{h}' compares its type parameter '{v}' ({tstr(b)}); "
-                                                "only Int, Float, U64 and Str are comparable", path)
+                    elif b not in COMPARABLE:
+                        declared = "Ord" in (getattr(self.mod.fns.get(h), "tbounds", {}) or {}).get(v, ())
+                        raise AxError("E_TYPE", (f"constraint violated: '{h}' requires {v}: Ord, got {tstr(b)}"
+                                                 if declared else
+                                                 f"'{h}' compares its type parameter '{v}' ({tstr(b)})")
+                                      + "; only Int, Float, U64 and Str are comparable", path)
             return ret, U(effs, {k: path for k in ceffs})
         for i, a in enumerate(args, 1):
             if is_kw(a):
@@ -1946,7 +1964,21 @@ class Checker:
         # valid Rust type for it; `_` is not always inferable (R16: `Result<Rc<Vec<_>>, i64>`).
         self.mod.infer_lets[fn.name] = {n: subst_flex(self.flex, tt, unresolved="Unit")
                                         for n, tt in self.cur_lets.items()}
-        fn.compared = self.compared
+        # ToDo P1-4 part 3: a type parameter with declared constraints gets exactly those; one
+        # without keeps the inferred Comparable (Ord) constraint, with a warning (migration aid)
+        tb = getattr(fn, "tbounds", {}) or {}
+        inferred = set(self.compared)
+        fn.compared_inferred = inferred
+        for tp in sorted(inferred):
+            if tp in tb and "Ord" not in tb[tp]:
+                raise AxError("E_TYPE", f"type parameter '{tp}' is compared (ordered) but declares only "
+                              f"{' + '.join(sorted(tb[tp]))}", p, fix=f"add the constraint: {tp}: Ord")
+            if tp not in tb:
+                self.warnings.append({"code": "W_IMPLICIT_CONSTRAINT", "path": p,
+                                      "message": f"type parameter '{tp}' of '{fn.name}' is compared, so it "
+                                                 "must be ordered, but the constraint is implicit",
+                                      "fix": f"declare it: fn {fn.name}<{tp}: Ord>"})
+        fn.compared = inferred | {tp for tp, cs in tb.items() if "Ord" in cs}
         extra = set(effs) - fn.effects
         if extra:
             k = sorted(extra)[0]
@@ -1962,7 +1994,8 @@ class Checker:
         # The Comparable constraint of a generic function depends on the generic functions it calls,
         # so infer it to a fixpoint first; otherwise the result would depend on declaration order.
         generic = [fn for fn in self.mod.fns.values() if getattr(fn, "type_params", None)]
-        for fn in generic: fn.compared = set()
+        for fn in generic:  # a declared Ord holds for callers from the start (ToDo P1-4 part 3)
+            fn.compared = {tp for tp, cs in (getattr(fn, "tbounds", {}) or {}).items() if "Ord" in cs}
         saved, changed = (self.errors, self.warnings), True
         while changed:
             changed = False
@@ -2368,6 +2401,18 @@ class Hasher:
                      [self.c(r, sc, name) for r in fn.requires],
                      [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
                      self.c(fn.body, sc, name)]
+            # ToDo P1-4 part 3: only an Ord the body does not already imply restricts the interface
+            # beyond the body's meaning, so only that is hashed: making an inferred constraint
+            # explicit changes no hash; Eq and Show hold for every instantiation
+            decl_ord = [tp for tp, cs in (getattr(fn, "tbounds", {}) or {}).items() if "Ord" in cs]
+            if decl_ord:
+                if getattr(fn, "compared_inferred", None) is None:
+                    Checker(self.mod).check()  # the inferred constraints come from the checker
+                    if getattr(fn, "compared_inferred", None) is None:
+                        fn.compared_inferred = set()  # it did not check: hash the declared Ord
+                extra = [self.tvar[tp][1] for tp in decl_ord if tp not in (fn.compared_inferred or set())]
+                if extra:
+                    canon.append(["ord", sorted(extra)])
         finally:
             self.tparams, self.tvar = outer  # hashing a callee must not leak its type parameters
         self.stack.pop()
