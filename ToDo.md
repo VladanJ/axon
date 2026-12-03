@@ -397,7 +397,7 @@ enforceable.
 
 ---
 
-## P0-1 — Proofs that can be trusted (SMT backend) — Status: NOT DONE (v0.63 built the backend; open: R1–R5)
+## P0-1 — Proofs that can be trusted (SMT backend) — Status: DONE (v0.70): the backend, the fuzzer, and all five review findings R1–R5
 
 **Why.** Contracts are Axon's main value for LLMs, and `prove` is how a contract becomes a guarantee.
 The hand-written symbolic provers in `axon.py` (`symbolic_prove`, `inductive_prove`, `ordered_prove`,
@@ -459,7 +459,7 @@ worse than no prover.
 
 ---
 
-## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing — Status: DONE (v0.64); proof gap R8
+## P0-2 — One semantics: the interpreter and compiled Rust must mean the same thing — Status: DONE (v0.73): v0.64 semantics; the R8 expected-failure tests close the proof gap
 
 **Why.** Tests, contracts and property tests run in the interpreter; production code runs as Rust.
 Every divergence means verified code can behave differently in production. Divergences found so
@@ -517,7 +517,7 @@ Rust panics with.
 
 ---
 
-## P1-3 — Modules and imports — Status: PARTIAL (v0.65): functions done; types and constructors cannot be imported (R6)
+## P1-3 — Modules and imports — Status: DONE (v0.71): functions (v0.65) and imported types/constructors (R6)
 
 **Why.** Every file is a single module and there is no import (`DESIGN.md`: "The prototype implements
 it for single modules"). Real software cannot be rewritten in Axon, only isolated components.
@@ -543,7 +543,7 @@ it for single modules"). Real software cannot be rewritten in Axon, only isolate
 
 ---
 
-## P1-4 — Type system: generic sum types, function values, explicit constraints — Status: part 1 done (v0.66, gap R7); parts 2–3 open
+## P1-4 — Type system: generic sum types, function values, explicit constraints — Status: part 1 done (v0.72, the R7 gap closed); parts 2–3 open
 
 **Why.** Without these an LLM writes the same code several times — the exact friction recorded in
 `INTROSPECTION.md`. Today sum types cannot take type parameters (only the built-in `Option`),
