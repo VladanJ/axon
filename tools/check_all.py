@@ -21,7 +21,7 @@ import argparse, glob, json, os, re, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 
-EXPECTED_FAIL = ("buggy", "prove_soundness")
+EXPECTED_FAIL = ("buggy", "prove_soundness", "wrong_fails")
 
 
 def examples():
@@ -140,6 +140,14 @@ def main(argv):
                and f["fn"] not in helpers]
         if bad:
             failures.append(f"prove_soundness.axs: proved non-helper {bad}")
+
+    # ToDo R8: the wrong expected code must fail the test with a clear message, never pass
+    rc, j = run(["python3", "axon.py", "test", "examples/wrong_fails.axs"])
+    bad_t = [t for t in j.get("failed_tests", [])]
+    ok_wf = (rc != 0 and len(bad_t) == 1 and bad_t[0].get("expected") == "E_ENSURES"
+             and bad_t[0].get("got") == "a value (no error)" and bad_t[0].get("status") == "failed")
+    if not ok_wf:
+        failures.append(f"wrong_fails.axs: expected a clear wrong-code failure, got {j}")
     # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
     # be present in prove_soundness.axs and not proved.
     cov = {"constructs": {}}

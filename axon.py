@@ -753,7 +753,15 @@ def load_forms(forms, surface=False):
             fns[fn.name] = fn
         elif f[0] == "test":
             if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
-            tests.append((str(f[1]), desugar(f[2], f"test:{f[1]}")))
+            code = None
+            if isinstance(f[2], list) and f[2] and f[2][0] == "fails" and len(f[2]) == 3:
+                code = str(f[2][1])
+                if code not in FAILS:
+                    raise AxError("E_FORM", f"unknown expected-failure code '{code}'", p,
+                                  fix="allowed codes: " + ", ".join(FAILS))
+                tests.append((str(f[1]), desugar(f[2][2], f"test:{f[1]}"), code))
+            else:
+                tests.append((str(f[1]), desugar(f[2], f"test:{f[1]}"), None))
         elif f[0] == "extern":
             e = parse_extern(f)
             if e.name in fns or e.name in externs or e.name in CTORS or e.name in TYPES:
@@ -1013,7 +1021,7 @@ def node_line(mod, path):
                 node = xs[i] if i < len(xs) else None
         rest = parts[2:]
     elif head.startswith("test:"):
-        node = next((e for n, e in mod.tests if n == head[5:]), None); rest = parts[1:]
+        node = next((e for n, e, _ in mod.tests if n == head[5:]), None); rest = parts[1:]
     else:
         return best
     while node is not None:
@@ -1121,6 +1129,11 @@ def subst(sub, t):
     if isinstance(t, tuple) and t[0] == "Adt":
         return ("Adt", t[1], tuple(subst(sub, a) for a in t[2]))
     return t
+
+
+FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_DECREASES", "fail")
+# ToDo R8: the codes an expected-failure test may demand, and the substring each one contributes to
+# the compiled Rust panic message (the interpreter compares the code itself, not the message)
 
 
 def subst_flex(flex, t):
@@ -1714,10 +1727,11 @@ class Checker:
                         "fix": "write it in the surface syntax (.axs), which uses { } blocks, or split it into helper functions"})
         self.cur_fail_type = None
         self.in_test = True
-        for name, e in self.mod.tests:
+        for name, e, code in self.mod.tests:
             try:
                 t, effs = self.tc(e, {}, f"test:{name}")
-                self.want(t, "Bool", f"test:{name}", "test")
+                if code is None:  # ToDo R8: an expected-failure test may have any type
+                    self.want(t, "Bool", f"test:{name}", "test")
                 if "io" in effs or "ffi" in effs: raise AxError("E_EFFECT", "tests may not perform io or ffi", f"test:{name}")
             except AxError as err: self.errors.append(err.d)
         self.in_test = False
@@ -2488,7 +2502,7 @@ def impact(mod, name, src):
     lines.append("; dependents whose hash changes with it (and the contracts at risk):")
     lines += [header_sexpr(mod.fns[d], hs) for d in deps] or [";   (none) -- nothing calls it"]
     affected = []
-    for tn, te in mod.tests:
+    for tn, te, _ in mod.tests:
         direct = {m for k, m in refs(te, set()) if k == "fn" and m in mod.fns}
         if name in direct or any(name in reach(calls, d) for d in direct):
             affected.append(tn)
@@ -2576,7 +2590,7 @@ def verify(mod, src_path, names=None):
         props.append(p)
     # Unit tests that (transitively) reach a changed function.
     ut = []
-    for name, e in mod.tests:
+    for name, e, code in mod.tests:
         callees = set()
         for d in (m for k, m in refs(e, set()) if k == "fn" and m in mod.fns):
             callees |= reach(calls, d)
@@ -2597,13 +2611,25 @@ def verify(mod, src_path, names=None):
             continue
         try:
             ok = Interp(mod).ev(e, {}, f"test:{name}")
-            entry = {"test": name, "status": "passed" if ok else "failed"}
-            if not ok:
-                entry.update(explain_failure(mod, e, name))
+            if code is None:
+                entry = {"test": name, "status": "passed" if ok else "failed"}
+                if not ok:
+                    entry.update(explain_failure(mod, e, name))
+            else:  # ToDo R8: an expected-failure test passes iff the exact error is raised
+                entry = {"test": name, "status": "failed", "expected": code,
+                         "got": "a value (no error)"}
             ut.append(entry)
         except (AxError, AxFail) as err:
-            ut.append({"test": name, "status": "error",
-                       "error": err.d if isinstance(err, AxError) else vshow(err.value)})
+            if code is None:
+                ut.append({"test": name, "status": "error",
+                           "error": err.d if isinstance(err, AxError) else vshow(err.value)})
+            else:
+                got = "fail" if isinstance(err, AxFail) else err.d["code"]
+                entry = {"test": name, "status": "passed" if got == code else "failed",
+                         "expected": code, "got": got}
+                if got != code and isinstance(err, AxError):
+                    entry["message"] = err.d["message"]
+                ut.append(entry)
         except Exception as ex:
             ut.append({"test": name, "status": "error",
                        "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
@@ -3563,7 +3589,11 @@ def render(mod):
         for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
         for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
         rs(fn.body, 1, True, out); out.append("")
-    for name, e in mod.tests: out.append(f"test {name}: {strip(rx(e))}")
+    for name, e, code in mod.tests:
+        if code:  # ToDo R8
+            out.append(f"test {name} fails {code}: {strip(rx(e))}")
+        else:
+            out.append(f"test {name}: {strip(rx(e))}")
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -3675,7 +3705,7 @@ def main(argv):
                 if f in seen: continue
                 seen.add(f); todo += [n for k, n in fn_refs(mod.fns[f]) if k == "fn" and n in mod.fns]
             return None
-        for name, e in mod.tests:
+        for name, e, code in mod.tests:
             if f"test:{name}" in bad_test_paths: continue
             b = reaches_broken(e)
             if b:
@@ -3683,12 +3713,24 @@ def main(argv):
                                           "reason": f"calls '{b}', which has errors (see errors)"}); continue
             try:
                 ok = Interp(mod).ev(e, {}, f"test:{name}")
-                entry = {"test": name, "status": "passed" if ok else "failed"}
-                if not ok: entry.update(explain_failure(mod, e, name))
+                if code is None:
+                    entry = {"test": name, "status": "passed" if ok else "failed"}
+                    if not ok: entry.update(explain_failure(mod, e, name))
+                else:  # ToDo R8: an expected-failure test passes iff the exact error is raised
+                    entry = {"test": name, "status": "failed", "expected": code,
+                             "got": "a value (no error)"}
                 res["unit_tests"].append(entry)
             except (AxError, AxFail) as err:
-                res["unit_tests"].append({"test": name, "status": "error",
-                                          "error": err.d if isinstance(err, AxError) else vshow(err.value)})
+                if code is None:
+                    res["unit_tests"].append({"test": name, "status": "error",
+                                              "error": err.d if isinstance(err, AxError) else vshow(err.value)})
+                else:
+                    got = "fail" if isinstance(err, AxFail) else err.d["code"]
+                    entry = {"test": name, "status": "passed" if got == code else "failed",
+                             "expected": code, "got": got}
+                    if got != code and isinstance(err, AxError):
+                        entry["message"] = err.d["message"]
+                    res["unit_tests"].append(entry)
             except Exception as ex:  # never leak a Python traceback
                 res["unit_tests"].append({"test": name, "status": "error", "error": {
                     "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})

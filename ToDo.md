@@ -300,7 +300,7 @@ limitation (unconstrained type arguments), but a crash violates G12.
 - New gate step: `python3 axon.py rust` on every example that checks (and every must-check file)
   succeeds or returns a documented error code — never `E_INTERNAL`.
 
-### R8 (P1) — Expected-failure tests (needed for G2 and G14)
+### R8 (P1) — Expected-failure tests (needed for G2 and G14) — DONE (v0.73)
 
 **Why.** An Axon test can only assert a `Bool`, so "this call must raise `E_OVERFLOW`" cannot be
 written. All 22 unit tests in `examples/semantics.axs` therefore only test in-range values, and all

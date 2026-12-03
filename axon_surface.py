@@ -9,7 +9,7 @@ import re
 from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal
 
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
-            "test", "requires",
+            "test", "fails", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
 OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
@@ -200,8 +200,11 @@ class Parser:
             return self.fn_decl()
         if self.at("test"):
             self.eat(); name = self.eat(kind="ID")[1]
-            if self.at("{"): return ("test", name, self.block(), ln)
-            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln)
+            code = None
+            if self.at("fails"):  # ToDo R8: `test name fails E_OVERFLOW: expr`
+                self.eat(); code = self.eat(kind="ID")[1]
+            if self.at("{"): return ("test", name, self.block(), ln, code)
+            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code)
         raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
 
     def type_decl(self):
@@ -1037,7 +1040,11 @@ def translate(src):
             forms.append(mark(f, it[3]))
         elif it[0] == "test":
             tr = Translator()
-            forms.append(mark([S("test"), S(it[1]), tr.block(it[2], {}, "value", None, None)], it[3]))
+            e = tr.block(it[2], {}, "value", None, None)
+            if len(it) > 4 and it[4]:  # ToDo R8: expected-failure test
+                forms.append(mark([S("test"), S(it[1]), [S("fails"), S(it[4]), e]], it[3]))
+            else:
+                forms.append(mark([S("test"), S(it[1]), e], it[3]))
         else:
             _, name, params, rett, cl, body, ln = it[:7]
             tparams = it[7] if len(it) > 7 else []

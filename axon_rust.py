@@ -367,6 +367,14 @@ def ident(n):
     return s + "_" if s in RUST_KW else s
 
 
+# ToDo R8: the compiled Rust panic-message substring per expected-failure code (must be a substring
+# of the panic the generated helpers emit: checked arithmetic panics "…with overflow", contracts
+# panic "precondition/postcondition of …", loops panic "loop invariant …" / "loop measure … did not
+# decrease")
+FAILS_RUST = {"E_OVERFLOW": "overflow", "E_REQUIRES": "precondition", "E_ENSURES": "postcondition",
+              "E_INVARIANT": "invariant", "E_DECREASES": "decrease"}
+
+
 def rty(t):
     if t == "Int": return "i64"
     if t == "Float": return "f64"
@@ -977,11 +985,23 @@ class RustGen:
         if not self.mod.tests: return ""
         self.cur_fail_type = None
         out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
-        for name, e in self.mod.tests:
+        for name, e, code in self.mod.tests:
             err = self.test_err(e)
-            out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",
-                    f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
-                    "        AxResult::Ok(())", "    }"]
+            if code == "fail":  # ToDo R8: a `fails fail` test asserts the function returned AxFail
+                out += ["    #[test]", f"    fn t_{ident(name)}() {{",
+                        f"        assert!({self.emit(e, {}, set())[0]}.is_err(), "
+                        + f"{rstr('axon test ' + name + ' failed')});",
+                        "    }"]
+            elif code:  # ToDo R8: expected-failure -> should_panic on the code's message substring
+                out += ["    #[test]",
+                        f"    #[should_panic(expected = {rstr(FAILS_RUST[code])})]",
+                        f"    fn t_{ident(name)}() {{",
+                        f"        {self.emit(e, {}, set())[0]};",
+                        "    }"]
+            else:
+                out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",
+                        f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
+                        "        AxResult::Ok(())", "    }"]
         return "\n".join(out + ["}"]) + "\n"
 
     def crate(self):

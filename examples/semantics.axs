@@ -136,6 +136,22 @@ test div_floor: div_checked(-7, 2) == -4
 test rem_trunc: rem_checked(-7, 2) == -1
 test sum_ok: sum_checked([1, 2, 3]) == 6
 
+// ---- ToDo R8 (v0.73): expected-failure tests — the overflow checks themselves, one per case.
+// Every test here passes iff the interpreter raises exactly the named code; the Rust tests are
+// #[should_panic(expected = ...)] with the matching message substring, so both backends agree.
+test ovf_add fails E_OVERFLOW: add_checked(9223372036854775807, 1)
+test ovf_sub fails E_OVERFLOW: sub_checked(-9223372036854775808, 1)
+test ovf_mul fails E_OVERFLOW: mul_checked(4611686018427387904, 2)
+test ovf_neg fails E_OVERFLOW: neg_checked(-9223372036854775808)
+test ovf_abs fails E_OVERFLOW: abs_checked(-9223372036854775808)
+test ovf_shl fails E_OVERFLOW: shl_checked(1, 63)
+test ovf_quot_min fails E_OVERFLOW: div_checked(-9223372036854775808, -1)
+test ovf_quot_zero fails E_REQUIRES: div_checked(1, 0)
+test ovf_rem_min fails E_OVERFLOW: rem_checked(-9223372036854775808, -1)
+test ovf_divmod_min fails E_OVERFLOW: ops_divmod(-9223372036854775808, -1)
+test ovf_sum fails E_OVERFLOW: sum_checked([9223372036854775807, 1])
+test ovf_fold fails E_OVERFLOW: [9223372036854775807, 1].fold(0, |a, b| a + b)
+
 // The surface operators are C-style pairs: `/` truncates (quot) and `%` is the truncating
 // remainder (rem); floor division/modulo are the `div`/`mod` builtins.
 fn ops_divmod(a: Int, b: Int) -> List<Int>

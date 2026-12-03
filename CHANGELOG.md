@@ -4,6 +4,31 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.73: expected-failure tests — the error cases are now tests, not just difftest fodder (ToDo R8)
+
+An Axon test could only assert a `Bool`, so "this call must raise `E_OVERFLOW`" could not be
+written — all 22 unit tests in `semantics.axs` only tested in-range values, and all 22 passed on
+v0.63, which had no overflow checks at all. Now:
+
+- **Syntax.** Surface `test name fails E_OVERFLOW: expr` (and the block form); core
+  `(test name (fails E_OVERFLOW expr))`. Allowed codes: `E_OVERFLOW`, `E_REQUIRES`, `E_ENSURES`,
+  `E_INVARIANT`, `E_DECREASES` and `fail`; anything else is `E_FORM` at load.
+- **Semantics.** A `fails` test passes iff evaluating `expr` raises **exactly** that code
+  (`fail` matches the `AxFail` payload). Otherwise it reports the actual outcome — a value, or a
+  different code, with the error's message. The checker type-checks the expression normally and
+  allows any type. Tests stay outside function hashes.
+- **Rust.** `#[test] #[should_panic(expected = "…")]` where the substring comes from one table
+  (`E_OVERFLOW` → "overflow", `E_REQUIRES` → "precondition", `E_ENSURES` → "postcondition",
+  `E_INVARIANT` → "invariant", `E_DECREASES` → "decrease"), so the compiled tests check the same
+  contract as the interpreter; `fails fail` asserts `.is_err()`.
+- **Proofs.** `semantics.axs` gains 12 expected-failure tests — `+ - *` (incl. a `fold`), unary
+  minus, `abs`, `shl`, `quot`/`rem` of −2⁶³ by −1, `sum`, and a builtin-precondition (`E_REQUIRES`)
+  — all pass in `axon.py test` (34/34) **and** `cargo test` (34/34). **Negative control:** with the
+  interpreter's `+` overflow check temporarily removed, the `+` tests fail (32/34) and a
+  counterexample appears in `sum_checked`; restored, 34/34. `examples/wrong_fails.axs` pins the
+  wrong-code behavior: the gate asserts it fails with `expected E_ENSURES, got a value (no error)`.
+  Full quick gate green in 234.6 s.
+
 ## v0.72: `?` is one unknown type per binding, not a wildcard — and Rust never crashes on it (ToDo R7)
 
 In `let r = Err(n)` the value has type `Result<?, Int>`, and the checker treated `?` as "anything"
