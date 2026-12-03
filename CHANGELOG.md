@@ -4,6 +4,36 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.71: imported types load; constructors no longer clash across modules (ToDo R6)
+
+`load_types` checked the *first* character of the type name, so a qualified `lists.Point` failed
+with E_FORM "type Name must be capitalized"; and constructors were one global registry, so two
+modules both declaring `Circle` clashed with E_DUPLICATE. Now:
+
+- **Types and constructors register qualified.** `load_types` capitalizes-checks the *last* dotted
+  component, and the loader prefixes a module's own constructor names in its declarations, calls
+  and match patterns — inside the declaring module a type/constructor is used unqualified, from an
+  importing module as `mod.Type` / `mod.Ctor(...)` / `mod.Ctor(x) => ...`. The surface accepts
+  dotted ctor names in patterns and nullary dotted ctors (`json_types.JNull`). Values *print* the
+  unqualified constructor name (matching Rust's `AxShow`, the variant name inside its `pub mod`).
+- **Content-hashed constructors.** The Hasher now hashes a constructor as its type's *content*
+  hash plus the constructor's index — computed per type from the local ctor names, field names and
+  field types with type parameters positional and referenced types by their own content hash
+  (fixpoint for mutual recursion), never by the module the type lives in. Moving a type between
+  modules changes **no** function hash: `huffman.axs` and `json.axs` were split so their types live
+  in `huffman_types.axs` / `json_types.axs` — both hash diffs are **empty** (verified against the
+  single-file layout with the same Hasher).
+- **Proofs.** The two R6 reproducers are permanent: `examples/modules_types/ut.axs` (uses `t1.Pt`
+  in params, calls, field access, patterns and a unit test — 4/4 property-tested) and
+  `examples/modules_types/main.axs` (uses *both* `a.Circle` and `b.Circle` in one module — 3/3,
+  difftest 0 mismatches, Rust `cargo test` passes). `examples/modules_bad/` gains four negative
+  cases (unknown imported type E_TYPE_SYNTAX, unqualified ctor E_UNBOUND, non-exhaustive match on
+  an imported type E_NONEXHAUSTIVE, unqualified pattern E_TYPE); `tools/check_modules_bad.py`
+  runs the checker too and reports **8/8**. `tools/pyoracle.py` now loads `.axs` examples through
+  the import-resolving path and builds qualified ctors: 0 mismatches over 2,700 cases.
+- **Regression checks:** full quick gate green in 225.9 s; `tools/prove_mutants.py` 0 violations;
+  json difftest 0 mismatches after the split.
+
 ## v0.70: modular calls in the SMT backend (ToDo R5)
 
 P0-1 required "calls are modular: at a call site, prove the callee's `requires`, then assume its

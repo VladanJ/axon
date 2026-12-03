@@ -231,7 +231,7 @@ leaf functions can be proved — most real code cannot.
   unknown, never proved); mutual recursion (unknown).
 - `tools/prove_mutants.py` 0 violations, R2 fuzzer extended with calls: 0 violations.
 
-### R6 (P1) — Imported types do not load; constructors clash across modules
+### R6 (P1) — Imported types do not load; constructors clash across modules — DONE (v0.71)
 
 **Why.** v0.65 claims "types and constructors are importable", but importing any module that
 declares a type fails with `E_FORM … with a capitalized Name`. The module loader (`load_file` in

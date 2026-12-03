@@ -146,7 +146,9 @@ def vshow(v, limit=None):
     if isinstance(v, bool): return "true" if v else "false"
     if isinstance(v, str): return ax_quote(v)
     if isinstance(v, Con):
-        return "(" + " ".join([v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
+        # constructors are registered qualified (mod.Ctor, ToDo R6); values print the local name,
+        # matching Rust's AxShow (the variant name inside its `pub mod`)
+        return "(" + " ".join([v.ctor.rpartition(".")[2] or v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
     if isinstance(v, FileHandle):
         return "(File)"
     if isinstance(v, list):
@@ -688,7 +690,7 @@ def load_types(forms):
     TYPES.clear(); CTORS.clear(); TARITY.clear()
     decls = [(i, f) for i, f in enumerate(forms) if isinstance(f, list) and f and f[0] == "type"]
     for i, f in decls:
-        if len(f) < 3 or not isinstance(f[1], Sym) or not f[1][:1].isupper():
+        if len(f) < 3 or not isinstance(f[1], Sym) or not f[1].rpartition(".")[2][:1].isupper():
             raise AxError("E_FORM", "(type Name (Ctor (field Type)...)...) with a capitalized Name and "
                           "at least one constructor", f"form[{i}]")
         if f[1] in TYPES or f[1] in BASE: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
@@ -706,7 +708,7 @@ def load_types(forms):
         TARITY[tn] = tps
         for c in f[j:]:
             cp = f"type:{tn}/{j}"
-            if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0][:1].isupper()):
+            if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0].rpartition(".")[2][:1].isupper()):
                 raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
             if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == j + 1)):  # records: Point(...) of Point
                 raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp)
@@ -788,15 +790,16 @@ def _rt_type(t, own, prefix):
     return t
 
 
-def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=()):
-    """Rewrite one module's expression: calls to its own functions gain the module prefix, and
-    qualified calls `X.f` are validated against the imports (existence and pub). Locals bound by
+def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=(), ctormap=()):
+    """Rewrite one module's expression: calls to its own functions/constructors gain the module
+    prefix (ToDo R6: constructors register qualified), and qualified calls `X.f` are validated
+    against the imports (existence and pub; constructors are always importable). Locals bound by
     let/lambda/quantifiers/loop/match shadow module functions and are never rewritten."""
     if not isinstance(e, list) or not e:
         return e
     h = e[0]
-    rec = lambda x, b=bound: _re_expr(x, fns_own, types_own, prefix, imports, pubmap, b)
-    if isinstance(h, Sym) and str(h) in fns_own and str(h) not in bound:
+    rec = lambda x, b=bound: _re_expr(x, fns_own, types_own, prefix, imports, pubmap, b, ctors, ctormap)
+    if isinstance(h, Sym) and (str(h) in fns_own or str(h) in ctors) and str(h) not in bound:
         head = Sym((prefix + "." if prefix else "") + str(h))
         return [head] + [rec(x) for x in e[1:]]
     if isinstance(h, Sym) and "." in str(h):
@@ -804,7 +807,7 @@ def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=()):
         if modn not in imports:
             raise AxError("E_IMPORT", f"'{modn}' is not imported here", "",
                           fix=f"add (import {modn}) to the module that references {h}")
-        if fn not in pubmap.get(modn, ()):
+        if fn not in pubmap.get(modn, ()) and f"{modn}.{fn}" not in ctormap.get(modn, ()):
             raise AxError("E_PRIVATE", f"'{h}' is private to module '{modn}'", "",
                           fix=f"declare it `pub` in module '{modn}', or use it only within that module")
         return [rec(x) for x in e]
@@ -832,7 +835,11 @@ def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=()):
     if h == "match":
         out = [h, rec(e[1])]
         for c in e[2:]:
-            out.append([c[0], c[1], rec(c[2], bound + tuple(c[1][1:]))])
+            pat = c[1]
+            phead = pat[0]
+            if isinstance(phead, Sym) and str(phead) in ctors:  # ToDo R6: qualified ctor patterns
+                phead = Sym((prefix + "." if prefix else "") + str(phead))
+            out.append([c[0], [phead] + pat[1:], rec(c[2], bound + tuple(c[1][1:]))])
         return out
     if h == "with-resource":
         return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],)), rec(e[4], bound + (e[1],))]
@@ -871,7 +878,7 @@ def load_file(path):
             else:
                 rest.append(f)
         entry = {"modname": modname, "path": p, "src": src, "prefix": prefix,
-                 "fns": set(), "types": set(), "pub": set(), "imports": {}}
+                 "fns": set(), "types": set(), "ctors": set(), "pub": set(), "imports": {}}
         seen[p] = entry
         for name in imports:
             q = _find_module(name, os.path.dirname(p))
@@ -882,6 +889,9 @@ def load_file(path):
             entry["imports"][name] = go(q, name, stack + [p])
         fns_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "fn"}
         types_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "type"}
+        ctors_own = {str(c[0]) for f in rest if isinstance(f, list) and f and f[0] == "type"
+                     for c in (f[3:] if isinstance(f[2], list) and f[2] and f[2][0] == "type-params"
+                               else f[2:])}
         for name in entry["imports"]:
             if name in fns_own or name in types_own:
                 raise AxError("E_DUPLICATE", f"import '{name}' clashes with a function or type "
@@ -889,14 +899,19 @@ def load_file(path):
                               fix="rename the import or the local declaration")
         entry["fns"] = {((prefix + ".") if prefix else "") + n for n in fns_own}
         entry["types"] = {((prefix + ".") if prefix else "") + n for n in types_own}
+        entry["ctors"] = {((prefix + ".") if prefix else "") + n for n in ctors_own}
         pubmap = {name: e["pub"] for name, e in entry["imports"].items()}
+        ctormap = {name: e["ctors"] for name, e in entry["imports"].items()}
         out = []
         for f in rest:
             if f[0] == "type":
                 j, head = 2, [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))]
                 if isinstance(f[2], list) and f[2] and f[2][0] == "type-params":
                     head.append(f[2]); j = 3  # type parameters are scoped to the decl, not renamed
-                f = head + [[c[0]] + [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]]
+                # constructors are registered qualified too (ToDo R6): two modules may both
+                # declare `Circle`, referenced as `mod.Circle` from outside
+                f = head + [[Sym(((prefix + ".") if prefix else "") + str(c[0]))] +
+                            [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]]
                             for c in f[j:]]
             elif f[0] == "fn":
                 if any(isinstance(c, list) and c and c[0] == "pub" for c in f[2:]):
@@ -913,16 +928,18 @@ def load_file(path):
                             for c1 in c[1:]])
                     elif c[0] in ("requires", "ensures"):
                         nf.append([c[0]] + [_re_expr(x, fns_own, types_own, prefix,
-                                                     entry["imports"], pubmap) for x in c[1:]])
+                                                     entry["imports"], pubmap, (), ctors_own, ctormap)
+                                          for x in c[1:]])
                     elif c[0] == "body":
                         nf.append([c[0], _re_expr(c[1], fns_own, types_own, prefix,
-                                                  entry["imports"], pubmap)])
+                                                  entry["imports"], pubmap, (), ctors_own, ctormap)])
                     else:
                         nf.append(c)
                 f = nf
             elif f[0] == "test":
                 f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])),
-                     _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap)]
+                     _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap,
+                              (), ctors_own, ctormap)]
             out.append(f)
         entry["rewritten"] = out
         return entry
@@ -942,6 +959,37 @@ def load_file(path):
     m.modules = modules
     m.fn_mod = {fn: mod for mod, info in modules.items() for fn in info["fns"]}
     return m
+
+
+def type_hashes():
+    """Content hash per type (ToDo R6): constructor names (local), field names and field types
+    with type parameters positional and referenced types by their own content hash. Iterated to a
+    fixpoint, so mutually recursive types hash as one group — and moving a type between modules
+    changes no hash."""
+    def canon(tn, h):
+        tps = TARITY.get(tn, [])
+        ren = {p: f"$t{i}" for i, p in enumerate(tps)}
+
+        def rename(x):
+            if isinstance(x, tuple) and x[0] == "Adt" and x[1] in h:
+                return ("Adt", "@" + h[x[1]], tuple(rename(a) for a in x[2]))
+            if isinstance(x, tuple):
+                return tuple(rename(a) for a in x)
+            return x
+        entries = []
+        for c, fs in sorted(TYPES[tn].items()):
+            local = c.rpartition(".")[2] or c
+            fields = [[f, tstr(rename(subst(ren, t)))] for f, t in fs]
+            entries.append([local, fields])
+        return entries
+
+    h = {tn: "0" * 12 for tn in TYPES}
+    for _ in range(6):
+        nh = {tn: hashlib.sha256(json.dumps(canon(tn, h)).encode()).hexdigest()[:12] for tn in TYPES}
+        if nh == h:
+            return h
+        h = nh
+    return h
 
 
 def node_line(mod, path):
@@ -1917,7 +1965,18 @@ class Hasher:
         self.mod, self.memo, self.stack = mod, {}, []
         self.tparams, self.tvar = (), {}
 
-    def ty(self, t): return tstr(subst(self.tvar, t))
+    def ty(self, t):
+        """A type in canonical form: type parameters positional, and every Adt reference by the
+        type's *content* hash (ToDo R6), so a type moving between modules changes no function hash."""
+        t = subst(self.tvar, t)
+
+        def rename(x):
+            if isinstance(x, tuple) and x[0] == "Adt" and x[1] in TYPES:
+                return ("Adt", "@" + type_hashes()[x[1]], tuple(rename(a) for a in x[2]))
+            if isinstance(x, tuple):
+                return tuple(rename(a) for a in x)
+            return x
+        return tstr(rename(t))
 
     def h(self, name):
         if name in self.memo: return self.memo[name]
@@ -1989,6 +2048,11 @@ class Hasher:
                 ctor, binders, body = c[1][0], c[1][1:], c[2]
                 sc2 = dict(sc)
                 for b in binders: sc2[b] = f"$l{len(sc2)}"
+                # ToDo R6: pattern constructors hash by their type's content + their index, so a
+                # type moving between modules changes no function hash
+                if ctor in CTORS:
+                    tn = CTORS[ctor]
+                    ctor = f"{type_hashes()[tn]}.{sorted(TYPES[tn]).index(str(ctor))}"
                 cases.append([str(ctor), self.c(body, sc2, me)])
             return ["match", self.c(e[1], sc, me), sorted(cases)]
         head = str(h)
@@ -1996,7 +2060,12 @@ class Hasher:
         if cp_ is not None:
             try: args = [x for x, _ in resolve_args(e, cp_[0], "", h, allow_positional=True)]  # named -> decl. order
             except AxError: args = e[1:]
-            if h in CTORS: head = f"ctor:{CTORS[h]}.{h}"
+            if h in CTORS:
+                # ToDo R6: constructors hash by their type's *content* plus their index — never by
+                # the module the type lives in, so moving a type changes no function hash
+                tn = CTORS[h]
+                cidx = sorted(TYPES[tn]).index(str(h))
+                head = f"ctor:{type_hashes()[tn]}.{cidx}"
             elif h in getattr(self.mod, "externs", {}): head = f"ffi:{self.mod.externs[h].rust_path}"
             elif h == me: head = "@self"
             else:

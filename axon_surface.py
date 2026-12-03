@@ -140,7 +140,9 @@ def lex(src):
 # ------------------------------------------------------------------ parser (produces a small surface AST)
 
 class Parser:
-    def __init__(self, src): self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
+    def __init__(self, src):
+        self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
+        self.imported = set()  # ToDo R6: module names imported so far (nullary qualified ctors)
 
     def open_scope(self):
         self.nblk += 1
@@ -191,6 +193,7 @@ class Parser:
             name = self.eat(kind="ID")[1]
             while self.at("."): self.eat(); name += "." + self.eat(kind="ID")[1]
             self.nl()
+            self.imported.add(name)  # ToDo R6: the postfix uses it for nullary qualified ctors
             return ("import", name, ln)
         if self.at("type"): return self.type_decl()
         if self.at("fn") or (self.peek()[0] == "ID" and self.peek()[1] == "pub"):
@@ -414,7 +417,12 @@ class Parser:
             ln = self.line()
             if self.at("."):
                 self.eat(); m = self.eat(kind="ID")[1]
-                e = ("mcall", e, m, self.args(), ln) if self.at("(") else ("field", e, m, ln)
+                if self.at("("):
+                    e = ("mcall", e, m, self.args(), ln)
+                elif e[0] == "name" and e[1] in self.imported and m[:1].isupper():
+                    e = ("call", f"{e[1]}.{m}", [], ln)  # ToDo R6: a nullary qualified ctor
+                else:
+                    e = ("field", e, m, ln)
             elif self.at("["):
                 self.eat("["); i = self.expr(); self.eat("]"); e = ("index", e, i, ln)
             else:
@@ -468,6 +476,8 @@ class Parser:
             while not self.at("}"):
                 aln = self.line()
                 ctor = self.eat(kind="ID")[1]
+                if self.at("."):  # ToDo R6: a qualified pattern ctor: `mod.Ctor(x) => ...`
+                    self.eat("."); ctor = f"{ctor}.{self.eat(kind='ID')[1]}"
                 binders = []
                 if self.at("("):
                     self.eat("(")

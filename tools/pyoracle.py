@@ -23,7 +23,8 @@ import axon as A
 
 
 def load(name):
-    mod = A.load(open(os.path.join(ROOT, "examples", name)).read(), surface=name.endswith(".axs"))
+    mod = A.load_file(os.path.join(ROOT, "examples", name)) if name.endswith(".axs") else \
+        A.load(open(os.path.join(ROOT, "examples", name)).read(), surface=False)
     ck = A.Checker(mod)
     ck.check()
     if ck.errors:
@@ -68,7 +69,7 @@ def oracle_huffman(rnd, cases):
     for _ in range(cases):
         syms = rnd.sample(range(256), rnd.randint(1, 12))
         table = {s: rnd.randint(1, 50) for s in syms}
-        freqs = [A.Con("Freq", [s, c]) for s, c in table.items()]
+        freqs = [A.Con(next(c for c in A.CTORS if c.endswith(".Freq")), [s, c]) for s, c in table.items()]
         codes = A.Interp(mod).call("huffman_codes", [freqs])
         pairs = [(c.fields[0], str(c.fields[1])) for c in codes]
         bits = dict(pairs)

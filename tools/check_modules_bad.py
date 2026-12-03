@@ -14,6 +14,12 @@ CASES = [  # (file relative to examples/modules_bad, expected error code)
     ("missing.axs", "E_IMPORT"),
     ("clash.axs", "E_DUPLICATE"),
     ("private.axs", "E_PRIVATE"),
+    # ToDo R6 (v0.71): imported types — qualified constructors, exhaustive matches, and the
+    # unqualified forms that must stay unknown outside the declaring module
+    ("unknown_imported_type.axs", "E_TYPE_SYNTAX"),
+    ("unqualified_ctor.axs", "E_UNBOUND"),
+    ("nonexhaustive_imported.axs", "E_NONEXHAUSTIVE"),
+    ("unqualified_pattern.axs", "E_TYPE"),
 ]
 
 
@@ -22,10 +28,19 @@ def main():
     results, ok = [], True
     for fname, code in CASES:
         try:
-            A.load_file(os.path.join(root, fname))
-            results.append({"file": fname, "expected": code, "ok": False,
-                            "got": "loaded successfully (no error)"})
-            ok = False
+            m = A.load_file(os.path.join(root, fname))
+            ck = A.Checker(m)
+            ck.check()  # most cases fail at load; the R6 type cases fail in the checker
+            if ck.errors:
+                e = ck.errors[0]
+                good = e["code"] == code
+                ok = ok and good
+                results.append({"file": fname, "expected": code, "ok": good,
+                                "got": e["code"], "message": e["message"]})
+            else:
+                results.append({"file": fname, "expected": code, "ok": False,
+                                "got": "loaded and checked successfully (no error)"})
+                ok = False
         except A.AxError as e:
             got = e.d["code"]
             good = got == code

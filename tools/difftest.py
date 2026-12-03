@@ -40,7 +40,7 @@ def lit(v, t):
         sub = dict(zip(tps, t[2]))
         fields = [(n, A.subst(sub, ft)) for n, ft in fields]
     ctor_path = (tn + ("::<" + ", ".join(R.rty(a) for a in t[2]) + ">" if tps and len(t) > 2 and t[2] else "")
-                 + f"::{v.ctor}")
+                 + f"::{str(v.ctor).rpartition('.')[2] or v.ctor}")  # ToDo R6: the variant's local name
     if not fields: return ctor_path
     args = [f"Rc::new({lit(x, ft)})" if R.is_boxed(rft) else lit(x, ft)
             for x, (_, ft), (_, rft) in zip(v.fields, fields, raw_fields)]

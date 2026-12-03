@@ -576,7 +576,7 @@ class RustGen:
             k = [f for f, _ in fields].index(e[2])
             ft = fields[k][1]
             get = f"(**{vs[k]}).clone()" if is_boxed(raw_fields[k][1]) else f"{vs[k]}.clone()"
-            return f"(match {scrut} {{ {st[1]}::{cname}({', '.join(vs)}) => {get} }})", ft
+            return f"(match {scrut} {{ {st[1].replace('.', '::')}::{cname.rpartition('.')[2] or cname}({', '.join(vs)}) => {get} }})", ft
         if h in HOF and h not in self.mod.fns: return self.emit_hof(e, env, mv)
         if h in LIB and h not in self.mod.fns: return self.emit_lib(e, env, mv)
         if h == "+":
@@ -693,9 +693,10 @@ class RustGen:
             if "." in tn:
                 m, _, f = tn.partition(".")
                 tn = f"{ident(m)}::{ident(f)}"
-            if not params: return f"{tn}::{h}", ret
+            local = str(h).rpartition(".")[2] or str(h)  # ToDo R6: the variant's local name
+            if not params: return f"{tn}::{local}", ret
             args = [f"Rc::new({a})" if is_boxed(pt) else a for a, (_, pt) in zip(args, params)]
-            return f"{tn}::{h}(" + ", ".join(args) + ")", ret
+            return f"{tn}::{local}(" + ", ".join(args) + ")", ret
         if h in self.mod.externs:
             return f"{self.mod.externs[h].rust_path}(" + ", ".join(args) + ")", ret
         hh = str(h)
@@ -845,11 +846,12 @@ class RustGen:
             tn = f"{ident(m)}::{ident(f)}"
         for c in e[2:]:
             ctor, binders, body = case_parts(c, "")
+            local_ctor = ctor.rpartition(".")[2] or ctor  # ToDo R6: the variant's local name
             raw_fields = ctors_of(st)[ctor]
             fields = raw_fields
             if st[0] == "Adt" and len(st) > 2 and st[2]:  # v0.66: instantiate the field types
                 fields = [(n, subst(dict(zip(TARITY.get(st[1], []), st[2])), t)) for n, t in raw_fields]
-            pat = ("" if opt else f"{tn}::") + ctor + ("(" + ", ".join("_" if b == "_" else ident(b) for b in binders) + ")"
+            pat = ("" if opt else f"{tn}::") + local_ctor + ("(" + ", ".join("_" if b == "_" else ident(b) for b in binders) + ")"
                                                       if fields else "")
             binds, env2, mv2 = [], dict(env), set(mv)
             for b, (_, ft), (_, rft) in zip(binders, fields, raw_fields):
@@ -881,15 +883,18 @@ class RustGen:
         bound = "Clone + PartialEq + std::fmt::Debug + AxShow"
         decl = f"pub enum {local}" + (f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else "")
         def field_t(t): return f"Rc<{rty(t)}>" if is_boxed(t) else rty(t)
-        variants = [f"{c}" + (f"({', '.join(field_t(t) for _, t in fs)})" if fs else "") for c, fs in ctors.items()]
+        def local_c(c): return c.rpartition(".")[2] or c  # ToDo R6: the variant's local name
+        variants = [f"{local_c(c)}" + (f"({', '.join(field_t(t) for _, t in fs)})" if fs else "")
+                    for c, fs in ctors.items()]
         arms = []
         for c, fs in ctors.items():
+            lc = local_c(c)
             if not fs:
-                arms.append(f'{local}::{c} => "({c})".to_string()')
+                arms.append(f'{local}::{lc} => "({lc})".to_string()')
             else:
                 vs = [f"f{i}" for i in range(len(fs))]
-                fmt = "(" + c + "".join(" {}" for _ in fs) + ")"
-                arms.append(f'{local}::{c}({", ".join(vs)}) => format!("{fmt}", '
+                fmt = "(" + lc + "".join(" {}" for _ in fs) + ")"
+                arms.append(f'{local}::{lc}({", ".join(vs)}) => format!("{fmt}", '
                             + ", ".join(f"{v}.show_v()" for v in vs) + ")")
         g = f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else ""
         gn = f"<{', '.join(tps)}>" if tps else ""
