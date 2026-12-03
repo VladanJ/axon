@@ -687,8 +687,9 @@ def fix_hint(what):
 
 def _replay_fails(fn, mod, cex):
     """Soundness gate (ToDo P0-1.2): (True, err) iff the counterexample really fails in the
-    interpreter — err is the raised AxError (code + path) for the R10 report. Side-effecting
-    functions are skipped (replaying them would run the effect)."""
+    interpreter — err is the raised AxError (code + path) for the R10 report. (False, "timeout")
+    when the replay ran over its 2 s budget (R.2 F24). Side-effecting functions are skipped
+    (replaying them would run the effect)."""
     import signal
     if getattr(fn, "effects", None):
         return False, None
@@ -712,7 +713,7 @@ def _replay_fails(fn, mod, cex):
         except A.AxError as err:
             return True, err
         except A._Slow:
-            return False, None
+            return False, "timeout"  # R.2 F24: not confirmed, not disproved (machine-load dependent)
         except Exception:
             return False, None
     finally:
@@ -731,6 +732,8 @@ def _gate(st, cex, fn, mod):
         if err is not None:
             cex = {**cex, "_error": err.d.get("code"), "_path": err.d.get("path")}
         return "refuted", cex
+    if err == "timeout":
+        return "unknown", "counterexample replay timeout (over 2 s): neither confirmed nor spurious"
     return "unknown", "counterexample did not fail on replay (spurious or unreachable state)"
 
 

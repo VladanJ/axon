@@ -197,7 +197,7 @@ obligation is guarded too.
 
 ---
 
-## R.2 Findings while implementing R12–R17 (v0.78) and P3-7 (v0.84) — all fixed
+## R.2 Findings while implementing R12–R17 (v0.78), P3-7 (v0.84) and CI (v0.85) — all fixed
 
 | # | Severity | Finding | Fix and evidence (CHANGELOG v0.78) |
 |---|---|---|---|
@@ -208,6 +208,9 @@ obligation is guarded too.
 | F19 | medium | The Rust backend typed a never-resolved `?` inside a resolved type as `_` (`Result<Rc<Vec<_>>, i64>`), which rustc cannot infer (E0283). R7 specified `()`. | Unresolved inference variables in inferred let types compile as `()` (`r7_flex.axs` `len_first`). |
 | F20 | high | Found in v0.84 by the P3-7 benchmark. `axon_rust.transpile` on a module from `axon.load()` (the Python API, which `benchmark/harness.py` uses) emitted **no functions**, only tests. `RustGen.crate` kept a function only if `fn_mod.get(name) == ""`, and modules without a module graph have no `fn_mod`. Broken since v0.65. Every Axon benchmark solution failed to compile in the harness. The CLI (`load_file`) was not affected. | `fn_mod.get(name, "")`. New gate step `api_transpile`: every import-free example (50 files, 633 functions) is loaded via `axon.load`, checked, and transpiled; every function must be emitted. **Negative control:** with the fix reverted, the step fails. |
 | F21 | low | `axon.py rust` on a module with tests but no functions failed with `E_INTERNAL` (`'RustGen' object has no attribute 'cur_fn'`) when a test used `let`. Found while building the F20 negative control. Tests emitted after functions also read the *last* function's `?`-let records. | `cur_fn` is initialised and reset to `None` before the tests. `examples/tests_only.ax`: check/test/prove/hash/render/rust OK, `cargo test` 2/2. |
+| F22 | high | Found in v0.85 because the CI full gate of v0.81 ran for over 75 minutes (v0.80: 18). Since v0.81 a non-terminating self tail call loops instead of failing fast with `E_DEPTH`. `tools/difftest.py` skipped each 2 s interpreter timeout and retried, up to 2,500 tries per function. `prove_soundness.axs` (`no_termination`, …) went over any timeout. | difftest stops a function after 10 slow cases (`slow_functions` in its output and in the gate report), like the property tester's `W_SLOW`. `prove_soundness.axs`: 105 s, 4,810 cases, 0 mismatches. |
+| F23 | high | Also v0.81: the Rust tail-call loop pushed the `ensures` frame after evaluating the arguments. An argument that moves a parameter (`let __a0 = xs;`) made the push a use after move, so `binsearch_recursive.ax` did not compile (E0382). | The frame is pushed first. `cargo test` 4/4 with and without contracts, difftest 632 cases, 0 mismatches. |
+| F24 | medium | `axon_smt._gate` reported a counterexample replay that *timed out* (2 s alarm) as "did not fail on replay (spurious…)". Under load this flipped `bad_loop` and broke the R10 snapshot. | A distinct reason with "timeout" (volatile in R10, like solver timeouts). `_gate` on a 5.5M-iteration replay: v0.84 "spurious", v0.85 "timeout". |
 
 ---
 
@@ -920,7 +923,7 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 `difftest.py`, `check_modules_bad.py`, `check_generic_bad.py`, `equivtest.py`.
 
 **Review tasks:** R12–R17 (section R.1) and the findings F15–F19 made while implementing them
-(section R.2) are done in v0.78; F20–F21 (found by the P3-7 benchmark) in v0.84. CI (`.github/workflows/ci.yml`) runs the quick gate on z3 4.9.0,
+(section R.2) are done in v0.78; F20–F21 (found by the P3-7 benchmark) in v0.84; F22–F24 (found by CI) in v0.85. CI (`.github/workflows/ci.yml`) runs the quick gate on z3 4.9.0,
 4.13.4, 5.4.1 and without z3, the full gate, and a nightly fuzzer.
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):

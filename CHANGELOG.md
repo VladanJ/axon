@@ -4,6 +4,56 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.85: two v0.81 regressions found by CI (R.2 F22 difftest hang, F23 Rust tail call with a moved list); F24 replay timeout reason
+
+- **R.2 F22 (high, in the reviewer's own v0.81).** The CI full gate of v0.81 ran for over 75
+  minutes; v0.80 took 18.
+  - Cause: since v0.81 a non-terminating self tail call loops in constant stack instead of failing
+    fast with `E_DEPTH` (3,000 frames, milliseconds). `tools/difftest.py` skipped an interpreter
+    case that hit its 2 s alarm (`_Slow`) and drew a new input, up to `n × 50` = 2,500 tries per
+    function.
+  - `examples/prove_soundness.axs` has deliberately non-terminating functions (`no_termination`,
+    `no_term_callee`, `via_no_term`; `dec_to_zero` on huge `n`), so its difftest ran for up to
+    ~83 minutes per function. Locally it was the only file over a 600 s cap. In CI the step timeout
+    is 1500 s × 2.
+  - It was not caught locally because the v0.81 checks ran difftest on `toolkit.axs` only, not the
+    full gate.
+- **Fix:** like the property tester (which stops a function at its first `W_SLOW`), difftest stops
+  a function after 10 slow cases (at most 20 s) and lists it in the new output field
+  `slow_functions`. The gate records it per file.
+  - `difftest examples/prove_soundness.axs 50`: **105 s** (over 600 s before); 4,810 cases, 0
+    mismatches. `slow_functions`: `dec_to_zero`, `no_termination`, `no_term_callee`,
+    `via_no_term`.
+  - Coverage kept: `stdlib/numbers.axs` 1,510 cases in 56 s (v0.84: 1,550 in 115 s), `toolkit.axs`
+    3,011 in 88 s (v0.84: 3,050 in 154 s). A cut-off at 3 slow cases left `is_prime` with 7 cases,
+    so 10 was chosen.
+- **R.2 F23 (high, also v0.81).** The Rust tail-call loop pushed the `ensures` frame (clones of
+  the current parameters) *after* evaluating the arguments. When an argument moved a parameter
+  (`bsearch_range(xs, key, lo, mid)`: `let __a0 = xs;`), the push used it after the move, so
+  `examples/binsearch_recursive.ax` no longer compiled (E0382).
+  - The full gate's `cargo test` and difftest steps fail on it. The v0.81 checks did not include a
+    full gate run.
+  - Fix: the frame is pushed first; the parameters do not change before the reassignment.
+  - `cargo test` 4/4 with and without `--features contracts`; difftest 632 cases, 0 mismatches.
+- **R.2 F24 (medium).** `axon_smt._gate` replays a counterexample a second time with a 2 s alarm.
+  A replay that *timed out* was reported as "counterexample did not fail on replay (spurious or
+  unreachable state)", which is wrong.
+  - Under machine load (the quick gate next to 4 parallel difftests) this flipped `bad_loop`
+    from refuted to that reason, and the R10 snapshot reported drift.
+  - Now: "counterexample replay timeout (over 2 s): neither confirmed nor spurious". It contains
+    "timeout", so R10 treats it as volatile, like a solver timeout. It can never become "proved".
+  - Shown by calling `_gate` directly: v0.84 gives the "spurious" reason for a 5.5-million-iteration
+    replay; v0.85 gives the timeout reason. A fast refutation is still `refuted`.
+- **Full gate (local, z3 5.4.1): OK: all steps green in 1421.5 s.**
+  - difftest: 64,379 cases, 0 mismatches.
+  - `cargo test`: 56 of 58 crates pass; the other 2 are the documented expected-failure files.
+  - `hang_guard` OK.
+  - `slow_functions` are listed per file (e.g. `toolkit.axs`: `fib`, `is_prime`, `pad_left`).
+  - The CI artifact of v0.81 shows exactly these failures: `difftest`/`cargo test` on
+    `binsearch_recursive.ax` and `difftest examples/prove_soundness.axs 50 did not finish within
+    3000s`.
+  - G5: `axon.py` is unchanged; no hash can change.
+
 ## v0.84: the P3-7 benchmark from the cheat sheet alone; R.2 F20 (transpile via the API emitted no functions), F21
 
 - **LLM benchmark (ToDo P3-7 proof).** A fresh contestant (a general-purpose subagent with no

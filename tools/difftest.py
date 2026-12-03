@@ -54,7 +54,7 @@ def main():
     if ck.errors: print(json.dumps({"ok": False, "errors": ck.errors})); return 1
     old_alarm = signal.signal(signal.SIGALRM, A._alarm)
     try:
-        rnd, cases = random.Random(1), []
+        rnd, cases, slow_fns = random.Random(1), [], []
         for fn in mod.fns.values():
             # pure functions, and (ToDo P2-6) functions whose only effect is ffi through C externs
             if (fn.effects - {"ffi"}) or fn.name not in good: continue
@@ -64,7 +64,7 @@ def main():
             ptypes = [A.subst(inst, t) for _, t in fn.params]
             if any(A.has_fn(t) for t in ptypes + [fn.ret]):
                 continue  # ToDo P1-4 part 2: no generator and no printed form for function values
-            tries = ok_cases = 0
+            tries = ok_cases = slow = 0
             while ok_cases < n and tries < n * 50:
                 tries += 1
                 args = [A.gen(t, rnd) for t in ptypes]
@@ -80,6 +80,13 @@ def main():
                     out = ("ok", A.vshow(it.call(fn.name, args)))
                     ok_cases += 1
                 except A._Slow:
+                    # R.2 F22: since v0.81 a non-terminating self tail call loops instead of failing
+                    # fast with E_DEPTH; like the property tester (W_SLOW), stop trying this function
+                    # after 10 slow cases (<= 20 s) instead of spending 2 s on each of n * 50 tries
+                    slow += 1
+                    if slow >= 10:
+                        slow_fns.append(fn.name)
+                        break
                     continue
                 except A.AxFail:
                     continue  # a declared fail is a valid outcome, not an error to compare
@@ -152,7 +159,8 @@ def main():
     per_fn = {}
     for c in cases: per_fn[c[0]] = per_fn.get(c[0], 0) + 1
     print(json.dumps({"ok": not mism and len(got) == len(cases), "cases": len(cases),
-                      "per_function": per_fn, "error_outcomes": errs, "mismatches": mism[:10]}, indent=2))
+                      "per_function": per_fn, "error_outcomes": errs, "mismatches": mism[:10],
+                      "slow_functions": slow_fns}, indent=2))
     return 0 if not mism else 1
 
 

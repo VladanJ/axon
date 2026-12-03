@@ -419,7 +419,8 @@ def main(argv):
                 continue
             rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=1500)
             mism = len(j.get("mismatches", []))
-            report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1}
+            report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1,
+                                                          "slow_functions": j.get("slow_functions", [])}
             report["steps"]["difftest"]["mismatch_count"] += mism
             report["steps"]["difftest"]["cases"] += j.get("cases", 0)
             if rc == -1:

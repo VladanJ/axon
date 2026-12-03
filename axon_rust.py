@@ -759,7 +759,9 @@ class RustGen:
                 tup = ", ".join(f"{ident(p)}.clone()" for p, _ in fn.params)
                 push = f" if ax_contracts() {{ __frames.push(({tup},)); }}"
             asg = " ".join(f"{ident(p)} = __a{i};" for i, (p, _) in enumerate(fn.params))
-            return "{ " + " ".join(tmp) + push + " " + asg + " continue }", "Never"
+            # the frame (current parameters, for the ensures) is pushed before the arguments are
+            # evaluated: an argument may move a parameter (`f(xs, ...)`), R.2 F23
+            return "{" + push + " " + " ".join(tmp) + " " + asg + " continue }", "Never"
         if h in CTORS:
             tn = CTORS[h]
             if "." in tn:
