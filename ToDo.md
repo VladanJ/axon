@@ -127,7 +127,7 @@ for every one, and `tools/adversarial.py` flags all six), yet `python3 axon.py p
   must-not-prove case that covers it. The gate fails if a listed case is missing or proved.
 - `prove_complete.axs` still ≥ 29 proved; `tools/prove_mutants.py` 0 violations; R2 0 violations.
 
-### R2 (P0) — A prover fuzzer, so the next R1 is found by a tool, not a reviewer
+### R2 (P0) — A prover fuzzer, so the next R1 is found by a tool, not a reviewer — DONE (v0.68)
 
 **Why.** The must-not-prove suite was written by hand and missed six constructs. A grammar-based
 fuzzer explores combinations nobody thinks of.

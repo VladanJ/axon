@@ -151,6 +151,14 @@ def main(argv):
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("generic_bad: must-not cases or the type-rename hash test failed")
 
+    # R2 (P0): the prover fuzzer — 0 violations (proved + property-test counterexample) at a
+    # fixed seed. Its negative control (≥ 4 of the 6 R1 classes on v0.66) is documented in the
+    # CHANGELOG; it runs with AXON_ROOT pointed at a v0.66 worktree.
+    rc, j = run(["python3", "tools/prove_fuzz.py", "--quick", "--seed", "42"], timeout=600)
+    report["steps"]["prove_fuzz"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append("prove_fuzz: " + (j.get("summary") if isinstance(j, dict) else "failed"))
+
     # 3. hash
     hsh = {}
     for p in examples():

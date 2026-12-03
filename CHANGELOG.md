@@ -4,6 +4,32 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.68: the prover fuzzer (ToDo R2)
+
+The must-not-prove suite was written by hand and missed six constructs. `tools/prove_fuzz.py`
+generates small random functions over the SMT fragment (Int/List<Int>/Str/Float/U64 parameters,
+`let`/`if`, every partial operation, loops with `invariant`/`decreases` and `with` bindings,
+structural recursion with extra arguments, and six verbatim R1 attack templates), runs the SMT
+`prove` and the property tester on each, and reports a **violation** = "proved" plus a
+property-test counterexample. Counterexamples with code `E_DEPTH` are excluded (the interpreter's
+3000-frame stack limit is a resource bound outside the semantics; compiled Rust recurses deeper).
+
+- **Negative control (G4).** Against v0.66 (`git worktree`, `AXON_ROOT=/tmp/v066 python3
+  tools/prove_fuzz.py --seed 42 --count 5000`): **622 violations** (1,025 falsely proved
+  functions); the first 20 cover **4 of the 6 R1 classes** — `with_div` (7), `let_before_loop`
+  (8), `cond_loops` (4), `rec_arg` (1). Against v0.68 at the same seed: **0 violations, 0 errors**
+  (2,065 checked, 347 proved, 1,334 refuted, 384 unknown).
+- **0 violations over ≥ 20,000 functions** on the committed code:
+  `python3 tools/prove_fuzz.py --seed 42 --count 20000` → **0 violations, 0 errors** (8,193
+  checked, 1,319 proved, 5,255 refuted, 1,619 unknown, 11,807 invalid, 298 s).
+- **The fuzzer already earned its keep**: it found two real v0.66 bugs that the gate never
+  exercised — `z3.Int2BV`'s argument order changed in z3py ≥ 4.9 (`(a, num_bits)`), and U64
+  literals translated as `Int` because `U64` subclasses `int` and `val`'s dispatch checked
+  `isinstance(e, int)` first. Both fixed in `axon_smt.py` (a signature-sniffing `_int2bv`
+  helper and the dispatch order).
+- **Gate step:** `tools/check_all.py` runs the fuzzer at `--quick --seed 42` (500 functions) and
+  fails on any violation.
+
 ## v0.67: the SMT backend may no longer report a false "proved" (ToDo R1)
 
 A reviewer found **six ways** the SMT backend reported "proved" for wrong contracts (`axon.py test`

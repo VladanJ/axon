@@ -28,6 +28,20 @@ try:
 except ImportError:
     z3 = None
 
+if z3 is not None:
+    import inspect
+    # z3py >= 4.9 changed Int2BV's argument order from (num_bits, a) to (a, num_bits);
+    # detect it once so the SMT backend works on both (ToDo R3/R2).
+    _INT2BV_NEW = "num_bits" in str(inspect.signature(z3.Int2BV))
+
+    def _int2bv(a, n):
+        return z3.Int2BV(a, n) if _INT2BV_NEW else z3.Int2BV(n, a)
+else:
+    _INT2BV_NEW = True
+
+    def _int2bv(a, n):  # pragma: no cover — z3 is missing
+        return None
+
 ARITH = {"+", "-", "*"}
 CMP = {"<", "<=", ">", ">=", "=", "!="}
 
@@ -151,10 +165,10 @@ class SMT:
 
     def val(self, e):
         if isinstance(e, bool): return z3.BoolVal(e)
+        if isinstance(e, A.U64): return z3.BitVecVal(int(e), 64)  # before `int`: U64 subclasses int
         if isinstance(e, int): return z3.IntVal(e)
         if isinstance(e, float): return z3.FPVal(e, z3.Float64())
         if isinstance(e, A.Str): return z3.StringVal(str(e))
-        if isinstance(e, A.U64): return z3.BitVecVal(int(e), 64)
         if isinstance(e, A.Sym): return self.env.get(str(e))
         if not isinstance(e, list) or not e: return None
         h = e[0]
@@ -267,7 +281,7 @@ class SMT:
             return z3.fpToFP(z3.RNE(), z3.ToReal(a), z3.Float64())
         if h == "to_u64" and len(e) == 2:
             a = self.val(e[1])
-            return z3.Int2BV(64, a) if a is not None else None
+            return _int2bv(a, 64) if a is not None else None
         if h == "to_int" and len(e) == 2:
             a = self.val(e[1])
             if a is None: return None
@@ -501,7 +515,7 @@ def _solve_refute(smt, conds, timeout):
     """Solve `conds` for a counterexample that *really* fails in the interpreter (ToDo P0-1.2):
     the model is replayed and, if the replay passes, the parameter assignment is blocked and the
     solver asked again, so a "refuted" always carries a real counterexample."""
-    s = z3.Solver(); s.set("timeout", timeout * 1000); s.add(*smt.assume, *conds)
+    s = z3.Solver(); s.set("timeout", int(timeout * 1000)); s.add(*smt.assume, *conds)
     r = s.check()
     if r == z3.unsat: return "proved", None
     if r == z3.unknown: return "unknown", None
@@ -527,7 +541,7 @@ def _solve_refute(smt, conds, timeout):
     # last resort: a *small* counterexample (minimize |params|) often replays when the solver's
     # default model keeps landing in extreme regions where the contract happens to hold
     try:
-        o = z3.Optimize(); o.set("timeout", timeout * 1000); o.add(*smt.assume, *conds)
+        o = z3.Optimize(); o.set("timeout", int(timeout * 1000)); o.add(*smt.assume, *conds)
         for (p, _) in smt.fn.params:
             v = smt.env[p]
             if z3.is_int(v): o.minimize(z3.Abs(v))
