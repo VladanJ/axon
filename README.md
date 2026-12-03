@@ -1,5 +1,7 @@
 # Axon: a programming language designed for an LLM author
 
+[![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
+
 Axon is a small working prototype of a language designed for an LLM, not a human, as the primary writer and maintainer of code. It was designed by an AI assistant (using Copilot SDK in VS Code) with one rule: **ignore human readability and make every decision that makes the LLM's job easier.** Human views can be generated on demand (`axon.py render`).
 
 > **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
@@ -41,7 +43,15 @@ python3 axon.py rust    examples/binsearch.ax out/bs && (cd out/bs && cargo test
 python3 axon.py test    examples/stdlib/main.axs      # modules: main.axs imports stdlib/{lists,strings,numbers}.axs
 python3 axon.py impact  examples/stdlib/main.axs lists.max2  # cross-module dependents (numbers.sum_list)
 python3 tools/check_modules_bad.py                   # negative module suite: cycle/missing/clash/private -> 4/4
+python3 tools/check_all.py --quick                   # the regression gate without difftest/cargo (~4 min)
+python3 tools/check_all.py                           # the full gate (~25 min; needs z3 and cargo)
 ```
+
+**Continuous integration** ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)): every push
+and pull request runs the quick gate once per supported z3 (4.9.0, the minimum; 4.13.4; 5.4.1) and
+once without z3, plus the full gate (interpreter-vs-Rust difftest and `cargo test` of every
+transpilable example). A nightly job runs the prover fuzzer with a date-derived seed. Each job
+writes its gate report to the run summary and uploads the JSON as an artifact.
 
 ## What it looks like
 

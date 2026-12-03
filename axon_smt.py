@@ -97,6 +97,9 @@ class SMT:
         # actually evaluated (`&&`/`||` short-circuit, the branches of a value-level `if`). Every
         # obligation and every callee assumption created inside is conditional on it.
         self.guard = []
+        # ToDo R14: set by _z3_induct while it translates the step case: {"xs": decreasing
+        # parameter, "is_int": bool}. A self-call is then an induction-hypothesis call.
+        self.induct = None
 
     def guarded(self, cond, f):
         """Translate `f()` with `cond` added to the evaluation guard."""
@@ -365,6 +368,8 @@ class SMT:
         caller's slicing), add the callee's `requires[params := args]` as obligations, and return a
         fresh constant of the callee's return sort with the callee's `ensures` as assumptions (plus
         the i64 bounds for an Int result). Only proved, pure, non-generic callees may be assumed."""
+        if self.induct is not None and str(h) == self.fn.name:
+            return self.self_call_val(e)
         callee = self.mod.fns[str(h)]
         if getattr(callee, "type_params", []):
             self.unsupported = f"generic callee {h} (generic functions are never proved)"
@@ -382,9 +387,12 @@ class SMT:
         if len(e) - 1 != len(callee.params):
             self.unsupported = f"callee arity mismatch at {h}"
             return None
+        o_args = len(self.obl)
         avs = [self.val(x) for x in e[1:]]
         if any(v is None for v in avs):
             return None
+        # ToDo R.2 F15: the call only happens if evaluating its arguments did not fail
+        args_ok = [o["cond"] for o in self.obl[o_args:]]
         saved = dict(self.env)
         for (n, _), v in zip(callee.params, avs):
             self.env[n] = v
@@ -431,8 +439,67 @@ class SMT:
             # the other variables some `r` satisfies this — the assumption excludes no real state.
             # Assuming the bare ensures would let it constrain the caller where the call never runs
             # (`a >= 0 && g(a) == 0`) and discharge the callee's own requires (circular).
-            self.call_assume.append(z3.Implies(z3.And(*self.guard, *reqs), z3.And(*facts)))
+            # Nor where an argument fails (F15): `g(n + 1)` with `ensures result == x` would
+            # otherwise "prove" that `n + 1` fits in i64, i.e. discharge its own overflow check.
+            self.call_assume.append(z3.Implies(z3.And(*self.guard, *args_ok, *reqs), z3.And(*facts)))
         return r
+
+    def self_call_val(self, e):
+        """ToDo R14: a recursive call in the step case of a structural induction, anywhere in the
+        expression (a condition, a short-circuit operand, one branch of a value-level `if`). Like a
+        modular call (F1): the arguments' obligations and `requires[params := args]` are obligations
+        under the evaluation guard, and the result is a fresh `ih` with the induction hypothesis
+        `guard ∧ requires(args) ⟹ ensures(args, ih)` assumed. The hypothesis is valid because the
+        decreasing argument is syntactically `slice(xs, 1, len(xs))` / `n - 1` and every step state
+        has len(xs) >= 1 / n >= 1 (checked by _z3_induct), so the measure is smaller and >= 0."""
+        fn, ind = self.fn, self.induct
+        args = e[1:]
+        if len(args) != len(fn.params):
+            self.unsupported = "self-call arity"
+            return None
+        xs = ind["xs"]
+        xi = [n for n, _ in fn.params].index(xs)
+        want = ["slice", A.Sym(xs), 1, ["len", A.Sym(xs)]] if not ind["is_int"] else ["-", A.Sym(xs), 1]
+        if args[xi] != want:
+            self.unsupported = "not a structural decrease"
+            return None
+        o_args = len(self.obl)
+        if any(self.val(a) is None for a in args):  # registers the arguments' obligations (guarded)
+            return None
+        args_ok = [o["cond"] for o in self.obl[o_args:]]  # F15: the call needs its arguments
+        # The requires/ensures are translated with the argument ASTs substituted (as before v0.78):
+        # `len(slice(xs, 1, len(xs)))` stays the linear `len(xs) - 1`, which z3 solves fast. The
+        # re-translated arguments only duplicate the obligations registered just above.
+        actual = {A.Sym(n): a for (n, _), a in zip(fn.params, args)}
+        reqs = []
+        for r in fn.requires:
+            o0 = len(self.obl)
+            rz = self.bool(A._subst_many(r, actual))
+            del self.obl[o0:]
+            if rz is None:
+                self.unsupported = self.unsupported or "unsupported recursive requires"
+                return None
+            reqs.append(rz)
+            self.obligation(rz, f"recursive call {fn.name}: requires")
+        ih = self.fresh(z3.IntSort(), "ih")
+        facts = [z3.And(I64_LO <= ih, ih <= I64_HI)]
+        saved = self.env.get("result"); self.env["result"] = ih
+        try:
+            for en in fn.ensures:
+                o0 = len(self.obl)
+                enz = self.bool(A._subst_many(en, actual))
+                # evaluating the ensures cannot fail in any state satisfying the requires: the
+                # base and step cases verify exactly that, so by induction it holds here too
+                del self.obl[o0:]
+                if enz is None:
+                    self.unsupported = "unsupported induction hypothesis"
+                    return None
+                facts.append(enz)
+        finally:
+            if saved is None: self.env.pop("result", None)
+            else: self.env["result"] = saved
+        self.call_assume.append(z3.Implies(z3.And(*self.guard, *args_ok, *reqs), z3.And(*facts)))
+        return ih
 
     def _trunc(self, a, b):
         """Axon quot/rem: truncation toward zero. Returns (q, r)."""
@@ -1109,12 +1176,23 @@ def _z3_induct(fn, mod, smt, timeout):
     st, cex = _verify(smt, [reqz, c0], base_obls + ens_obls, base_ens, timeout,
                       assume=[*base_assume, *ens_assume])
     if st != "proved": return st, cex
-    # ---- step case: reqz ∧ ¬cond, per path, at most one self-call each ----
+    # ---- step case: reqz ∧ ¬cond, per path; any number of self-calls (ToDo R14) ----
     pos0 = [reqz, z3.Length(smt.env[xs]) >= 1] if not is_int else [reqz, smt.env[xs] != 0]
     if is_int:
         # termination: an Int-decrease step must stay non-negative, or the recursion diverges
         st, cex = _verify(smt, pos0, [], [smt.env[xs] >= 1], timeout)
         if st != "proved": return st, cex
+    smt.induct = {"xs": xs, "is_int": is_int}  # self-calls become induction-hypothesis calls
+    try:
+        return _z3_induct_steps(fn, smt, step, pos0, timeout)
+    finally:
+        smt.induct = None
+
+
+def _z3_induct_steps(fn, smt, step, pos0, timeout):
+    """The step case of _z3_induct, per path: every self-call (in a path condition or in the
+    result, guarded or not, any number of them) is an induction-hypothesis call (ToDo R14,
+    SMT.self_call_val)."""
     for steps, res_expr in smt._paths(step):
         pc, pc_assume = [], []
         for prefix, c_expr, pol in steps:
@@ -1130,72 +1208,9 @@ def _z3_induct(fn, mod, smt, timeout):
             pc.append(cz if pol else z3.Not(cz))
             pc_assume += smt.call_assume[as_c:]
         pos = [*pos0, *pc]
-        calls = A._self_calls(res_expr, fn.name, [])
-        if len(calls) > 1:
-            return "unknown", "more than one self-call on a step path"
-        ihz, replaced = [], res_expr
-        if calls:
-            call = calls[0]
-            args = call[1:]
-            if len(args) != len(fn.params):
-                return "unknown", "self-call arity"
-            xi = [n for n, _ in fn.params].index(xs)
-            want = ["slice", A.Sym(xs), 1, ["len", A.Sym(xs)]] if not is_int else ["-", A.Sym(xs), 1]
-            if args[xi] != want:
-                return "unknown", "not a structural decrease"
-            # ToDo R1: translate EVERY argument of the recursive call, once, and verify its
-            # obligations under pos (the previous code only substituted the ASTs into the
-            # requires/ensures, so e.g. `rec_arg(xs, k / 0)` never checked `k / 0`)
-            obl_args = len(smt.obl)
-            as_args = len(smt.call_assume)
-            avs = [smt.val(a) for a in args]
-            if any(v is None for v in avs):
-                return "unknown", smt.unsupported or "unsupported recursive call argument"
-            st, cex = _verify(smt, pos, smt.obl[obl_args:], [], timeout,
-                              assume=[*pc_assume, *smt.call_assume[as_args:]])
-            if st != "proved":
-                return st, cex
-            pc_assume += smt.call_assume[as_args:]
-            # the recursive call's requires must hold under pos (AST-substituted as before; the
-            # arguments themselves were already translated and their obligations verified above)
-            actual = {A.Sym(n): a for (n, _), a in zip(fn.params, args)}
-            obl_ih = len(smt.obl)
-            as_ih = len(smt.call_assume)
-            for r in fn.requires:
-                rz = smt.bool(A._subst_many(r, actual))
-                if rz is None:
-                    return "unknown", smt.unsupported or "unsupported recursive requires"
-                r_, cex = _solve_refute(smt, [*pos, *pc_assume, z3.Not(rz)], timeout)
-                if r_ == "refuted": return "refuted", cex
-                if r_ == "unknown": return "unknown", cex or "timeout on recursive requires"
-            # the induction hypothesis: ensures[params := args, result := ih]. The substitution is
-            # at the AST level (as before): it keeps `len(slice(xs, 1, len(xs)))` as the exact
-            # `len(xs) - 1` rewrite, which z3 solves in linear arithmetic (an env-bound extract
-            # term grinds in the sequence theory). The recursive-call *arguments* were already
-            # translated and their obligations verified above, so no soundness is lost.
-            ih = smt.fresh(z3.IntSort(), "ih")
-            ihz.append(z3.And(I64_LO <= ih, ih <= I64_HI))  # recursive results are i64 values
-            smt.env[str(ih)] = ih  # the replaced body references the ih constant by name
-            for en in fn.ensures:
-                en2 = A._subst_many(en, actual)
-                saved_r = smt.env.get("result"); smt.env["result"] = ih
-                enz = smt.bool(en2)
-                if saved_r is None: smt.env.pop("result", None)
-                else: smt.env["result"] = saved_r
-                if enz is None:
-                    return "unknown", "unsupported induction hypothesis"
-                ihz.append(enz)
-            # the retranslated slice/len inside the IH duplicates the already-verified argument
-            # obligations; verify them under pos so the obligation accounting stays honest (ToDo R1)
-            st, cex = _verify(smt, pos, smt.obl[obl_ih:], [], timeout,
-                              assume=[*pc_assume, *smt.call_assume[as_ih:]])
-            if st != "proved":
-                return st, cex
-            pc_assume += smt.call_assume[as_ih:]
-            replaced = A._replace_node(res_expr, call, A.Sym(str(ih)))
         obl2 = len(smt.obl)
         as2 = len(smt.call_assume)
-        sv = smt.val(replaced)
+        sv = smt.val(res_expr)
         if sv is None: return "unknown", smt.unsupported or "unsupported step"
         step_obls = smt.obl[obl2:]
         step_assume = smt.call_assume[as2:]
@@ -1208,7 +1223,7 @@ def _z3_induct(fn, mod, smt, timeout):
         if saved is None: smt.env.pop("result", None)
         else: smt.env["result"] = saved
         if any(en is None for en in step_ens): return "unknown", smt.unsupported or "unsupported step ensures"
-        st, cex = _verify(smt, [*pos, *ihz], step_obls + ens_obls, step_ens, timeout,
+        st, cex = _verify(smt, pos, step_obls + ens_obls, step_ens, timeout,
                           assume=[*pc_assume, *step_assume, *ens_assume])
         if st != "proved": return st, cex
     return "proved", None

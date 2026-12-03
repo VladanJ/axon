@@ -30,6 +30,9 @@ CASES = [  # (file relative to examples/generic_bad, expected error code)
     # ToDo R7 (v0.72): the same `?`-typed payload used as Int in one match and as a list in the
     # next — the flexible inference variable must conflict, not silently act as a wildcard
     ("gb17_infer_conflict.axs", "E_TYPE"),
+    # ToDo R16 (v0.78): the conflict message names the type fixed by the first use and both lines
+    ("gb18_infer_conflict_method.axs", "E_TYPE",
+     r"used as Int at line 9 .* and as a list .* at line 10"),
 ]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,23 +44,24 @@ def first_error_code(mod):
         ck.check()
     except Exception as e:
         return f"internal: {e}"
-    return ck.errors[0]["code"] if ck.errors else None  # None = the case failed to fail
+    return (ck.errors[0]["code"], ck.errors[0].get("message", "")) if ck.errors else (None, "")
 
 
 def main():
     bad_dir = os.path.join(ROOT, "examples", "generic_bad")
     results, ok = [], True
-    for fname, code in CASES:
+    for fname, code, *msg_re in CASES:
         try:
             mod = A.load_file(os.path.join(bad_dir, fname))
-            got = first_error_code(mod)
-            good = got == code
-            ok = ok and good
-            results.append({"file": fname, "expected": code, "ok": good, "got": got})
+            got, msg = first_error_code(mod)
         except A.AxError as e:  # a load-time error counts if it is the expected code
-            good = e.d["code"] == code
-            ok = ok and good
-            results.append({"file": fname, "expected": code, "ok": good, "got": e.d["code"]})
+            got, msg = e.d["code"], e.d.get("message", "")
+        good = got == code and all(re.search(r, msg) for r in msg_re)
+        ok = ok and good
+        r = {"file": fname, "expected": code, "ok": good, "got": got}
+        if msg_re:
+            r["message"] = msg
+        results.append(r)
     # hash stability: renaming type parameters must not change any hash (v0.58-style)
     src = open(os.path.join(ROOT, "examples", "generic_types.axs")).read()
     renamed = re.sub(r"\bT\b", "X", re.sub(r"\bE\b", "Y", src))

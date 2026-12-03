@@ -10,7 +10,7 @@
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
 // proved helpers (correct contracts, needed as callees by the R5 modular-call cases; the gate and
-// the adversarial tool ignore them): mod_inc mod_pos dom_id dom_only
+// the adversarial tool ignore them): mod_inc mod_pos dom_id dom_only id_ens
 module prove_soundness
 
 // ---- order theory (ordered_prove): three-valued evaluation ----
@@ -409,3 +409,48 @@ requires s.len() == 1
 ensures result
 { s <= "𯿿" }
 
+
+// ---- ToDo R14 (v0.78): guarded self-calls in induction must not prove what is false ----
+// the same arguments again: the recursion does not terminate for n != 0 and k >= 2
+fn depth_and_noterm(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0
+{ if n == 0 { 0 } else { if k >= 2 && depth_and_noterm(n, k) >= 0 { 1 } else { 0 } } }
+
+// false at n == 0
+fn depth_and_bad(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 1
+{ if n == 0 { 0 } else { if k >= 2 && depth_and_bad(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+
+// false at n == 0 (result < n)
+fn depth_if_bad(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0 && result < n
+{ if n == 0 { 0 } else { let t = if k >= 2 { depth_if_bad(n - 1, k - 1) } else { 0 }; t + 1 } }
+
+// k == 1: `k < 1` is false, so the call runs with k - 1 == 0, violating its own requires
+fn depth_or_req(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0
+{ if n == 0 { 0 } else { if k < 1 || depth_or_req(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+
+// ---- ToDo R.2 F15 (v0.78): a call's contract holds only if its arguments evaluated. v0.70-v0.77
+// assumed `ensures result == x` for `id_ens(n + 1)` and so "proved" that n + 1 fits in i64:
+// arg_ovf_call and arg_ovf_ens were falsely proved (both raise E_OVERFLOW at n = i64::MAX).
+fn id_ens(x: Int) -> Int
+ensures result == x
+{ x }
+
+fn arg_ovf_call(n: Int) -> Int
+ensures true
+{ id_ens(n + 1) }
+
+fn arg_ovf_ens(n: Int) -> Int
+ensures result == n + 1
+{ id_ens(n + 1) }
+
+// the induction hypothesis must not discharge the recursive argument's overflow check either
+fn count_up(xs: List<Int>, n: Int) -> Int
+ensures result == n + xs.len()
+{ if xs.len() == 0 { n } else { count_up(xs.slice(1, xs.len()), n + 1) } }

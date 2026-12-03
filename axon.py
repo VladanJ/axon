@@ -739,6 +739,9 @@ def load(src, surface=False):
 def load_forms(forms, surface=False):
     fns, tests, externs, modname = {}, [], {}, "main"
     load_types(forms)
+    # ToDo R15: `fails` is not reserved. `(test t (fails CODE e))` is an expected-failure test when
+    # CODE is a failure code, or when no user function is named `fails`; otherwise it is a call.
+    user_fails = any(isinstance(f, list) and len(f) > 1 and f[0] == "fn" and f[1] == "fails" for f in forms)
     for i, f in enumerate(forms):
         p = f"form[{i}]"
         if not isinstance(f, list) or not f or not isinstance(f[0], Sym):
@@ -754,7 +757,8 @@ def load_forms(forms, surface=False):
         elif f[0] == "test":
             if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
             code = None
-            if isinstance(f[2], list) and f[2] and f[2][0] == "fails" and len(f[2]) == 3:
+            if (isinstance(f[2], list) and f[2] and f[2][0] == "fails" and len(f[2]) == 3
+                    and (not user_fails or str(f[2][1]) in FAILS)):
                 code = str(f[2][1])
                 if code not in FAILS:
                     raise AxError("E_FORM", f"unknown expected-failure code '{code}'", p,
@@ -800,7 +804,19 @@ def _rt_type(t, own, prefix):
     return t
 
 
-def _re_expr(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=(), ctormap=()):
+def _re_expr(e, *args, **kw):
+    """`_re_expr0`, keeping the surface line of every rewritten node (ToDo R10/R16: without this,
+    every diagnostic of a surface module pointed at its fn header line)."""
+    r = _re_expr0(e, *args, **kw)
+    if r is not e and isinstance(r, list) and isinstance(e, list):
+        import axon_surface as AS
+        ln = AS.LINES.get(id(e))
+        if ln is not None:
+            AS.mark_one(r, ln)
+    return r
+
+
+def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=(), ctormap=()):
     """Rewrite one module's expression: calls to its own functions/constructors gain the module
     prefix (ToDo R6: constructors register qualified), and qualified calls `X.f` are validated
     against the imports (existence and pub; constructors are always importable). Locals bound by
@@ -1136,16 +1152,19 @@ FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_DECREASES", 
 # the compiled Rust panic message (the interpreter compares the code itself, not the message)
 
 
-def subst_flex(flex, t):
+def subst_flex(flex, t, seen=(), unresolved="?"):
     """ToDo R7: replace flexible inference variables by their recorded resolutions; an unresolved
-    variable becomes `?` again (the Rust backend compiles it as `()`)."""
+    variable becomes `?` again (the Rust backend compiles it as `()`). A resolution may itself
+    contain variables (R16: a first use as a list fixes `List<fresh>`), so it is substituted too."""
     if isinstance(t, tuple) and t[0] == "Flex":
         r = flex.get(t[1])
-        return r if r is not None else "?"
+        if r is None or t[1] in seen:
+            return unresolved
+        return subst_flex(flex, r, seen + (t[1],), unresolved)
     if isinstance(t, tuple) and t[0] in ("List", "Option"):
-        return (t[0], subst_flex(flex, t[1]))
+        return (t[0], subst_flex(flex, t[1], seen, unresolved))
     if isinstance(t, tuple) and t[0] == "Adt":
-        return ("Adt", t[1], tuple(subst_flex(flex, a) for a in t[2]))
+        return ("Adt", t[1], tuple(subst_flex(flex, a, seen, unresolved) for a in t[2]))
     return t
 
 
@@ -1194,11 +1213,7 @@ class Checker:
                     return a
                 r = self.flex[i]
                 if b is not None and not is_soft(b) and join(r, b) is None:
-                    raise AxError("E_TYPE",
-                                  f"conflicting uses of the same value: this use expects {tstr(b)}, "
-                                  f"the use at {self.flex_loc[i]} fixed it as {tstr(r)}",
-                                  path, fix="both uses must agree on one type, or annotate the "
-                                          "binding explicitly (e.g. `let r: Result<Int, Int> = ...`)")
+                    raise self._flex_conflict(i, tstr(b), path)
                 return r
             if (isinstance(a, tuple) and a[0] in ("List", "Option") and isinstance(b, tuple)
                     and b[0] == a[0]):
@@ -1209,6 +1224,18 @@ class Checker:
             return a
         return walk(got, want), walk(want, got)
 
+    def _loc(self, path):
+        ln = node_line(self.mod, path)
+        return f"line {ln} ({path})" if ln else path
+
+    def _flex_conflict(self, i, wanted, path):
+        """ToDo R16: name the type the first use fixed and both locations."""
+        return AxError("E_TYPE",
+                       f"conflicting uses of the same value: it is used as {tstr(self.flex[i])} at "
+                       f"{self._loc(self.flex_loc[i])} and as {wanted} at {self._loc(path)}",
+                       path, fix="both uses must agree on one type, or annotate the binding "
+                                 "explicitly (e.g. `let r: Result<Int, Int> = ...`)")
+
     def want(self, got, want, path, what):
         got, want = self._resolve_flex(got, want, path)  # ToDo R7: fix `?`-vars at their first use
         if join(got, want) is None:
@@ -1216,6 +1243,18 @@ class Checker:
 
     def elem(self, t, path, what):
         if t in ("Never", "?"): return t
+        if isinstance(t, tuple) and t[0] == "Flex":
+            # ToDo R16: a `?`-variable used as a list. Unresolved: this first use fixes it as a list
+            # of a fresh variable; resolved to a non-list: a conflict naming both uses.
+            i = t[1]
+            r = self.flex.get(i)
+            if r is None:
+                e = self._flexify("?")
+                self.flex[i] = ("List", e); self.flex_loc[i] = path
+                return e
+            if isinstance(r, tuple) and r[0] == "List": return r[1]
+            if r == "Never": return r
+            raise self._flex_conflict(i, f"a list ({what})", path)
         if isinstance(t, tuple) and t[0] == "List": return t[1]
         raise AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
 
@@ -1230,6 +1269,7 @@ class Checker:
     def seq(self, t, path, what):
         """Element type for operations that accept a list or a string (a string's elements are 1-char strings)."""
         if t == "Str": return "Str"
+        if isinstance(t, tuple) and t[0] == "Flex" and self.flex.get(t[1]) == "Str": return "Str"
         return self.elem(t, path, what + " (a list or a string)")
 
     def tc(self, e, env, path):
@@ -1680,8 +1720,9 @@ class Checker:
         t, effs = self.tc(fn.body, env, f"{p}/body")
         self.want(t, fn.ret, f"{p}/body", "return value")
         # ToDo R7: the resolved types of `?`-carrying let bindings, for the Rust backend (which
-        # re-derives types on its own); unresolved variables stay "?" and compile as `()`.
-        self.mod.infer_lets[fn.name] = {n: subst_flex(self.flex, tt)
+        # re-derives types on its own). A variable no use resolved is unconstrained, so `()` is a
+        # valid Rust type for it; `_` is not always inferable (R16: `Result<Rc<Vec<_>>, i64>`).
+        self.mod.infer_lets[fn.name] = {n: subst_flex(self.flex, tt, unresolved="Unit")
                                         for n, tt in self.cur_lets.items()}
         fn.compared = self.compared
         extra = set(effs) - fn.effects
@@ -3279,7 +3320,7 @@ def _smt_or_legacy(fn, mod, proved=None):
     import axon_smt
     if axon_smt.z3 is not None:
         try:
-            status, cex = axon_smt.z3_prove(fn, mod, proved=proved)
+            status, cex = _z3_prove_walled(fn, mod, proved)
         except Exception as e:
             return "unbounded", f"internal: smt error: {type(e).__name__}: {e}", None
         if status in ("proved", "refuted"):
@@ -3297,9 +3338,7 @@ def _smt_or_legacy(fn, mod, proved=None):
             s, c = prover(fn, mod)
             ok, err = axon_smt._replay_fails(fn, mod, c) if c else (False, None)
             if s == "refuted" and c and ok:
-                if err is not None:  # ToDo R10: the replay's error + path for the report
-                    c = {**c, "_error": err.d.get("code"), "_path": err.d.get("path")}
-                return "refuted", c, how
+                return "refuted", _replay_report(c, err), how
         # keep the SMT's reason: an `internal:` reason is a prover bug and must fail the gate
         return "unbounded", cex if isinstance(cex, str) else None, None
     # Without z3 (R4): the hand-written provers may only *refute*, gated by the replay — never
@@ -3307,9 +3346,66 @@ def _smt_or_legacy(fn, mod, proved=None):
     for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                         (ordered_prove, "ordered")):
         s, c = prover(fn, mod)
-        if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c)[0]:  # (ok, err), not a bool
-            return "refuted", c, how
+        ok, err = axon_smt._replay_fails(fn, mod, c) if c else (False, None)
+        if s == "refuted" and c and ok:
+            return "refuted", _replay_report(c, err), how
     return "unbounded", axon_smt.Z3_REASON or "z3 not available", None
+
+
+def _z3_prove_walled(fn, mod, proved):
+    """ToDo R13: with AXON_PROVE_WALL=N (seconds), each function is proved in a forked child that
+    is killed after N seconds — the only way out of a solver that hangs without honouring its own
+    timeout (z3 < 4.9.0's scoped_timer deadlock). Off by default (a fork per function)."""
+    import axon_smt
+    wall = float(os.environ.get("AXON_PROVE_WALL") or 0)
+    if wall <= 0 or not hasattr(os, "fork"):
+        return axon_smt.z3_prove(fn, mod, proved=proved)
+    import pickle, select, signal as _signal
+    rfd, wfd = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # child: prove, send the result, exit without running any cleanup
+        os.close(rfd)
+        try:
+            data = pickle.dumps(("ok", axon_smt.z3_prove(fn, mod, proved=proved)))
+        except BaseException as e:
+            data = pickle.dumps(("err", f"{type(e).__name__}: {e}"))
+        with os.fdopen(wfd, "wb") as fh:
+            fh.write(data)
+        os._exit(0)
+    os.close(wfd)
+    chunks, deadline, done = [], time.time() + wall, False
+    with os.fdopen(rfd, "rb") as fh:
+        while True:
+            left = deadline - time.time()
+            if left <= 0 or not select.select([fh], [], [], left)[0]:
+                break
+            b = os.read(fh.fileno(), 1 << 16)
+            if not b:
+                done = True
+                break
+            chunks.append(b)
+    if not done:
+        os.kill(pid, _signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return "unknown", f"solver did not return within {wall:g}s (AXON_PROVE_WALL)"
+    os.waitpid(pid, 0)
+    kind, val = pickle.loads(b"".join(chunks))
+    if kind == "err":
+        raise RuntimeError(val)
+    return val
+
+
+def _replay_report(c, err):
+    """ToDo R10: a hand-written prover's refutation, confirmed by the replay, names what failed
+    (the replay's error), where (its path, turned into a line by the caller) and the fix."""
+    if err is None:
+        return c
+    c = {**c, "_error": err.d.get("code"), "_path": err.d.get("path")}
+    if c.get("_obligation") is None:
+        c["_obligation"] = f"{err.d.get('message')} ({err.d.get('code')})"
+    if c.get("_fix") is None and err.d.get("fix"):
+        c["_fix"] = err.d.get("fix")
+    return c
 
 
 def prove(mod, names, budget=200_000):

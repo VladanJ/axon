@@ -26,10 +26,13 @@ def s(x): return A.Sym(x)
 class Gen:
     """Typed expression generator; every expression is well-typed by construction."""
 
-    def __init__(self, rnd, params, ret, helper=False):
+    def __init__(self, rnd, params, ret, helpers=()):
         self.rnd, self.params, self.ret = rnd, params, ret
         self.n = 0
-        self.helper = helper  # ToDo R5: the generated module sometimes has a proved helper `g`
+        # ToDo R5/R17: names of the module's proved Int -> Int helpers (1-3, random contracts);
+        # every Int expression position may call one (conditions, short-circuit operands,
+        # branches, let values, loop clauses)
+        self.helpers = list(helpers)
 
     def fresh(self, tag):
         self.n += 1
@@ -55,8 +58,8 @@ class Gen:
             base = [0, 1, 2, 3, 7, 100, -1]
             if n:
                 base.append(s(n))
-            if self.helper and r.random() < 0.15:  # ToDo R5: a call to the proved helper
-                base.append([s("g"), ints(d + 1)])
+            if self.helpers and r.random() < 0.3:  # ToDo R5/R17: a call to a helper
+                base.append([s(r.choice(self.helpers)), ints(d + 1)])
             if loop_vars and not deep:
                 base.append(s(r.choice(list(loop_vars))))
             if xs:
@@ -167,7 +170,7 @@ class Gen:
             cands += [["<", s(n), self.clean_int(d + 1, loop_vars)], [">=", s(n), 0]]
         if xs:
             cands.append(["=", ["len", s(xs)], 0])
-        cands += [[True], [False], ["not", self.clean_bool(d + 1, loop_vars)]]
+        cands += [True, False, ["not", self.clean_bool(d + 1, loop_vars)]]
         return r.choice(cands)
 
     # ---- whole-function shapes ----
@@ -187,16 +190,17 @@ class Gen:
 
     def rec_body(self, fname, dec_param, list_based):
         if list_based:
-            rec = [s(fname), ["slice", s(dec_param), 1, ["len", s(dec_param)]]]
+            dec_arg = ["slice", s(dec_param), 1, ["len", s(dec_param)]]
             cond = ["=", ["len", s(dec_param)], 0]
         else:
-            rec = [s(fname), ["-", s(dec_param), 1]]
+            dec_arg = ["-", s(dec_param), 1]
             cond = ["=", s(dec_param), 0]
-        for n, t in self.params:  # extra arguments: the R1 `rec_arg` class
+        rec = [s(fname)]
+        for n, t in self.params:  # in parameter order (ToDo R17: the decrease argument went first)
             if n == dec_param:
-                continue
-            if t == "Int" and self.rnd.random() < 0.6:
-                rec.append(self.rnd.choice([[s(n)], ["fdiv", s(n), 0], ["quot", s(n), 0]]))
+                rec.append(dec_arg)
+            elif t == "Int" and self.rnd.random() < 0.6:  # extra arguments: the R1 `rec_arg` class
+                rec.append(self.rnd.choice([s(n), ["fdiv", s(n), 0], ["quot", s(n), 0]]))
             else:
                 rec.append(s(n))
         # the step IS the recursive call: no arithmetic on its result, so no overflow obligations
@@ -210,9 +214,14 @@ class Gen:
         bound = s(n) if n else 10
         invs = self.rnd.sample([[">=", s(i), 0], ["<=", s(i), bound]], self.rnd.randint(1, 2))
         nxt = ["+", s(i), self.rnd.choice([1, 2])]
+        if self.helpers and self.rnd.random() < 0.3:  # ToDo R17: a call inside the loop body
+            nxt = ["+", s(i), ["abs", [s(self.rnd.choice(self.helpers)), s(i)]]]
+        plain_nxt = nxt  # the `result` clause cannot see a `with` binding
         clauses = [["vars", [s(i), s("Int"), self.rnd.choice([0, 1])]], ["invariant"] + invs,
                    ["decreases", ["-", bound, s(i)]],
                    ["until", ["not", ["<", s(i), bound]]], ["next", nxt]]
+        if self.helpers and self.rnd.random() < 0.2:  # ToDo R17: a call in the loop condition
+            clauses[3] = ["until", ["not", ["<", [s(self.rnd.choice(self.helpers)), s(i)], bound]]]
         if self.rnd.random() < 0.5:
             d = self.fresh("d")
             wx = self.rnd.choice([["fdiv", 100, ["-", s(i), s(i)]],
@@ -220,7 +229,7 @@ class Gen:
             clauses.append(["with", [s(d), wx]])
             nxt = ["if", [">", s(d), 0], nxt, nxt]
             clauses[-2] = ["next", nxt]
-        clauses.append(["result", self.rnd.choice([[s(i)], nxt])])
+        clauses.append(["result", self.rnd.choice([s(i), plain_nxt])])
         body = ["loop"] + clauses
         if self.rnd.random() < 0.4:  # the R1 let_before_loop class
             k = self.fresh("k")
@@ -239,13 +248,15 @@ class Gen:
             return ["loop", ["vars", [s(v), s("Int"), 0]], ["invariant", [">=", s(v), 0]],
                     ["decreases", ["-", bound, s(v)]], ["until", ["not", ["<", s(v), bound]]],
                     ["next", ["+", s(v), 1]], ["result", s(v)]]
+        return ["if", cond, branch(i), branch(j)]  # ToDo R17: the return was missing until v0.78
 
 
 def attack_template(rnd, params):
     """One of the six R1 shapes verbatim (parameter names adjusted) — the v0.66 backend falsely
-    proved every one, so these are the negative control's guaranteed finds. Returns
-    (ret, body, op, e, requires, helper) or None when the parameters do not fit; `helper` is
-    "restate" when the template needs the helper whose ensures restates its requires."""
+    proved every one, so these are the negative control's guaranteed finds; later reviews added
+    the guarded-call (v0.76), self-call-under-&& and argument-overflow (v0.78) shapes. Returns
+    (ret, body, op, e, requires, helper, source) or None when the parameters do not fit; `helper`
+    is "restate"/"exact_free" when the template needs that kind of helper `g`."""
     xs = next((n for n, t in params if t == ("List", "Int")), None)
     ni = next((n for n, t in params if t == "Int"), None)
     fl = next((n for n, t in params if t == "Float"), None)
@@ -255,6 +266,7 @@ def attack_template(rnd, params):
     if ni:
         fits += [1, 2, 3]  # with_div, let_before_loop, cond_loops
         fits += [6, 7]  # guarded_call, if_call (review of v0.75: callee contracts assumed unguarded)
+        fits += [8, 9]  # R14: self-call under &&; F15: a call whose argument can overflow
     if fl:
         fits += [4, 5]  # list_zero, nan_list2
     if not fits:
@@ -263,15 +275,24 @@ def attack_template(rnd, params):
     if kind == 6:  # guarded_call: g(n) runs only when n is in g's domain; the else-branch is wrong
         body = ["if", ["and", [">=", s(ni), -100], ["<=", s(ni), 100], ["=", ["g", s(ni)], s(ni)]],
                 0, s(ni)]
-        return "Int", body, ">=", 0, [], "restate"
+        return "Int", body, ">=", 0, [], "restate", "template guarded_call"
     if kind == 7:  # if_call: the call is in one branch of a value-level `if` inside a `let`
         body = ["let", s("$t"), ["if", ["and", [">=", s(ni), -100], ["<=", s(ni), 100]],
                                  ["-", ["g", s(ni)], s(ni)], s(ni)], s("$t")]
-        return "Int", body, ">=", 0, [], "restate"
+        return "Int", body, ">=", 0, [], "restate", "template if_call"
+    if kind == 8:  # R14: the self-call runs only under `&&`; the contract is random
+        args = [["-", s(ni), 1] if n == ni else s(n) for n, _ in params]
+        body = ["if", ["=", s(ni), 0], 0,
+                ["if", ["and", [">=", s(ni), 2], [">=", ["f"] + args, 0]], 1, 0]]
+        op, e = rnd.choice([(">=", 0), (">=", 1), ("<=", 1), ("=", 0), ("<", 1)])
+        return "Int", body, op, e, [[">=", s(ni), 0], ["<", s(ni), 1000]], None, "template self_call_and"
+    if kind == 9:  # F15: g's exact contract must not discharge the overflow check of n + 1
+        return "Int", ["g", ["+", s(ni), 1]], "=", s("result"), [], "exact_free", "template arg_overflow_call"
     if kind == 0:  # rec_arg: the extra argument is poisoned, the step is the bare call
-        body = ["if", ["=", ["len", s(xs)], 0], 0,
-                ["f", ["slice", s(xs), 1, ["len", s(xs)]], ["fdiv", s(ni), 0]]]
-        return "Int", body, "=", s("result"), [], None
+        args = [["slice", s(xs), 1, ["len", s(xs)]] if n == xs else ["fdiv", s(ni), 0] if n == ni
+                else s(n) for n, _ in params]  # in parameter order (R17: was fixed to (xs, ni))
+        body = ["if", ["=", ["len", s(xs)], 0], 0, ["f"] + args]
+        return "Int", body, "=", s("result"), [], None, "template rec_arg"
     if kind == 1:  # with_div
         i = "$i"
         body = ["loop", ["vars", [s(i), s("Int"), 0]],
@@ -281,7 +302,7 @@ def attack_template(rnd, params):
                 ["with", [s("$d"), ["fdiv", s(ni), ["-", s(i), s(i)]]]],
                 ["next", ["if", [">", s("$d"), 0], ["+", s(i), 1], ["+", s(i), 1]]],
                 ["result", s(i)]]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None, "template with_div"
     if kind == 2:  # let_before_loop
         i = "$i"
         body = ["let", s("$k"), ["fdiv", 100, s(ni)],
@@ -291,7 +312,7 @@ def attack_template(rnd, params):
                  ["until", ["not", ["<", s(i), s(ni)]]],
                  ["next", ["if", [">", s("$k"), 0], ["+", s(i), 1], ["+", s(i), 1]]],
                  ["result", s(i)]]]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None, "template let_before_loop"
     if kind == 3:  # cond_loops
 
         def branch(v):
@@ -301,24 +322,32 @@ def attack_template(rnd, params):
                     ["until", ["not", ["<", s(v), s(ni)]]],
                     ["next", ["+", s(v), 1]], ["result", s(v)]]
         body = ["if", [">", ["fdiv", 100, s(ni)], -1], branch("$i"), branch("$j")]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None, "template cond_loops"
     if kind == 4:  # list_zero: [x] == [neg(x)] holds for x = 0.0 in Python, `!result` is false
         body = ["=", ["list", s(fl)], ["list", ["neg", s(fl)]]]
-        return "Bool", body, "=", ["not", s("result")], [["=", s(fl), 0.0]], None
+        return "Bool", body, "=", ["not", s("result")], [["=", s(fl), 0.0]], None, "template list_zero"
     # nan_list2: [x-x] == [x-x] is false for x = inf in Python (two distinct NaNs), `result` is false
     body = ["=", ["list", ["-", s(fl), s(fl)]], ["list", ["-", s(fl), s(fl)]]]
-    return "Bool", body, "=", s("result"), [["=", s(fl), s(fl)]], None
+    return "Bool", body, "=", s("result"), [["=", s(fl), s(fl)]], None, "template nan_list2"
 
 
 
-def render_form(x):
-    """Print one core form as source text (the reviewer's reproducers loaded from .axs text)."""
+def render_form(x, head=False):
+    """Print one core form as source text (the reviewer's reproducers loaded from .axs text).
+    The generator writes heads and string literals as plain Python strings: a plain string is a
+    head (operator, function) in head position and a string literal anywhere else (ToDo R17:
+    until v0.78 literals were printed bare and became unbound names; so were `True`/`False`,
+    `!=` and `(u64 N)`, which core does not have — 59% of all generated functions were invalid)."""
     if isinstance(x, list):
-        return "(" + " ".join(render_form(v) for v in x) + ")"
-    if isinstance(x, A.Str):
-        return json.dumps(str(x))
+        if len(x) == 3 and x[0] == "!=":
+            x = ["not", ["=", x[1], x[2]]]
+        return "(" + " ".join(render_form(v, i == 0) for i, v in enumerate(x)) + ")"
+    if isinstance(x, bool):
+        return "true" if x else "false"
     if isinstance(x, A.U64):
-        return f"(u64 {int(x)})"
+        return f"{int(x)}u64"
+    if isinstance(x, A.Str) or (isinstance(x, str) and not isinstance(x, A.Sym) and not head):
+        return json.dumps(str(x))
     return str(x)
 
 
@@ -329,18 +358,23 @@ def gen_fn(rnd, idx):
     pool = ["Int", "Int", ("List", "Int"), "Int", "Str", "Float", "U64", "Int"]
     for k in range(rnd.randint(1, 3)):
         params.append((chr(ord("a") + k), rnd.choice(pool)))
-    g = Gen(rnd, params, ret, helper=rnd.random() < 0.3)
-    # The helper's ensures either only describes the result, or also restates the requires; the
-    # second shape leaks the callee's domain into the caller if a call's contract is assumed where
-    # the call does not run (the class the v0.75 review found), so both must be exercised.
-    restate = rnd.random() < 0.5
+    # ToDo R17: 1-3 proved helpers with random contract strength. A helper whose ensures
+    # restates its requires leaks the callee's domain into the caller if a call's contract is
+    # assumed where the call does not run (the v0.75 review), an exact contract on an argument
+    # that can overflow is the F15 shape, a weaker or absent ensures leaves the result open.
+    helpers = [rand_helper(rnd, "g" if k == 0 else f"g{k + 1}")
+               for k in range(rnd.randint(1, 3))] if rnd.random() < 0.4 else []
     fname = "f"
     tpl = attack_template(rnd, params)
+    source = "grammar"
     if tpl is not None and rnd.random() < 0.22:
-        ret, body, op, e, requires, need = tpl
-        if need == "restate":
-            g.helper, restate = True, True
+        ret, body, op, e, requires, need, source = tpl
+        if need == "restate":  # templates 6/7 rely on g(x) == x and the restated domain
+            helpers = [{"name": "g", "bound": 100, "c": 0, "kind": "restate"}] + helpers[1:]
+        elif need == "exact_free":  # template 9: g(x) == x without requires
+            helpers = [{"name": "g", "bound": None, "c": 0, "kind": "exact"}] + helpers[1:]
     else:
+        g = Gen(rnd, params, ret, [h["name"] for h in helpers])
         body, op, e, requires = gen_random(rnd, ret, params, g, fname)
     forms = [[s("module"), s("fuzz")]]
 
@@ -350,14 +384,30 @@ def gen_fn(rnd, idx):
     forms.append([s("fn"), s(fname), pclause, [s("returns"), s(ret)],
                   [s("requires")] + requires, [s("ensures"), [op, s("result"), e]],
                   [s("body"), body]])
-    if g.helper:  # ToDo R5: a helper with a true contract, so `f` can call a proved function
-        forms.append([s("fn"), s("g"), [s("params"), [s("x"), s("Int")]], [s("returns"), s("Int")],
-                      [s("requires"), [">=", s("x"), -100], ["<=", s("x"), 100]],
-                      [s("ensures"), ["=", s("result"), s("x")]] +
-                      ([[">=", s("x"), -100], ["<=", s("x"), 100]] if restate else []),
-                      [s("body"), s("x")]])
+    for h in helpers:  # ToDo R5/R17: helpers with true contracts, proved before `f`
+        forms.append(helper_form(h))
     src = "\n".join(render_form(f) for f in forms)
-    return src, params, ret
+    return src, params, ret, source
+
+
+def rand_helper(rnd, name):
+    bound = rnd.choice([10, 100, 1000, None])
+    return {"name": name, "bound": bound, "c": rnd.choice([0, 1, 2]) if bound else 0,
+            "kind": rnd.choice(["exact", "weaker", "restate", "none"] if bound else
+                               ["exact", "weaker", "none"])}
+
+
+def helper_form(h):
+    """`fn NAME(x: Int) -> Int requires -B <= x <= B ensures ... { x + c }` with a TRUE contract:
+    exact (result == x + c), weaker (result >= x), restate (exact plus the requires again) or
+    none (no ensures: proved = total)."""
+    x, b, c = s("x"), h["bound"], h["c"]
+    req = [[">=", x, -b], ["<=", x, b]] if b else []
+    body = ["+", x, c] if c else x
+    ens = {"exact": [["=", s("result"), body]], "weaker": [[">=", s("result"), x]],
+           "restate": [["=", s("result"), body]] + req, "none": []}[h["kind"]]
+    return [s("fn"), s(h["name"]), [s("params"), [x, s("Int")]], [s("returns"), s("Int")],
+            [s("requires")] + req, [s("ensures")] + ens, [s("body"), body]]
 
 
 def gen_random(rnd, ret, params, g, fname):
@@ -393,6 +443,8 @@ def gen_random(rnd, ret, params, g, fname):
     if attacker and rnd.random() < 0.4:
         op = rnd.choice(["=", "!=", "<", "<=", ">", ">="])
         e = g.expr(ret, 0, (), fname)
+    if ret == "Bool" and op not in ("=", "!="):  # Bool has no order (ToDo R17)
+        op = rnd.choice(["=", "!="])
     requires = []
     if attacker and rnd.random() < 0.9:
         # bound ONLY the decrease parameter (when it is an Int): requires referencing the other
@@ -429,6 +481,13 @@ def _symify(x):
 
 
 
+def _why(invalid, err):
+    import re
+    msg = re.sub(r"'[^']*'|\d+", "_", str(err.get("message", "")))[:70]
+    k = f"{err.get('code')}: {msg}"
+    invalid[k] = invalid.get(k, 0) + 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=0)
@@ -442,32 +501,36 @@ def main():
     counts = {"generated": 0, "invalid": 0, "proved": 0, "refuted": 0, "unknown": 0,
               "violations": 0, "errors": 0}
     violations, errors, t0 = [], [], time.time()
+    invalid = {}  # ToDo R17: why generated functions were discarded (code: message stem -> count)
+    by_source = {}  # violations per generator source (a named attack template, or the grammar)
     for i in range(a.count):
-        src, params, ret = gen_fn(rnd, i)
+        src, params, ret, source = gen_fn(rnd, i)
         try:
             mod = A.load(src)
             ck = A.Checker(mod)
             ck.check()
             if ck.errors:
                 counts["invalid"] += 1
+                _why(invalid, ck.errors[0])
                 continue
-        except A.AxError:
+        except A.AxError as e:
             counts["invalid"] += 1
+            _why(invalid, e.d)
             continue
         counts["generated"] += 1
         fn = mod.fns["f"]
-        proved = set()
-        if "g" in mod.fns:  # ToDo R5: prove the helper first, then let `f` assume its contract
+        proved, skip = set(), False
+        for hn in sorted(n for n in mod.fns if n != "f"):  # ToDo R5/R17: helpers first
             try:
-                gst, gcx = S.z3_prove(mod.fns["g"], mod, timeout=a.timeout)
+                gst, gcx = S.z3_prove(mod.fns[hn], mod, timeout=a.timeout)
             except Exception as e:
                 counts["errors"] += 1
-                continue
+                skip = True
+                break
             if gst == "proved":
-                proved.add("g")
-            elif gst == "refuted":
-                counts["refuted"] += 1
-                continue  # a refuted helper makes `f` unprovable anyway
+                proved.add(hn)
+        if skip:
+            continue
         try:
             st, cex = S.z3_prove(fn, mod, timeout=a.timeout, proved=proved)
         except Exception as e:  # a crash is a finding (G12), not a violation
@@ -493,7 +556,8 @@ def main():
                 break
         if bad is not None:
             counts["violations"] += 1
-            violations.append({"idx": i, "params": [(n, A.tstr(t)) for n, t in params],
+            by_source[source] = by_source.get(source, 0) + 1
+            violations.append({"idx": i, "source": source, "params": [(n, A.tstr(t)) for n, t in params],
                                "ret": A.tstr(ret), "input": bad, "body": str(fn.body)[:400]})
     counts["secs"] = round(time.time() - t0, 1)
     print(json.dumps({"summary": f"{'FAIL' if violations else 'OK'}: {counts['violations']} violations "
@@ -501,8 +565,11 @@ def main():
                                  f"({counts['proved']} proved, {counts['refuted']} refuted, "
                                  f"{counts['unknown']} unknown, {counts['invalid']} invalid, "
                                  f"{counts['errors']} errors), seed={a.seed}",
-                      "ok": not violations, "counts": counts, "violations": violations[:20],
-                      "errors": errors}, indent=2))
+                      "ok": not violations, "counts": counts,
+                      "invalid_share": round(counts["invalid"] / max(1, a.count), 3),
+                      "invalid_reasons": dict(sorted(invalid.items(), key=lambda kv: -kv[1])[:15]),
+                      "violations_by_source": by_source,
+                      "violations": violations[:20], "errors": errors}, indent=2))
     return 1 if violations else 0
 
 

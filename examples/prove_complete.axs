@@ -188,3 +188,22 @@ requires b != 0 && a > -1000 && a < 1000
 fn div_by_seven(a: Int) -> Int
 requires a > -1000 && a < 1000
 { safe_div(a, 7) }
+
+// ToDo R14 (v0.78): self-calls in any expression position of the step case — under `&&`, in
+// one branch of a value-level `if`, under `||`. The recursive requires (k >= 1) holds only where
+// the call is evaluated; all three were unbounded until v0.77. The bounds keep the recursion depth
+// (at most min(n, k)) far below the interpreter's 3000 frames, also for contract mutants.
+fn depth_and(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0
+{ if n == 0 { 0 } else { if k >= 2 && depth_and(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+
+fn depth_if(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0 && result <= n
+{ if n == 0 { 0 } else { let t = if k >= 2 { depth_if(n - 1, k - 1) } else { 0 }; t + 1 } }
+
+fn depth_or(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 100 && k >= 1 && k <= 100
+ensures result >= 0
+{ if n == 0 { 0 } else { if k < 2 || depth_or(n - 1, k - 1) >= 0 { 1 } else { 0 } } }

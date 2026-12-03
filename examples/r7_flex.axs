@@ -46,3 +46,14 @@ requires n >= -1000000 && n <= 1000000
     let p = pair_first(Some(n), Some(n + 1))
     match p { Some(v) => use_int(v), None => 0 }
 }
+
+// 6. ToDo R16: the first use is a list method (`len`), which fixes the payload as a list; until
+// v0.77 this was rejected ("expected a list, got ?")
+fn len_first(n: Int) -> Int
+requires n >= -1000000 && n <= 1000000
+{
+    let r = Err(e: n)
+    let a = match r { Ok(v) => v.len(), Err(e) => e }
+    let b = match r { Ok(v) => v.len() + 1, Err(e) => e }
+    a + b
+}

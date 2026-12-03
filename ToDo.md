@@ -3,7 +3,9 @@
 This file is a work order for an LLM implementer. It comes from five code reviews of v0.25–v0.75
 (see `CHANGELOG.md` v0.51, v0.57, v0.58 for what the first three found and fixed; section **R**
 lists the findings of the fourth, all done by v0.75; section **R.1** lists the findings of the fifth,
-mostly fixed by the reviewer in v0.76, and the open tasks R12–R17). **Start with section R.1.** Each task has:
+mostly fixed by the reviewer in v0.76, and the tasks R12–R17, done in v0.78 together with the
+findings F15–F19 of section **R.2**). The review sections are done; continue with **P1-4** (parts
+2–3), then P2-5, P2-6, P3-7. Each task has:
 
 - **Why** — the concrete problem, with evidence from this repository.
 - **What** — the required behaviour (design freedom is allowed where noted).
@@ -42,7 +44,7 @@ These exist because each of them was violated before:
 
 ---
 
-## R.1 Review of v0.67–v0.75 (2026-12-03): findings, what v0.76 fixed, what is open — do R12–R17 first
+## R.1 Review of v0.67–v0.75 (2026-12-03): findings, what v0.76 fixed, what is open — R12–R17 done (v0.78)
 
 A reviewer re-ran the claims of v0.67–v0.75 (R1–R11) and attacked the new code. Much of it holds:
 - R3/R4 behave as specified with `AXON_NO_Z3=1`.
@@ -70,12 +72,12 @@ negative controls. **R12–R17 below are open.**
 | F8 | low | `tools/check_all.baseline.json` was not refreshed: no environment block, still v0.66's 537.3 s. | **Fixed (v0.76)** (refreshed from the full v0.76 gate). |
 | F9 | high | The R2 fuzzer could not produce the F1 shape: its helper `g` only had `ensures result == x`, and no template put a call under `&&` or in one `if` branch. Run against v0.75 with seed 7 and 400 functions, the original generator found **0** violations. | **Fixed (v0.76).** Templates 6 (`guarded_call`) and 7 (`if_call`); the helper sometimes restates its `requires` in its `ensures`. Same seed against v0.75: **28 violations**; against v0.76: 0. |
 | F10 | low | The status summary says the fuzzer ran 10,000 cases. The CHANGELOG (v0.68) says 20,000 *generated* (8,193 checked); R2 asks for ≥ 20,000 functions. | **Fixed (v0.76)**: 0 violations over 20,558 checked functions (seeds 3 and 4, 25,000 generated each, z3 5.4.1); see CHANGELOG. |
-| F11 | low | `fails` became a reserved surface keyword (v0.73), so `module fails`, `let fails = …` and `fn fails(…)` no longer parse. | **Open → R15.** |
-| F12 | low | The R7 conflict message says `got ?` instead of the resolved type of the first use (e.g. `let r = Err(n)`, then `v + 1` and `v.len()`). | **Open → R16.** |
+| F11 | low | `fails` became a reserved surface keyword (v0.73), so `module fails`, `let fails = …` and `fn fails(…)` no longer parse. | **Fixed (v0.78, R15).** |
+| F12 | low | The R7 conflict message says `got ?` instead of the resolved type of the first use (e.g. `let r = Err(n)`, then `v + 1` and `v.len()`). | **Fixed (v0.78, R16).** |
 | F13 | medium | R5 incomplete: `z3_prove` returned `unknown` for a function without `ensures` ("no ensures"). Such a function was never proved, so every caller was "relies on unproved". | **Fixed (v0.76).** Without `ensures`, "proved" means total under the requires. `div_nonneg` (b may be 0) is refuted, `safe_div` is proved, and `div_by_seven` is proved through it. |
 | F14 | medium | Found by the v0.76 gate: surface `/` by zero is `precondition of builtin 'fdiv'` in the interpreter but `'quot'` in Rust, because Int/U64 `/` compiled to `ax_quot`/`ax_uquot` (G9). No example ever divided by zero through `/`, so difftest never saw it. | **Fixed (v0.76).** `ax_idiv`/`ax_udiv`. `semantics.axs` `idiv_raw`/`udiv_raw` give 10 difftest mismatches with the old mapping and 0 with the fix. |
 
-### R12 (P0) — Run the gate on the z3 you use and on the minimum, and pin both snapshots — 4.9.0 and 5.4.1 DONE (v0.77); 4.13.x open
+### R12 (P0) — Run the gate on the z3 you use and on the minimum, and pin both snapshots — DONE (v0.77: 4.9.0, 5.4.1; v0.78: 4.13.4)
 
 **Why.** The reviewer ran three z3 versions:
 - z3 4.8.12: unusable (F4).
@@ -97,7 +99,7 @@ Your environment had 4.13.3, where nothing has been run since v0.76.
 - `python3 tools/prove_fuzz.py --seed 7 --count 400` reports 0 violations on each version and
   completes (a hang is a failure).
 
-### R13 (P1) — The prover must not hang when the solver hangs
+### R13 (P1) — The prover must not hang when the solver hangs — DONE (v0.78)
 
 **Why.** F4 showed that a z3 bug can block `Solver.check()` uninterruptibly. Then `prove` hangs at
 0% CPU, and a gate step only times out after 3,600 s.
@@ -114,7 +116,7 @@ Your environment had 4.13.3, where nothing has been run since v0.76.
 - With a fake z3 whose `check()` sleeps forever (monkeypatched in a test script), the gate fails
   within its step timeout and names the file.
 
-### R14 (P1) — Guarded self-calls in structural induction
+### R14 (P1) — Guarded self-calls in structural induction — DONE (v0.78)
 
 **Why.** The F1 guard is used by `_z3_body` and `_z3_loop`, but not by `_z3_induct`. A
 self-call behind `&&`/`||` or in one branch of a value-level `if` is not handled by the induction
@@ -153,7 +155,7 @@ obligation is guarded too.
 - The fuzzer has a template with a self-call under `&&`. Its negative control against v0.76 must
   produce 0 violations: v0.76 is incomplete here, not unsound, so this proves the template runs.
 
-### R15 (P2) — `fails` as a contextual keyword (F11)
+### R15 (P2) — `fails` as a contextual keyword (F11) — DONE (v0.78)
 
 **How.**
 - `fails` is a keyword only directly after `test NAME`. Everywhere else it is an identifier.
@@ -163,7 +165,7 @@ obligation is guarded too.
   runs and transpiles.
 - `semantics.axs`'s expected-failure tests still pass in both backends.
 
-### R16 (P2) — The R7 conflict message names the resolved type (F12)
+### R16 (P2) — The R7 conflict message names the resolved type (F12) — DONE (v0.78)
 
 **How.**
 - When an inference variable conflicts, print its type as fixed by the first use, together with
@@ -174,7 +176,7 @@ obligation is guarded too.
   both types and both lines.
 - A case in `tools/check_generic_bad.py` pins the message.
 
-### R17 (P1) — Fuzzer: fewer invalid functions, calls everywhere
+### R17 (P1) — Fuzzer: fewer invalid functions, calls everywhere — DONE (v0.78)
 
 **Why.**
 - 59% of generated functions are discarded as invalid, which wastes about half of every run.
@@ -192,6 +194,18 @@ obligation is guarded too.
 - Against v0.75 (`git worktree add /tmp/v075 15f6975`), violations within 2,000 functions show
   both F1 shapes.
 - 0 violations over ≥ 20,000 **checked** functions on HEAD (paste seed and counts).
+
+---
+
+## R.2 Findings while implementing R12–R17 (v0.78) — all fixed in v0.78
+
+| # | Severity | Finding | Fix and evidence (CHANGELOG v0.78) |
+|---|---|---|---|
+| F15 | **critical** | A call's contract was assumed even where its **arguments** fail. `fn f(n: Int) -> Int ensures true { g(n + 1) }`, with `g` proved by `ensures result == x`, was **proved** on v0.70–v0.77. Assuming `r == n + 1` with `r` in i64 range implies `n + 1` fits, so the call discharged its own argument's overflow check. Yet `f(9223372036854775807)` raises `E_OVERFLOW`. Found because the first R14 draft did the same for self-calls (`count_up`). | A call assumes `guard ∧ args_ok ∧ requires(args) ⟹ ensures(args, r)`, where `args_ok` are the obligations of evaluating its arguments (`call_val`, `self_call_val`). `arg_ovf_call`, `arg_ovf_ens` and `count_up` in `prove_soundness.axs`. The fuzzer template `arg_overflow_call` finds it in v0.77 and v0.75 within 2,000 functions. |
+| F16 | medium | R10 claimed a "surface line" per failure, but every reported line was the **function header**: `_re_expr` (module qualification, since v0.65) rebuilt every expression list, so the line marks of all sub-nodes were lost. | Rewritten nodes inherit their line, and marked nodes are kept alive (`axon_surface.MARKED`), so `id()` keys cannot be reused. R10 lines now point at the failing `ensures` or body line. All snapshot entries were re-recorded (`check_all.py --r10-only --update-r10`). |
+| F17 | medium | The documented no-z3 mode did not pass the gate. Replayed refutations from the hand-written provers had no obligation or line (R10 format), and the completeness threshold on `prove_complete.axs` assumed z3. | `_replay_report` adds obligation/error/path/line from the replay's error. The threshold is skipped (recorded) without z3. CI runs the quick gate without z3. |
+| F18 | high | The R2 fuzzer discarded **58%** of its functions because of rendering bugs:<br>- string literals were printed bare;<br>- `True`/`False`/`!=`/`(u64 N)` were printed, which core does not have;<br>- the recursion argument order was fixed;<br>- `cond_loops_body` had no `return` (the R1 `cond_loops` class was never generated by the grammar);<br>- a `with` name was used out of scope.<br>Calls went to one helper only. | 0% invalid at seeds 5, 7 and 42. 1–3 helpers with exact, weaker, restating or no ensures, called in every Int position, loop bodies and loop conditions. Violations report their generator source. |
+| F19 | medium | The Rust backend typed a never-resolved `?` inside a resolved type as `_` (`Result<Rc<Vec<_>>, i64>`), which rustc cannot infer (E0283). R7 specified `()`. | Unresolved inference variables in inferred let types compile as `()` (`r7_flex.axs` `len_first`). |
 
 ---
 
@@ -873,7 +887,7 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 
 ---
 
-## Status summary — what is implemented and what is not (updated after v0.76)
+## Status summary — what is implemented and what is not (updated after v0.78)
 
 **Implemented** (each version ran the regression gate before its tag):
 
@@ -899,9 +913,9 @@ Supporting harnesses, all committed: must-not-prove suite (42 → 47 cases), com
 contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversarial.py`, `pyoracle.py`,
 `difftest.py`, `check_modules_bad.py`, `check_generic_bad.py`, `equivtest.py`.
 
-**Open review tasks** (section R.1): R12 (gate on z3 4.13.x and pin its snapshot; 4.9.0 and 5.4.1 done in v0.77), R13 (no hang
-when the solver hangs), R14 (guarded self-calls in induction), R15 (`fails` contextual keyword),
-R16 (R7 message names the resolved type), R17 (fuzzer: fewer invalid functions, calls everywhere).
+**Review tasks:** R12–R17 (section R.1) and the findings F15–F19 made while implementing them
+(section R.2) are done in v0.78. CI (`.github/workflows/ci.yml`) runs the quick gate on z3 4.9.0,
+4.13.4, 5.4.1 and without z3, the full gate, and a nightly fuzzer.
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 

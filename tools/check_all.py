@@ -11,19 +11,25 @@ Steps (full mode):
      `no_internal`: `check`/`render`/`rust` on every example — never E_INTERNAL (G12, R7)
   3. `hash`   every example
   4. `tools/adversarial.py`  (no violations)
-  5. `tools/pyoracle.py`     (0 mismatches)
+  5. `tools/pyoracle.py`     (0 mismatches); prove_mutants, replay_refutations, prove_fuzz --quick;
+     `tools/check_hang.py` (full mode, ToDo R13: a hung solver fails the gate by name)
   6. `tools/difftest.py`     (interpreter vs Rust) on every transpilable example
   7. `cargo test`            on every transpilable crate
 
 usage: python3 tools/check_all.py [--quick] [--difftest-cases N] [--skip-cargo] [--baseline REV] [--json]
-                                  [--update-r10]
+                                  [--update-r10] [--r10-only]
 
 ToDo R11: run `--quick` (skips the difftest and cargo steps, ~3 minutes) before every commit, and
 the full run (no --quick) before every version tag. The JSON output (and check_all.baseline.json)
 records the environment (python/z3/rustc/cargo versions + commit); with `cargo` absent from PATH
 the Rust steps are skipped with a message, not a failure.
+
+ToDo R13: every command has a timeout of about 5x its normal duration (AXON_GATE_TIMEOUT_SCALE
+multiplies all of them); a command that exceeds it is killed with its process group and fails the
+gate as `timeout: <command> did not finish within Ns`. Without z3 the completeness threshold on
+prove_complete.axs is skipped (nothing can be proved without the SMT backend).
 """
-import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -63,12 +69,39 @@ def is_expected_fail(path):
     return any(s in b for s in EXPECTED_FAIL)
 
 
-def sh(cmd, cwd=None, timeout=3600, env=None):
+TIMEOUTS = []  # ToDo R13: every command that exceeded its timeout; each one fails the gate
+
+
+def step_timeout(cmd, timeout=None):
+    """ToDo R13: about 5x the command's normal duration on the reference machine (one `axon.py`
+    command takes at most ~2 minutes, a `tools/` script at most ~6), scaled by
+    AXON_GATE_TIMEOUT_SCALE (CI on a slow runner may raise it; tools/check_hang.py lowers it)."""
+    scale = float(os.environ.get("AXON_GATE_TIMEOUT_SCALE", "1"))
+    if timeout is None:
+        tool = cmd[1] if len(cmd) > 1 else ""
+        timeout = 1800 if tool.startswith("tools/") else 600
+    return timeout * scale
+
+
+def sh(cmd, cwd=None, timeout=None, env=None):
+    timeout = step_timeout(cmd, timeout)
+    # own process group: on a timeout the whole tree dies (a hung solver, cargo under difftest),
+    # and nothing keeps the pipes open
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env=env, start_new_session=True)
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
-        return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired:
-        return -1, "", f"TIMEOUT after {timeout}s"
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out, err
+    except BaseException as e:  # a timeout, Ctrl-C, or SIGTERM (see main): never orphan the group
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
+        TIMEOUTS.append(f"{' '.join(cmd)}" + (f" (in {cwd})" if cwd else "") + f" did not finish within {timeout:.0f}s")
+        return -1, "", f"TIMEOUT after {timeout:.0f}s"
 
 
 def last_json(stdout):
@@ -82,7 +115,7 @@ def last_json(stdout):
     return None
 
 
-def run(cmd, cwd=None, timeout=3600, env=None):
+def run(cmd, cwd=None, timeout=None, env=None):
     rc, out, err = sh(cmd, cwd=cwd, timeout=timeout, env=env)
     return rc, last_json(out) or last_json(err) or {}
 
@@ -93,6 +126,48 @@ def r10_z3_version():
                        "if s.z3 is not None else 'none: ' + str(s.Z3_REASON))"])
     return out.strip() or "unknown"
 
+
+def r10_step(a, report, failures):
+    # ToDo R10: the LLM report format is pinned by a committed snapshot of prove_soundness.axs.
+    # Solver outcomes legitimately differ between z3 versions, so the snapshot holds one entry per
+    # z3 version: it is compared exactly when the running version has one; the report *format*
+    # (every refuted result names its obligation and line, every unbounded one its reason) is
+    # checked always. `--update-r10` records the running version's entry.
+    rc, j = run(["python3", "axon.py", "prove", "examples/prove_soundness.axs"])
+    live = {f["fn"]: {"status": f["status"], "obligation": f.get("obligation"),
+                      "line": f.get("line"), "hint": f.get("hint"), "reason": f.get("reason")}
+            for f in j.get("functions", []) if f.get("status") != "proved"}
+    snap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "r10_snapshot.json")
+    with open(snap_path) as fh:
+        snap = json.load(fh)
+    zver = r10_z3_version()
+    fmt_bad = [k for k, v in live.items()
+               if (v["status"] == "refuted" and (not v["obligation"] or not isinstance(v["line"], int)))
+               or (v["status"] == "unbounded" and not v["reason"])]
+    if fmt_bad:
+        failures.append(f"r10: results without obligation/line (refuted) or reason (unbounded): {fmt_bad}")
+    if a.update_r10:
+        snap.setdefault("by_z3", {})[zver] = live
+        with open(snap_path, "w") as fh:
+            json.dump(snap, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+    pinned = snap.get("by_z3", {}).get(zver)
+    report["steps"]["r10_snapshot"] = {"z3": zver, "pinned_versions": sorted(snap.get("by_z3", {})),
+                                       "exact": pinned is not None, "format_failures": fmt_bad}
+    if pinned is not None:
+        # A result that depends on solver *time* (a timeout, or a counterexample search that ran out
+        # of attempts) may flip between unknown and refuted under machine load; it may never flip
+        # to "proved" (a proved non-helper fails the hard assertion above), so it is not drift.
+        def volatile(v):
+            return bool(v) and v.get("status") == "unbounded" and any(
+                t in (v.get("reason") or "") for t in ("timeout", "no replayable counterexample"))
+        drift = {k: (pinned.get(k), live.get(k)) for k in set(pinned) | set(live)
+                 if pinned.get(k) != live.get(k)
+                 and not ((volatile(pinned.get(k)) or volatile(live.get(k)))
+                          and pinned.get(k) and live.get(k))}
+        if drift:
+            failures.append(f"r10_snapshot.json[{zver}] drifted from the live prove report: {drift}")
+    return zver
 
 def norm(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
@@ -107,10 +182,21 @@ def main(argv):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--update-r10", action="store_true",
                     help="record the prove_soundness report for the running z3 version in tools/r10_snapshot.json")
+    ap.add_argument("--r10-only", action="store_true",
+                    help="run only the R10 snapshot step (with --update-r10: re-record one z3 version)")
     a = ap.parse_args(argv)
+    # SIGTERM becomes an exception, so `sh` kills the running command's process group on the way out
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     t0 = time.time()
     report, failures = {"steps": {}}, []
+    if a.r10_only:
+        r10_step(a, report, failures)
+        failures += [f"timeout: {t}" for t in TIMEOUTS]
+        report.update(ok=not failures, failures=failures,
+                      summary="FAIL: " + "; ".join(failures) if failures else "OK: r10 snapshot step green")
+        print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))
+        return 1 if failures else 0
 
     # 1. test
     tests = {}
@@ -181,45 +267,7 @@ def main(argv):
     if not ok_wf:
         failures.append(f"wrong_fails.axs: expected a clear wrong-code failure, got {j}")
 
-    # ToDo R10: the LLM report format is pinned by a committed snapshot of prove_soundness.axs.
-    # Solver outcomes legitimately differ between z3 versions, so the snapshot holds one entry per
-    # z3 version: it is compared exactly when the running version has one; the report *format*
-    # (every refuted result names its obligation and line, every unbounded one its reason) is
-    # checked always. `--update-r10` records the running version's entry.
-    rc, j = run(["python3", "axon.py", "prove", "examples/prove_soundness.axs"])
-    live = {f["fn"]: {"status": f["status"], "obligation": f.get("obligation"),
-                      "line": f.get("line"), "hint": f.get("hint"), "reason": f.get("reason")}
-            for f in j.get("functions", []) if f.get("status") != "proved"}
-    snap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "r10_snapshot.json")
-    with open(snap_path) as fh:
-        snap = json.load(fh)
-    zver = r10_z3_version()
-    fmt_bad = [k for k, v in live.items()
-               if (v["status"] == "refuted" and (not v["obligation"] or not isinstance(v["line"], int)))
-               or (v["status"] == "unbounded" and not v["reason"])]
-    if fmt_bad:
-        failures.append(f"r10: results without obligation/line (refuted) or reason (unbounded): {fmt_bad}")
-    if a.update_r10:
-        snap.setdefault("by_z3", {})[zver] = live
-        with open(snap_path, "w") as fh:
-            json.dump(snap, fh, indent=1, sort_keys=True)
-            fh.write("\n")
-    pinned = snap.get("by_z3", {}).get(zver)
-    report["steps"]["r10_snapshot"] = {"z3": zver, "pinned_versions": sorted(snap.get("by_z3", {})),
-                                       "exact": pinned is not None, "format_failures": fmt_bad}
-    if pinned is not None:
-        # A result that depends on solver *time* (a timeout, or a counterexample search that ran out
-        # of attempts) may flip between unknown and refuted under machine load; it may never flip
-        # to "proved" (a proved non-helper fails the hard assertion above), so it is not drift.
-        def volatile(v):
-            return bool(v) and v.get("status") == "unbounded" and any(
-                t in (v.get("reason") or "") for t in ("timeout", "no replayable counterexample"))
-        drift = {k: (pinned.get(k), live.get(k)) for k in set(pinned) | set(live)
-                 if pinned.get(k) != live.get(k)
-                 and not ((volatile(pinned.get(k)) or volatile(live.get(k)))
-                          and pinned.get(k) and live.get(k))}
-        if drift:
-            failures.append(f"r10_snapshot.json[{zver}] drifted from the live prove report: {drift}")
+    zver = r10_step(a, report, failures)
     # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
     # be present in prove_soundness.axs and not proved.
     cov = {"constructs": {}}
@@ -237,8 +285,12 @@ def main(argv):
         failures.append(f"smt_coverage: {e}")
     report["steps"]["smt_coverage"] = {"constructs": len(cov["constructs"]),
                                        "failures": failures[n_before:]}
+    # The completeness suite needs the SMT backend; without z3 nothing in it can be proved
+    # (only the bounded (domain ...) prover may say "proved"), which is the documented fallback.
     m = re.search(r"(\d+) proved", prove.get("prove_complete.axs", ""))
-    if m and int(m.group(1)) < 20:
+    if zver.startswith("none"):
+        report["steps"]["prove_complete"] = {"skipped": zver}
+    elif m and int(m.group(1)) < 20:
         failures.append(f"prove_complete.axs: {prove.get('prove_complete.axs')}")
 
     # P1-3 hard assertion: the modules/imports negative suite must produce its expected errors.
@@ -305,6 +357,14 @@ def main(argv):
     if not rp.get("ok", False):
         failures.append(f"replay_refutations: {rp.get('summary')}")
 
+    # 5d. ToDo R13: a solver that never returns must fail the gate by name, not hang it (full
+    # mode only: it waits for one scaled timeout, ~30 s)
+    if not a.quick:
+        rc, hg = run(["python3", "tools/check_hang.py"])
+        report["steps"]["hang_guard"] = {"summary": hg.get("summary"), "ok": hg.get("ok", False)}
+        if not hg.get("ok", False):
+            failures.append(f"hang_guard: {hg.get('summary')}")
+
     # 6+7. difftest + cargo test
     report["steps"]["difftest"] = {"per_file": {}, "mismatch_count": 0, "cases": 0}
     report["steps"]["cargo_test"] = {"per_file": {}, "failures": []}
@@ -318,7 +378,7 @@ def main(argv):
             if not have_cargo:
                 report["steps"]["difftest"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
                 continue
-            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=600)
+            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=1500)
             mism = len(j.get("mismatches", []))
             report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1}
             report["steps"]["difftest"]["mismatch_count"] += mism
@@ -354,6 +414,8 @@ def main(argv):
         report["baseline"] = a.baseline
         report["baseline_diff"] = diff_summaries(report, base)
 
+    failures += [f"timeout: {t}" for t in TIMEOUTS]  # ToDo R13: a hang names its command
+    report["timeouts"] = list(TIMEOUTS)
     report["elapsed_seconds"] = round(time.time() - t0, 1)
     report["ok"] = not failures
     report["failures"] = failures

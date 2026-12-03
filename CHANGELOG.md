@@ -4,6 +4,147 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.78: CI; R12–R17 done; a call's contract needs its arguments (F15); precise R10 lines
+
+**CI** (`.github/workflows/ci.yml`, new):
+- Every push and pull request runs the quick gate four times (z3 4.9.0, 4.13.4, 5.4.1 and no z3)
+  and the full gate (difftest + `cargo test`).
+- A nightly job runs the prover fuzzer with a date seed.
+- `tools/ci_summary.py` renders each report into the run summary; the JSON is uploaded.
+
+**F15 (critical, found while doing R14): a call's contract was assumed even where its
+arguments fail.**
+- `fn f(n: Int) -> Int ensures true { g(n + 1) }`, with `g` proved by `ensures result == x`, was
+  **proved** on v0.70–v0.77. `f(9223372036854775807)` raises `E_OVERFLOW`. Assuming
+  `r == n + 1 ∧ r ∈ i64` implies `n + 1` fits, so the call discharged its own argument's
+  overflow check.
+- Now a call assumes `guard ∧ args_ok ∧ requires(args) ⟹ ensures(args, r)`, where `args_ok` are
+  the obligations of its arguments (`call_val`, and the new `self_call_val`).
+- `prove_soundness.axs` gains `arg_ovf_call`, `arg_ovf_ens` and `count_up`:
+
+  | case | v0.77 | v0.78 |
+  |---|---|---|
+  | `arg_ovf_call` | **proved** | refuted, `n = 9223372036854775807` |
+  | `arg_ovf_ens` | **proved** | refuted, `n = 9223372036854775807` |
+  | `count_up` | refuted | refuted |
+
+  `count_up` (`n + 1` in a recursive argument) is refuted by v0.77's induction, but the first
+  R14 draft, without the F15 fix, proved it.
+- `smt_coverage.json` has 6 new constructs.
+
+**R12 (z3 4.13.4).**
+- The full gate on z3-solver 4.13.4.0 at v0.77 (58ff58d), run in a worktree:
+  **OK: all steps green in 1499.5 s**.
+  - test 49/53 (4 expected failures); fuzzer 0 violations.
+  - Mutants: 0 violations over 3,236. Replay: 50/50.
+  - difftest: 59,703 cases, 0 mismatches.
+- `r10_snapshot.json` pins `4.9.0`, `4.13.4` and `5.4.1`. They differ only in `no_term_callee`
+  (volatile) and in `dec_to_zero`'s line on 4.9.0 (another counterexample, another replay path).
+
+**R13 (the prover must not hang).**
+- Every gate command now has a timeout of about 5× its normal duration: 600 s for `axon.py`,
+  1800 s for `tools/`, 1500 s for difftest.
+  - `AXON_GATE_TIMEOUT_SCALE` multiplies all of them; CI uses 2.
+  - The command runs in its own process group, so cargo dies with it. On Ctrl-C or SIGTERM the
+    gate kills the running group too, so no orphan is left (checked: SIGTERM during the test
+    step leaves no `axon.py` process).
+  - A timeout fails the gate as `timeout: <command> did not finish within Ns`.
+- `tools/check_hang.py` installs a fake z3 whose `check()` sleeps forever (a sitecustomize).
+  Within 30.2 s the gate fails with `timeout: python3 axon.py prove
+  examples/prove_soundness.axs did not finish within 30s`. The old `sh()` would have waited
+  3,600 s per command. It is the full gate's `hang_guard` step.
+- Optional per-function watchdog: `AXON_PROVE_WALL=N` proves each function in a forked child,
+  killed after N s, giving `unbounded: solver did not return within Ns`.
+  - With the fake z3 and N = 3: 3.3 s for the whole run.
+  - Off by default. The overhead on `prove_modular.axs` is 0.61 s vs 0.51 s.
+
+**R14 (guarded self-calls in induction).** Self-calls are handled in `call_val` while the step
+case is translated (`SMT.induct`, `self_call_val`), in any expression position and any number per
+path.
+- The arguments' obligations and the recursive `requires` are guarded obligations.
+- The induction hypothesis is assumed as `guard ∧ args_ok ∧ requires(args) ⟹ ensures(args, ih)`.
+- `depth_and`, `depth_if` and `depth_or` (`prove_complete.axs`, 38 proved, 1 unbounded) were
+  unbounded on v0.77 and are proved now.
+  - In the examples, `n` and `k` are bounded by 100. Unbounded, the recursion depth `min(n, k)`
+    hit the interpreter's 3,000 frames (`E_DEPTH`): the property tester spent ~60 s per function
+    shrinking, and `prove_mutants` (no large thread stack) segfaulted. With both bounds, a mutant
+    that drops one conjunct is still shallow.
+  - `prove_mutants examples/prove_complete.axs`: 74 s (1,125 mutants), vs 67 s for v0.77
+    (878 mutants).
+- Must-not cases:
+  - `depth_and_noterm`: unbounded ("not a structural decrease").
+  - `depth_and_bad`, `depth_if_bad`: refuted at `n = 0`.
+  - `depth_or_req`: refuted at `n = 1, k = 1`, where the recursive requires fails.
+- The fuzzer template `self_call_and`: 0 violations against v0.77 (`AXON_ROOT` worktree, see the negative controls below). v0.77 was incomplete there, not unsound.
+
+**R15:** `fails` is contextual.
+- It is a keyword only between a test name and an error code: `module fails`, `fn fails(…)`,
+  `let fails = …` and `test fails: …` parse (`examples/fails_ident.axs`: check, test, rust,
+  `cargo test` 3/3).
+- In core, `(test t (fails CODE e))` is an expected-failure test when CODE is a failure code or
+  no user function is named `fails`; otherwise it is a call.
+- An unknown code is still `E_FORM` (now from the surface parser, with its line).
+
+**R16 and F16 (precise lines).**
+- A `?`-variable first used as a list (`v.len()`) is now fixed as a list of a fresh variable.
+  v0.77 rejected it: "expected a list, got ?". See `r7_flex.axs` `len_first`.
+- A conflict names the fixed type and both lines: `it is used as Int at line 9 (…) and as a list
+  (len …) at line 10 (…)`. `generic_bad/gb18` pins the message (18/18).
+- The lines are right only because of **F16**: since v0.65, every surface diagnostic line was
+  the function header. `_re_expr` rebuilt each expression list and lost its line mark, so R10's
+  "surface line" was always the `fn` line. Now rewritten nodes inherit their line.
+  `prove_soundness` results point at the failing `ensures` (e.g. `pick`: line 20, the `ensures`, not 19, the `fn` line) or
+  body line, and every snapshot entry was re-recorded.
+- New gate mode: `--r10-only [--update-r10]` (one `prove`, about 1.5 min).
+
+**F17 (no-z3 mode).** `python3 tools/check_all.py --quick` without a usable z3 failed in v0.77:
+- 4 R10 format failures: the hand-prover refutations had no obligation or line.
+- `prove_complete.axs` was flagged: "1 proved".
+
+Replayed refutations now carry obligation, error, path and line (`_replay_report`). The
+completeness threshold is skipped without z3, with the reason recorded.
+
+**F19:** a never-resolved `?` inside a resolved type is `()` in Rust (rustc could not infer `_`,
+E0283); `subst_flex` also substitutes inside resolutions.
+
+**R17 / F18 (fuzzer).**
+- v0.77's generator discarded 58% of its functions (seed 5, 600 functions):
+  - 139 unknown functions (`!=`, `u64`);
+  - 131 unbound names (`True`, `False`, bare string literals);
+  - 22 bodies `None`: `cond_loops_body` had no `return`, so the grammar never produced the R1
+    `cond_loops` class;
+  - argument-order and `with`-scope errors.
+- Now: **0 invalid** at seeds 5, 7 and 42 (600 each), and `invalid_reasons` is reported.
+- 1–3 helpers with exact, weaker, restating or no ensures are called in every Int position, in
+  loop bodies and in loop conditions.
+- New templates: `self_call_and` (R14) and `arg_overflow_call` (F15). Violations name their
+  source.
+- `--quick --seed 42`: 500 checked (was 210), 0 violations, 24.8 s.
+- **Negative controls** (`--seed 7 --count 2000`, z3 5.4.1): 
+  | target | violations | by source |
+  |---|---|---|
+  | v0.75 | **99** | `arg_overflow_call` 36, `if_call` 32, `guarded_call` 31 (both F1 shapes and F15) |
+  | v0.77 | **36** | `arg_overflow_call` 36 (F15); `self_call_and` 0 |
+  | v0.78 | **0** | 2,000 checked: 478 proved, 1,176 refuted, 346 unknown |
+
+  Limitation: the grammar alone (random contracts) found none of these bugs; the named
+  templates did.
+- **0 violations over ≥ 20,000 checked functions:** `--seed 11 --count 10000`: 0 violations (2,336 proved, 5,999 refuted, 1,665 unknown, 0 invalid, 737 s); `--seed 12 --count 10000`: 0 violations (2,401 proved, 5,918 refuted, 1,681 unknown, 0 invalid, 700 s). Total: **20,000 checked functions**.
+
+**Gate.**
+- Quick gate on z3 5.4.1 (`python3 tools/check_all.py --quick`): **OK: all steps green in 450.4 s**.
+  - test 50/54 (+`fails_ident.axs`); `no_internal` 270 commands.
+  - R10 exact on 5.4.1 (68 entries); fuzzer 500 checked, 0 violations.
+  - `prove_mutants`: 0 violations over 3,576 mutants. Replay: 56/56.
+  - `adversarial`: 86 symbolic proofs cross-checked, 0 violations.
+- Quick gate without a usable z3 (system Python, z3 4.8.12 treated as missing):
+  **OK: all steps green in 194.0 s**.
+- The full gate (difftest + `cargo test` + `hang_guard`) runs in CI on this commit. Locally, the
+  full gate is green on 4.13.4 at v0.77 (above).
+- G5: all 723 function hashes of v0.77 are unchanged (`axon.py hash` on every example, v0.77
+  files with v0.77 code vs this tree). Added: `fails_ident.axs` (2 functions), `prove_complete`
+  (3), `prove_soundness` (8), `r7_flex.len_first`.
+
 ## v0.77: the full gate on z3 4.9.0, the documented minimum (ToDo R12, part)
 
 G15 says a version requirement must be established by running the gate and the fuzzer on the

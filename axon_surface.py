@@ -6,10 +6,10 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal
+from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS
 
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
-            "test", "fails", "requires",
+            "test", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
 OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
@@ -19,6 +19,7 @@ CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&
 ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
 
 LINES = {}  # id(core node) -> surface line, for diagnostics
+MARKED = []  # the nodes LINES refers to (ids stay unique while they are alive)
 PARENT = {0: None}  # source block id -> enclosing block id (0 = the root, enclosing everything)
 DECL = {}  # (kind, name, line) -> source block id of the declaration
 
@@ -201,8 +202,13 @@ class Parser:
         if self.at("test"):
             self.eat(); name = self.eat(kind="ID")[1]
             code = None
-            if self.at("fails"):  # ToDo R8: `test name fails E_OVERFLOW: expr`
+            # ToDo R8: `test name fails E_OVERFLOW: expr`; `fails` is contextual (R15): only here,
+            # between the test name and an error code, is it a keyword
+            if self.peek()[0] == "ID" and self.peek()[1] == "fails" and self.peek(1)[0] == "ID":
                 self.eat(); code = self.eat(kind="ID")[1]
+                if code not in FAILS:
+                    raise err(f"unknown expected-failure code '{code}'", ln,
+                              fix="allowed codes: " + ", ".join(FAILS), code="E_FORM")
             if self.at("{"): return ("test", name, self.block(), ln, code)
             self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code)
         raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
@@ -521,10 +527,16 @@ class Exit:
 
 def mark(node, line):
     if isinstance(node, list):
-        LINES.setdefault(id(node), line)
+        mark_one(node, line)
         for x in node:
             mark(x, line)  # ToDo R10: every sub-node maps to its surface line
     return node
+
+
+def mark_one(node, line):
+    if id(node) not in LINES:
+        LINES[id(node)] = line
+        MARKED.append(node)  # keep it alive: a freed node's id could be reused by another list
 
 
 def S(name): return Sym(name)
@@ -1022,7 +1034,7 @@ def core_name(name): return name + "__0" if name in CORE_RESERVED else name
 
 def translate(src):
     """Surface source -> list of core top-level forms."""
-    LINES.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
+    LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
     items = Parser(src).program()
     for it in items:
         # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)

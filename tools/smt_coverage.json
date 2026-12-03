@@ -34,6 +34,12 @@
     "call behind && / || (callee contract under the short-circuit guard)": "guarded_call",
     "call in a value-level if branch (callee contract under the branch guard)": "if_call_leak",
     "refutation on a later path after an unknown path": "then_call",
-    "function without ensures (proved = total)": "div_nonneg"
+    "function without ensures (proved = total)": "div_nonneg",
+    "self-call under && in an induction step (guarded hypothesis, R14)": "depth_and_bad",
+    "self-call in a value-level if branch in an induction step (R14)": "depth_if_bad",
+    "self-call under || violating its requires (R14)": "depth_or_req",
+    "self-call without structural decrease (R14)": "depth_and_noterm",
+    "call argument with an overflow obligation (contract must not discharge it, F15)": "arg_ovf_call",
+    "recursive argument with an overflow obligation (hypothesis must not discharge it, F15)": "count_up"
   }
 }
