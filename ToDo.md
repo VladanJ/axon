@@ -750,7 +750,7 @@ renaming apart, rigid type parameters, fixpoint inference of Comparable — do n
 
 ---
 
-## P2-5 — Performance and limits
+## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`); open: interpreter push/set in place, compiled string append, deeper non-tail recursion
 
 **Why.**
 - The interpreter is slow: `tools/difftest.py examples/toolkit.axs 20` did not finish in 10 minutes
@@ -921,8 +921,9 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 
-- **P2-5** — performance: tail calls, persistent interpreter vectors, Rust string append, `_flat`;
-  `tools/difftest.py examples/toolkit.axs` does not finish in 10 minutes.
+- **P2-5** (rest) — interpreter push/set in place (O(1) amortized), compiled string append in
+  loops (a String mode like the Vec mode), deeper non-tail recursion. Done in v0.81: self tail
+  calls (both backends), `_flat`, `bench/perf.py`; `difftest examples/toolkit.axs 50` completes.
 - **P2-6** — FFI that works in both backends (`extern`, `ctypes` in the interpreter).
 - **P3-7** — fluency for LLMs (surface as the only syntax, no `__N` suffixes, `AXON_FOR_LLMS.md`,
   targeted `W_NAMED_REQUIRED`).

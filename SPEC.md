@@ -268,6 +268,7 @@ Effects: `io`, `fail`, `ffi`. Purity is the default: an omitted `(effects ...)` 
 - `ensures` is checked on every return. A violation is `E_ENSURES`, blamed on the **function**.
 - Builtin preconditions behave exactly like user `requires`.
 - If call depth exceeds 3000, the result is `E_DEPTH`, blamed on the function that occurs most often on the call stack, with its last 3 argument sets in `recent_calls`. Iterate with `loop` instead of deep recursion.
+- **Self tail calls** (v0.81, ToDo P2-5) do not count: a call of the function itself in tail position (through `if`, `let`, `do`, `match`) runs in constant stack in the interpreter (a trampoline) and in compiled Rust (a loop over `mut` parameters). `requires` is checked on every call; each frame's `ensures` is checked on the way out, innermost first. A non-terminating self tail recursion therefore loops instead of raising `E_DEPTH`: the property tester reports it as `W_SLOW` with the number of tail iterations ("it may not terminate"), and `prove` checks termination.
 - Values inside diagnostics are truncated (lists after 8 elements: `(list 0 1 ... ...+4992 more)`).
 
 ### 6.1 Property testing (`test`)

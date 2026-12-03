@@ -367,10 +367,10 @@
    },
    "no_term_callee": {
     "hint": null,
-    "line": 246,
-    "obligation": "ensures: (= result 0)",
-    "reason": null,
-    "status": "refuted"
+    "line": null,
+    "obligation": null,
+    "reason": "no replayable counterexample found",
+    "status": "unbounded"
    },
    "no_termination": {
     "hint": null,
@@ -698,7 +698,7 @@
    },
    "dec_to_zero": {
     "hint": null,
-    "line": 161,
+    "line": 163,
     "obligation": "ensures: (= result n)",
     "reason": null,
     "status": "refuted"
@@ -1323,10 +1323,10 @@
    },
    "no_term_callee": {
     "hint": null,
-    "line": 246,
-    "obligation": "ensures: (= result 0)",
-    "reason": null,
-    "status": "refuted"
+    "line": null,
+    "obligation": null,
+    "reason": "no replayable counterexample found",
+    "status": "unbounded"
    },
    "no_termination": {
     "hint": null,

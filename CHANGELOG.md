@@ -4,6 +4,65 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.81: self tail calls in constant stack; `_flat` without copies; `bench/perf.py` (ToDo P2-5, part)
+
+- **Self tail calls** (both backends). A call of the function itself in tail position (through
+  `if`, `let`, `do`, `match`; positional or named arguments) no longer recurses.
+  - Interpreter: `ev_tail` returns a `_TailCall`, and `Interp.call` loops and rebinds the
+    parameters.
+  - Rust: the body runs in `loop { …; break body; }` over `mut` parameters; a tail call
+    evaluates its arguments, reassigns, and `continue`s.
+  - Contracts are unchanged: `requires` is checked on every call. While a function has
+    `ensures`, each frame's parameters are kept (Rust: only when contracts are on) and checked on
+    the way out, innermost first, exactly as before. The `bad_ens` probe still reports the
+    `n = 0` frame.
+  - **Negative control:** `examples/tail_calls.axs` (7 tests: depth 100,000 positional, named,
+    behind `let`/`match`, `requires` per iteration).
+    - v0.78: the 3 deep tests fail with `E_DEPTH` in the interpreter. The debug Rust build
+      aborts: `thread 'axon_tests::t_sum' has overflowed its stack`.
+    - v0.81: 7/7 in `axon.py test` (9.8 s) and in `cargo test`; difftest 250 cases, 0 mismatches.
+    - Depth 10⁶: 26.9 s in the interpreter (`bench/perf.py`).
+  - **Behaviour change (documented in SPEC §6):** a non-terminating self tail recursion now
+    loops instead of raising `E_DEPTH`. The property tester's `W_SLOW` warning says so:
+    `prove_soundness.axs` `no_termination`, `no_term_callee` and `via_no_term` went from
+    `E_DEPTH` counterexamples to `W_SLOW: … the self tail call of 'no_termination' ran 423018
+    times without finishing — it may not terminate`. `prove` still reports them unproved ("not
+    a structural decrease"). This is the only `axon.py test` JSON difference from v0.80 across
+    all examples (G8).
+- **`_flat`** no longer copies a list that contains no rope, on every library call: it scans,
+  and copies only when a rope is inside. No builtin mutates its input, which was checked.
+- **`bench/perf.py`** (new) times each pattern at n and 4n; a ratio of about 4 is linear and
+  about 16 quadratic. Run on this machine with `python3 bench/perf.py`:
+
+  | pattern | interpreter n → ratio | Rust n → ratio |
+  |---|---|---|
+  | string append in a loop | 20,000 → **2.96** (ropes) | 20,000 → **30.8** (quadratic: `ax_concat` copies) |
+  | list push in a loop | 20,000 → **13.4** (quadratic: `push` copies) | 200,000 → **3.54** (Vec mode) |
+  | `set` in a loop | 2,000 → 4.99 (copying `set`; small n) | 20,000 → 2.78 |
+  | tail recursion | 100,000 → **4.13** (was `E_DEPTH`) | 10⁷ → constant (LLVM folds the loop) |
+  | build a list recursively | 500 → 4.56 (non-tail, ≤ 2,900 deep) | 500 → 7.5 |
+
+- **Not done in this version (P2-5 stays open):**
+  - The interpreter's `push`/`set` still copy. In-place updates of loop variables conflict
+    with the loop's `previous_state` diagnostics, which keep the previous iteration's values by
+    reference.
+  - Compiled string append is still quadratic: `Rc<str>` cannot grow; this needs a String mode
+    like the existing Vec mode.
+  - Non-tail recursion keeps the 3,000-frame limit.
+  - `python3 tools/difftest.py examples/toolkit.axs 50` completes: 3,050 cases, 0
+    mismatches, 138.9 s. The ToDo's "does not finish in 10 minutes" was already stale: v0.78
+    took 49.6 s. The slowdown comes from deep tail-recursive cases, which stopped at 3,000 frames
+    (and were skipped) and now run until the 2 s per-case limit.
+- G5: all 777 hashes of v0.80 unchanged.
+- **R10:** `no_term_callee`'s counterexample no longer replays (the replay loops until its
+  2 s limit), so it is `unbounded: no replayable counterexample found`, a volatile reason.
+  `replay_refutations` is 55/55 (was 56/56). The snapshot entries for 4.9.0, 4.13.4 and 5.4.1
+  were re-recorded; on 4.9.0, `dec_to_zero`'s line is now 163, as on the other versions.
+- **Gate:** quick gate on z3 5.4.1, **OK: all steps green in 440.3 s** (test 53/57 with
+  `tail_calls.axs`; `no_internal` 285; `prove_mutants` 0 violations over 3,662).
+- The v0.79 full gate ran locally (worktree at 6b444cf): **OK in 1529.6 s**, difftest 60,722
+  cases with 0 mismatches, `hang_guard` 30.3 s.
+
 ## v0.80: explicit constraints on type parameters (ToDo P1-4 part 3)
 
 Until v0.79 the only constraint was the implicit Comparable one, inferred from a `<` in the

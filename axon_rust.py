@@ -414,6 +414,20 @@ def rty(t):
 def is_copy(t): return t in ("Int", "U64", "Bool", "Unit")
 
 
+def tail_self_calls(e, name, out=None):
+    """ToDo P2-5: the ids of the self calls of `name` in tail position (through if/let/do/match)."""
+    out = set() if out is None else out
+    if isinstance(e, list) and e:
+        h = e[0]
+        if h == "if": tail_self_calls(e[2], name, out); tail_self_calls(e[3], name, out)
+        elif h == "let": tail_self_calls(e[3], name, out)
+        elif h == "do": tail_self_calls(e[-1], name, out)
+        elif h == "match":
+            for c in e[2:]: tail_self_calls(c[2], name, out)
+        elif h == name: out.add(id(e))
+    return out
+
+
 def _syms(e):
     """Every symbol in an expression (a superset of its free variables)."""
     if isinstance(e, Sym): yield e
@@ -503,6 +517,7 @@ class RustGen:
         # List variables currently represented as a plain Vec<T> (inside loops) instead of
         # Rc<Vec<T>>: no refcount checks or double indirection on each get/set.
         self.vec = set()
+        self.tail_ids = set()  # ToDo P2-5: self calls in tail position of the current fn
         self.cur_fail_type = None
 
     def fresh(self, p): self.n += 1; return f"__ax_{p}{self.n}"
@@ -735,6 +750,15 @@ class RustGen:
             return f"ax_set({xs}, {i}, {x})", t
         params, ret, effs = callee_params(self.mod, h)
         args = [E(x)[0] for x, _ in resolve_args(e, params, "", h, allow_positional=True)]
+        if id(e) in self.tail_ids:  # ToDo P2-5: a self call in tail position continues the loop
+            fn = self.mod.fns[h]
+            tmp = [f"let __a{i} = {a};" for i, a in enumerate(args)]
+            push = ""
+            if fn.ensures:
+                tup = ", ".join(f"{ident(p)}.clone()" for p, _ in fn.params)
+                push = f" if ax_contracts() {{ __frames.push(({tup},)); }}"
+            asg = " ".join(f"{ident(p)} = __a{i};" for i, (p, _) in enumerate(fn.params))
+            return "{ " + " ".join(tmp) + push + " " + asg + " continue }", "Never"
         if h in CTORS:
             tn = CTORS[h]
             if "." in tn:
@@ -997,11 +1021,38 @@ class RustGen:
                + ") -> " + (f"AxResult<{ret}, {err}>" if failing else ret))
         out = [f"/// {fn.doc}"] if fn.doc else []
         effs = " ".join(sorted(fn.effects)) or "pure"
+        # ToDo P2-5: self calls in tail position run as a loop over `mut` parameters (constant
+        # stack, like the interpreter); the frames' parameters are kept for the ensures
+        self.tail_ids = tail_self_calls(fn.body, fn.name)
+        if self.tail_ids:
+            sig = sig.replace("(" + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params) + ")",
+                              "(" + ", ".join(f"mut {ident(p)}: {rty(t)}" for p, t in fn.params) + ")", 1)
         out += [f"/// Axon: `{fn.name}` {self.hs.h(fn.name)} [{effs}]", sig + " {"]
-        for r in fn.requires:
-            out.append(f"    ax_check!({self.emit(r, env, set())[0]}, "
-                       f"{rstr(f'precondition of {fn.name} violated (caller is to blame): ' + show(r))});")
+        reqs = [f"ax_check!({self.emit(r, env, set())[0]}, "
+                f"{rstr(f'precondition of {fn.name} violated (caller is to blame): ' + show(r))});"
+                for r in fn.requires]
         body, _ = self.emit(fn.body, env, mv)
+        if self.tail_ids:
+            if fn.ensures:
+                tys = ", ".join(rty(t) for _, t in fn.params)
+                out.append(f"    let mut __frames: Vec<({tys},)> = Vec::new();")
+            out.append(f"    let __res: {ret} = loop {{ " + " ".join(reqs) + f" break {body}; }};")
+            body = "__res"
+            if fn.ensures:
+                env_r = {**env, "result": fn.ret}
+                checks = " ".join(f"ax_check!({self.emit(r, env_r, set())[0]}, "
+                                  f"{rstr(f'postcondition of {fn.name} violated: ' + show(r))});"
+                                  for r in fn.ensures)
+                binds = " ".join(f"let {ident(p)} = __q.{i};" for i, (p, _) in enumerate(fn.params))
+                out.append(f"    {{ let result: {ret} = __res.clone(); {checks} }}")
+                out.append(f"    for __q in __frames.into_iter().rev() {{ {binds} let result: {ret} = __res.clone(); {checks} }}")
+                out.append("    AxResult::Ok(__res)" if failing else "    __res")
+                out.append("}\n")
+                self.tail_ids = set()
+                return "\n".join(out)
+        else:
+            out += ["    " + r for r in reqs]
+        self.tail_ids = set()
         if fn.ensures:
             out.append(f"    let result: {ret} = {body};")
             env_r = {**env, "result": fn.ret}

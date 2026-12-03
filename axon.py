@@ -278,10 +278,24 @@ _ROPE_OK = {"+", "concat", "len", "push", "cons", "set"}  # builtins that may re
 
 
 def _flat(v):
-    """Materialize a rope (and any rope nested in a list) to plain str; everything else unchanged."""
+    """Materialize a rope (and any rope nested in a list) to plain str; everything else unchanged.
+    A list without ropes is returned as is (ToDo P2-5: no copy; no builtin mutates its input)."""
     if isinstance(v, Rope): return v._flatten()
-    if isinstance(v, list): return [_flat(x) for x in v]
+    if isinstance(v, list) and _has_rope(v): return [_flat(x) for x in v]
     return v
+
+
+def _has_rope(xs):
+    for x in xs:
+        if isinstance(x, Rope) or (isinstance(x, list) and _has_rope(x)): return True
+    return False
+
+
+class _TailCall:
+    """ToDo P2-5: a self call in tail position, returned to `Interp.call`, which loops."""
+    __slots__ = ("args", "site")
+
+    def __init__(self, args, site): self.args, self.site = args, site
 
 
 def parse_type(t, path, tparams=()):
@@ -2039,7 +2053,9 @@ class Checker:
 class Interp:
     MAX_DEPTH = 3000
 
-    def __init__(self, mod, out=sys.stdout): self.mod, self.depth, self.out, self.stack = mod, 0, out, []
+    def __init__(self, mod, out=sys.stdout):
+        self.mod, self.depth, self.out, self.stack = mod, 0, out, []
+        self.tail_iters, self.tail_top = 0, (None, 0)  # ToDo P2-5: the longest self tail loop
 
     def ev(self, e, env, path):
         if isinstance(e, bool) or isinstance(e, int) or isinstance(e, float): return e
@@ -2328,34 +2344,85 @@ class Interp:
 
     def call(self, name, args, site="<entry>"):
         fn = self.mod.fns[name]
-        env = {p: v for (p, _), v in zip(fn.params, args)}
-        params = dict(env)
-        shown = lambda: {p: dshow(v) for p, v in params.items()}  # rendered only on failure
-        for i, r in enumerate(fn.requires):
-            if not self.ev(r, env, f"fn:{name}/requires[{i}]"):
-                raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {src_of(r)}", site,
-                              callee=f"fn:{name}/requires[{i}]", args=shown(),
-                              fix="the caller must establish this condition")
-        self.depth += 1
-        self.stack.append((name, params))
-        if self.depth > self.MAX_DEPTH:
-            # Blame the function that dominates the stack, not the one that happened to hit the limit.
-            names = [n for n, _ in self.stack]
-            culprit = max(set(names), key=names.count)
-            recent = [{p: dshow(v) for p, v in a.items()} for n, a in self.stack if n == culprit][-3:]
-            raise AxError("E_DEPTH", f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep",
-                          f"fn:{culprit}", recent_calls=recent,
-                          fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
-                              "something strictly decreases on every recursive call")
-        try: res = self.ev(fn.body, env, f"fn:{name}/body")
-        finally: self.depth -= 1; self.stack.pop()
-        env["result"] = res
-        for i, r in enumerate(fn.ensures):
-            if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
-                raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {src_of(r)}",
-                              f"fn:{name}/ensures[{i}]", args=shown(), result=dshow(res),
-                              fix="the function body is wrong, or the contract is")
+        # ToDo P2-5: a self call in tail position does not recurse: the body returns a _TailCall
+        # and this loop rebinds the parameters, so tail recursion runs in constant stack. Each
+        # tail-called frame keeps its parameters while the function has ensures: they are checked
+        # on the way out, innermost first, exactly as the recursive evaluation did.
+        frames, tail_n = [], 0
+        while True:
+            env = {p: v for (p, _), v in zip(fn.params, args)}
+            params = dict(env)
+            for i, r in enumerate(fn.requires):
+                if not self.ev(r, env, f"fn:{name}/requires[{i}]"):
+                    raise AxError("E_REQUIRES", f"precondition of '{name}' violated: {src_of(r)}", site,
+                                  callee=f"fn:{name}/requires[{i}]",
+                                  args={p: dshow(v) for p, v in params.items()},
+                                  fix="the caller must establish this condition")
+            self.depth += 1
+            self.stack.append((name, params))
+            if self.depth > self.MAX_DEPTH:
+                # Blame the function that dominates the stack, not the one that happened to hit the limit.
+                names = [n for n, _ in self.stack]
+                culprit = max(set(names), key=names.count)
+                recent = [{p: dshow(v) for p, v in a.items()} for n, a in self.stack if n == culprit][-3:]
+                raise AxError("E_DEPTH", f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep",
+                              f"fn:{culprit}", recent_calls=recent,
+                              fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
+                                  "something strictly decreases on every recursive call")
+            try: res = self.ev_tail(fn.body, env, f"fn:{name}/body", name)
+            finally: self.depth -= 1; self.stack.pop()
+            if not isinstance(res, _TailCall):
+                break
+            if fn.ensures:
+                frames.append(params)
+            args, site = res.args, res.site
+            tail_n += 1
+            if tail_n > self.tail_iters:
+                self.tail_iters, self.tail_top = tail_n, (name, tail_n)
+        for params in [params] + frames[::-1]:
+            env = {**params, "result": res}
+            for i, r in enumerate(fn.ensures):
+                if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
+                    raise AxError("E_ENSURES", f"postcondition of '{name}' violated: {src_of(r)}",
+                                  f"fn:{name}/ensures[{i}]", args={p: dshow(v) for p, v in params.items()},
+                                  result=dshow(res), fix="the function body is wrong, or the contract is")
         return res
+
+    def ev_tail(self, e, env, path, fname):
+        """Evaluate `e` in tail position of `fname`'s body: through if/let/do/match, and a call of
+        `fname` itself becomes a _TailCall instead of a nested evaluation (ToDo P2-5)."""
+        while isinstance(e, list) and e:
+            h = e[0]
+            if h == "if":
+                c = self.ev(e[1], env, path + "/1")
+                e, path = (e[2], path + "/2") if c else (e[3], path + "/3")
+            elif h == "let":
+                env = {**env, e[1]: self.ev(e[2], env, path + "/2")}
+                e, path = e[3], path + "/3"
+            elif h == "do":
+                for i in range(1, len(e) - 1): self.ev(e[i], env, f"{path}/{i}")
+                e, path = e[-1], f"{path}/{len(e) - 1}"
+            elif h == "match":
+                v = self.ev(e[1], env, path + "/1")
+                for i in range(2, len(e)):
+                    _, pat, body = e[i]
+                    if pat[0] == v.ctor:
+                        env = dict(env)
+                        for b, fv in zip(pat[1:], v.fields):
+                            if b != "_": env[b] = fv
+                        e, path = body, f"{path}/{i}/2"
+                        break
+                else:
+                    return self.ev(e, env, path)
+            elif h == fname and h not in env:
+                key = id(e)
+                if key not in self.mod.__dict__.setdefault("argcache", {}):
+                    self.mod.argcache[key] = (e, resolve_args(e, self.mod.fns[fname].params, path, h,
+                                                              allow_positional=True))
+                return _TailCall([self.ev(x, env, xp) for x, xp in self.mod.argcache[key][1]], path)
+            else:
+                break
+        return self.ev(e, env, path)
 
 
 # ---------------------------------------------------------------- content hashing
@@ -2695,10 +2762,17 @@ def _prop_loop(mod, fn, n, rnd, start):
                     "input": {p: dshow(v) for p, v in zip([n for n, _ in fn.params], shrunk)},
                     "minimal": shrunk != args, "error": sd or err.d}
         except _Slow:
+            msg = f"one case took more than {CASE_SECONDS} s (interpreter); property testing stopped"
+            fix = "bound the inputs with (domain (param LO HI)), or check the algorithm's complexity"
+            if it.tail_iters >= 10000:  # ToDo P2-5: tail calls no longer hit the depth limit
+                culprit, k = it.tail_top
+                msg += (f"; the self tail call of '{culprit}' ran {k} times without finishing — it may "
+                        "not terminate")
+                fix = ("check that an argument strictly decreases toward the base case on every tail "
+                       "call (`axon.py prove` checks termination), or bound the inputs")
             return {"fn": fn.name, "status": "passed", "cases": tried - 1, "warning": {
                 "code": "W_SLOW", "path": f"fn:{fn.name}", "input": {p: dshow(v) for p, v in env.items()},
-                "message": f"one case took more than {CASE_SECONDS} s (interpreter); property testing stopped",
-                "fix": "bound the inputs with (domain (param LO HI)), or check the algorithm's complexity"}}
+                "message": msg, "fix": fix}}
         except RecursionError:
             return {"fn": fn.name, "status": "counterexample", "input": {p: dshow(v) for p, v in env.items()},
                     "error": {"code": "E_DEPTH", "message": "interpreter recursion limit reached"}}
