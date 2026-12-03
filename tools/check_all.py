@@ -15,8 +15,13 @@ Steps (full mode):
   7. `cargo test`            on every transpilable crate
 
 usage: python3 tools/check_all.py [--quick] [--difftest-cases N] [--skip-cargo] [--baseline REV] [--json]
+
+ToDo R11: run `--quick` (skips the difftest and cargo steps, ~3 minutes) before every commit, and
+the full run (no --quick) before every version tag. The JSON output (and check_all.baseline.json)
+records the environment (python/z3/rustc/cargo versions + commit); with `cargo` absent from PATH
+the Rust steps are skipped with a message, not a failure.
 """
-import argparse, glob, json, os, re, subprocess, sys, tempfile, time
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
@@ -148,6 +153,18 @@ def main(argv):
              and bad_t[0].get("got") == "a value (no error)" and bad_t[0].get("status") == "failed")
     if not ok_wf:
         failures.append(f"wrong_fails.axs: expected a clear wrong-code failure, got {j}")
+
+    # ToDo R10: the LLM report format is pinned by a committed snapshot of prove_soundness.axs
+    rc, j = run(["python3", "axon.py", "prove", "examples/prove_soundness.axs"])
+    live = {f["fn"]: {"status": f["status"], "obligation": f.get("obligation"),
+                      "line": f.get("line"), "hint": f.get("hint"), "reason": f.get("reason")}
+            for f in j.get("functions", []) if f.get("status") != "proved"}
+    snap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "r10_snapshot.json")
+    with open(snap_path) as fh:
+        snap = json.load(fh)
+    drift = {k: (snap.get(k), live.get(k)) for k in set(snap) | set(live) if snap.get(k) != live.get(k)}
+    if drift:
+        failures.append(f"r10_snapshot.json drifted from the live prove report: {drift}")
     # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
     # be present in prove_soundness.axs and not proved.
     cov = {"constructs": {}}
@@ -225,9 +242,16 @@ def main(argv):
     report["steps"]["difftest"] = {"per_file": {}, "mismatch_count": 0, "cases": 0}
     report["steps"]["cargo_test"] = {"per_file": {}, "failures": []}
     if not a.quick:
+        have_cargo = shutil.which("cargo") is not None  # ToDo R11: both Rust steps need cargo
+        report["steps"]["difftest"]["cargo_available"] = have_cargo
+        if not have_cargo:
+            report["steps"]["difftest"]["skipped"] = "cargo is not in PATH"
         for p in difftest_list():
-            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=600)
             b = os.path.basename(p)
+            if not have_cargo:
+                report["steps"]["difftest"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
+                continue
+            rc, j = run(["python3", "tools/difftest.py", p, str(a.difftest_cases)], timeout=600)
             mism = len(j.get("mismatches", []))
             report["steps"]["difftest"]["per_file"][b] = {"ok": j.get("ok", False), "cases": j.get("cases", 0), "mismatches": mism, "timeout": rc == -1}
             report["steps"]["difftest"]["mismatch_count"] += mism
@@ -236,9 +260,16 @@ def main(argv):
                 failures.append(f"difftest: {b} timed out")
             elif not j.get("ok", False):
                 failures.append(f"difftest: {b}")
-        if not a.skip_cargo:
+        if not a.skip_cargo:  # nested in `not quick` by design: --quick skips difftest AND cargo
+            have_cargo = shutil.which("cargo") is not None
+            report["steps"]["cargo_test"]["cargo_available"] = have_cargo
+            if not have_cargo:  # ToDo R11: skip only the Rust steps, with a message — never a failure
+                report["steps"]["cargo_test"]["skipped"] = "cargo is not in PATH"
             for p in transpilable():
                 b = os.path.basename(p)
+                if not have_cargo:
+                    report["steps"]["cargo_test"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
+                    continue
                 with tempfile.TemporaryDirectory() as d:
                     rc, _ = run(["python3", "axon.py", "rust", p, d], timeout=300)
                     if rc == 0:
@@ -261,17 +292,26 @@ def main(argv):
     report["failures"] = failures
     report["summary"] = (f"FAIL ({len(failures)}): {'; '.join(failures[:5])}" if failures else
                          f"OK: all steps green in {report['elapsed_seconds']}s")
-    # ToDo R11/R3: record the environment the gate ran in (python, z3, cargo, commit)
+    # ToDo R11/R3: record the environment the gate ran in (python, z3, cargo, commit). Missing
+    # optional tools are recorded as None, not as an exception.
     try:
+        sys.path.insert(0, ROOT)
         import axon_smt as _smt
+        def which(cmd):
+            if shutil.which(cmd) is None:
+                return None
+            return subprocess.run([cmd, "--version"], capture_output=True, text=True).stdout.strip()
+        commit = None
+        if shutil.which("git") is not None:
+            commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                                    text=True).stdout.strip()
         report["environment"] = {
             "python": sys.version.split()[0],
             "z3": getattr(_smt, "Z3_VERSION", None),
             "z3_disabled": getattr(_smt, "Z3_REASON", None),
-            "commit": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                                     text=True).stdout.strip(),
-            "rustc": subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip(),
-            "cargo": subprocess.run(["cargo", "--version"], capture_output=True, text=True).stdout.strip(),
+            "commit": commit,
+            "rustc": which("rustc"),
+            "cargo": which("cargo"),
         }
     except Exception as e:
         report["environment"] = {"error": str(e)}

@@ -520,7 +520,10 @@ class Exit:
 
 
 def mark(node, line):
-    if isinstance(node, list): LINES.setdefault(id(node), line)
+    if isinstance(node, list):
+        LINES.setdefault(id(node), line)
+        for x in node:
+            mark(x, line)  # ToDo R10: every sub-node maps to its surface line
     return node
 
 
@@ -1022,7 +1025,9 @@ def translate(src):
     LINES.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
     items = Parser(src).program()
     for it in items:
-        if it[0] in ("fn", "test", "type"): ITEM_LINES[f"{it[0]}:{it[1]}"] = it[-1]
+        # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)
+        if it[0] in ("fn", "test", "type"):
+            ITEM_LINES[f"{it[0]}:{it[1]}"] = it[6] if it[0] == "fn" else it[-1]
     Translator.user_fns = {core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}

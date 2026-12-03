@@ -22,6 +22,7 @@ Not supported (-> "unknown"): `match`/sum types, non-structural recursion, calls
 functions, shifts, `code`/`text`/`split`, Str indexing builtins.
 """
 import axon as A
+from axon import show  # ToDo R10: naming the failed ensures in the report
 
 import os
 
@@ -87,6 +88,7 @@ class SMT:
         self.names = 0
         self.proved = set()   # (ToDo R5) functions already proved — their contracts may be assumed
         self.call_assume = []  # (ToDo R5) ensures of proved callees, per call site, per path
+        self.last_fail = None  # (ToDo R10) the obligation dict that refuted, for the report
 
     def fresh(self, sort, tag):
         self.names += 1
@@ -541,18 +543,49 @@ def cex_val(s, t):
     return None
 
 
+FIX_HINTS = [
+    # ToDo R10: for every obligation kind, a one-line hint an LLM can turn into an edit
+    ("fdiv", "add `requires d != 0` to every path that reaches this division"),
+    ("quot", "add `requires d != 0` to every path that reaches this division"),
+    ("rem", "add `requires d != 0` to every path that reaches this division"),
+    ("div", "add `requires d != 0` to every path that reaches this division"),
+    ("mod", "add `requires d != 0` to every path that reaches this division"),
+    ("divisor", "add `requires d != 0` to every path that reaches this division"),
+    ("get", "add `requires i >= 0 && i < xs.len()` (or the domain) to reach this indexing"),
+    ("index", "add `requires i >= 0 && i < xs.len()` (or the domain) to reach this indexing"),
+    ("overflow", "add Int bounds to the requires/domain so the arithmetic cannot overflow"),
+    ("relies on unproved", "prove the callee first (its contract is what the caller may assume)"),
+    ("loop invariant", "add an `invariant` clause that describes the loop's accumulated state"),
+    ("invariant", "add an `invariant` clause that describes the loop's accumulated state"),
+    ("decreases", "add a `decreases` measure that strictly shrinks each iteration"),
+    ("recursive", "restructure the recursion so a parameter strictly decreases"),
+    ("non-nan", "add `requires !is_nan(x)` for every Float parameter"),
+    ("shift", "add `requires 0 <= n && n < 64` to bound the shift amount"),
+]
+
+
+def fix_hint(what):
+    """A fix hint for an obligation's description, or None."""
+    w = str(what).lower()
+    for key, hint in FIX_HINTS:
+        if key in w:
+            return hint
+    return None
+
+
 def _replay_fails(fn, mod, cex):
-    """Soundness gate (ToDo P0-1.2): True iff the counterexample really fails in the interpreter.
-    Side-effecting functions are skipped (replaying them would run the effect)."""
+    """Soundness gate (ToDo P0-1.2): (True, err) iff the counterexample really fails in the
+    interpreter — err is the raised AxError (code + path) for the R10 report. Side-effecting
+    functions are skipped (replaying them would run the effect)."""
     import signal
     if getattr(fn, "effects", None):
-        return False
+        return False, None
     inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
     args = []
     for (p, t) in fn.params:
         v = cex_val(cex.get(p), A.subst(inst, t))
         if v is None:
-            return False  # cannot replay -> do not claim "refuted"
+            return False, None  # cannot replay -> do not claim "refuted"
         args.append(v)
     old = signal.signal(signal.SIGALRM, A._alarm)
     try:
@@ -561,25 +594,30 @@ def _replay_fails(fn, mod, cex):
             it = A.Interp(mod)
             env = {p: v for (p, _), v in zip(fn.params, args)}
             if not all(it.ev(r, env, "") for r in fn.requires):
-                return False  # the cex does not even satisfy the requires: not a counterexample
+                return False, None  # the cex does not even satisfy the requires: not a counterexample
             it.call(fn.name, args)
-            return False
-        except A.AxError:
-            return True
+            return False, None
+        except A.AxError as err:
+            return True, err
         except A._Slow:
-            return False
+            return False, None
         except Exception:
-            return False
+            return False, None
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
 
 
 def _gate(st, cex, fn, mod):
-    """Apply the replay gate to a `refuted` result; if the cex does not fail, honest "unknown"."""
+    """Apply the replay gate to a `refuted` result; if the cex does not fail, honest "unknown".
+    A refuted cex that survives the replay carries the R10 report fields: the failing obligation,
+    its fix hint, and the replay's error code + path (the caller turns the path into a line)."""
     if st != "refuted":
         return st, cex
-    if _replay_fails(fn, mod, cex or {}):
+    ok, err = _replay_fails(fn, mod, cex or {})
+    if ok:
+        if err is not None:
+            cex = {**cex, "_error": err.d.get("code"), "_path": err.d.get("path")}
         return "refuted", cex
     return "unknown", "counterexample did not fail on replay (spurious or unreachable state)"
 
@@ -593,14 +631,24 @@ def _verify(smt, ctx, obls, ensures, timeout, assume=()):
     for o in obls:
         cond = o["cond"] if isinstance(o, dict) else o
         r, cex = _solve_refute(smt, [*ctx2, z3.Not(cond)], timeout)
-        if r == "refuted": return "refuted", cex
+        if r == "refuted":
+            smt.last_fail = o  # ToDo R10: the report names the obligation that failed
+            return "refuted", cex
         if r == "unknown": return "unknown", cex or "solver timeout on an obligation"
         if isinstance(o, dict):
             o["discharged"] = True
-    for en in ensures:
+    for i, en in enumerate(ensures):
         r, cex = _solve_refute(smt, [*ctx2, *(o["cond"] if isinstance(o, dict) else o for o in obls),
                                      z3.Not(en)], timeout)
-        if r == "refuted": return "refuted", cex
+        if r == "refuted":
+            # ToDo R10: name the failed ensures (the loop/induct callers pass their own check lists;
+            # when the list is the function's ensures the source text is available)
+            what = None
+            if hasattr(smt, "fn") and ensures and len(ensures) == len(getattr(smt.fn, "ensures", [])) \
+                    and i < len(smt.fn.ensures):
+                what = f"ensures: {show(smt.fn.ensures[i])}"
+            smt.last_fail = {"what": what or f"ensures {i + 1}"}
+            return "refuted", cex
         if r == "unknown": return "unknown", cex or "solver timeout on an ensures"
     return "proved", None
 
@@ -705,8 +753,12 @@ def z3_prove(fn, mod, timeout=5, proved=None):
         undischarged = [o for o in smt.obl if not o.get("discharged")]
         if undischarged:
             return "unknown", f"internal: unverified obligation: {undischarged[0]['what']}"
-    if st == "proved" and getattr(fn, "type_params", []):
-        return "unknown", "generic: the Int instantiation is not a proof for all types"
+        if getattr(fn, "type_params", []):
+            return "unknown", "generic: the Int instantiation is not a proof for all types"
+        return "proved", None
+    if st == "refuted" and smt.last_fail is not None:  # ToDo R10: the failing obligation + its fix
+        what = smt.last_fail.get("what") if isinstance(smt.last_fail, dict) else None
+        cex = {**(cex or {}), "_obligation": what, "_fix": fix_hint(what)}
     return st, cex
 
 

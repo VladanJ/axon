@@ -3283,11 +3283,22 @@ def _smt_or_legacy(fn, mod, proved=None):
         except Exception as e:
             return "unbounded", f"internal: smt error: {type(e).__name__}: {e}", None
         if status in ("proved", "refuted"):
+            if status == "refuted" and isinstance(cex, dict):  # ToDo R10: the LLM report fields
+                extra = {}
+                for k in ("_obligation", "_fix", "_error", "_path"):
+                    if cex.get(k) is not None:
+                        extra[k[1:]] = cex.pop(k)
+                if extra.get("path"):
+                    extra["line"] = node_line(mod, extra["path"])
+                cex.update(extra)
             return status, cex or {}, "smt"
         for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                             (ordered_prove, "ordered")):
             s, c = prover(fn, mod)
-            if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c):
+            ok, err = axon_smt._replay_fails(fn, mod, c) if c else (False, None)
+            if s == "refuted" and c and ok:
+                if err is not None:  # ToDo R10: the replay's error + path for the report
+                    c = {**c, "_error": err.d.get("code"), "_path": err.d.get("path")}
                 return "refuted", c, how
         # keep the SMT's reason: an `internal:` reason is a prover bug and must fail the gate
         return "unbounded", cex if isinstance(cex, str) else None, None
@@ -3305,6 +3316,7 @@ def prove(mod, names, budget=200_000):
     """Exhaustively check every contract over its declared (domain ...): report each function as
     proved (all inputs checked), refuted (a counterexample), or unbounded (add (domain ...)).
     This is bounded model checking, the deterministic precursor to an SMT backend."""
+    import axon_smt  # ToDo R10: fix hints for the reported reasons
     from itertools import product
     ck = Checker(mod); good = ck.check()
     if ck.errors:
@@ -3351,12 +3363,23 @@ def prove(mod, names, budget=200_000):
                 results.append({"fn": name, "status": "proved", how: True,
                                 "cases": "all inputs"})
             elif status == "refuted":
+                if isinstance(cex, dict):  # ToDo R10: the LLM report fields, from any prover
+                    extra = {}
+                    for k in ("_obligation", "_fix", "_error", "_path"):
+                        if cex.get(k) is not None:
+                            extra[k[1:]] = cex.pop(k)
+                    if extra.get("path"):
+                        extra["line"] = node_line(mod, extra["path"])
+                    cex.update(extra)
                 results.append({"fn": name, "status": "refuted", how: True, **cex})
             else:
                 entry = {"fn": name, "status": "unbounded",
                          "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"}
                 if isinstance(cex, str) and cex:  # the SMT's reason, e.g. `internal: ...` (ToDo R1)
                     entry["reason"] = cex
+                    hint = axon_smt.fix_hint(cex)  # ToDo R10: a fix hint for the reason
+                    if hint:
+                        entry["hint"] = hint
                 results.append(entry)
             continue
         total = 1

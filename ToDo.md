@@ -343,7 +343,7 @@ fail on the previous commit" was not met; overflow is covered only indirectly by
 
 **Proof of done.** The corrected texts; a CHANGELOG correction entry.
 
-### R10 (P2) — `prove` output that tells an LLM what to do next (extension)
+### R10 (P2) — `prove` output that tells an LLM what to do next (extension) — DONE (v0.75)
 
 **Why.** For `unknown` and `refuted`, `prove` reports a short reason string. An LLM needs to know
 *which* obligation or `ensures` failed, *where*, and what usually fixes it.
@@ -357,7 +357,7 @@ fail on the previous commit" was not met; overflow is covered only indirectly by
 **Proof of done.** For every case in `prove_soundness.axs`, the JSON names the failing obligation
 and its line (a snapshot test committed with the gate); fix hints exist for every obligation kind.
 
-### R11 (P2) — Reproducibility of the gate
+### R11 (P2) — Reproducibility of the gate — DONE (v0.75)
 
 **Why.** The gate needs a specific environment (a recent z3, `cargo`), takes 9–16 minutes, and the
 committed baseline does not record the environment it came from.

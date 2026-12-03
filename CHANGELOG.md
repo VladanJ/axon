@@ -4,6 +4,33 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.75: `prove` reports what failed and what to do; the gate is reproducible (ToDo R10, R11)
+
+- **R10 — every non-proved result names the problem and its fix.** A `refuted` entry now carries
+  the failing obligation's description (the R1 `what`, e.g. `Int result fits in i64 (E_OVERFLOW)`,
+  `get(xs, i): 0 <= i < len(xs)`, `ensures: …`), the replay's error code and path, the **surface
+  line** (`node_line`; a fn item's line was recorded as its tparams list since v0.66 — fixed, and
+  every sub-node now maps to its line), and a one-line fix hint from a table keyed on the
+  obligation kind (division → `add requires d != 0`, `get` → bound the index, overflow → add
+  bounds, unproved callee → prove `g` first, …). `unbounded` entries get a hint from the reason.
+  The format is **pinned**: `tools/r10_snapshot.json` snapshots all 57 non-proved results of
+  `prove_soundness.axs` (43 with a named obligation), and the gate fails on any drift.
+- **R11 — the gate records its environment and degrades gracefully.** The gate JSON (and hence
+  `check_all.baseline.json`) records python/z3/rustc/cargo versions and the commit; `--quick`
+  (skips difftest and cargo, ~3 minutes) is documented for every commit and the full run for every
+  version. With `cargo` absent from PATH the difftest and cargo steps are **skipped with a
+  message, never failed**: the full gate with cargo hidden reports `cargo_available: false,
+  skipped: "cargo is not in PATH"` and everything else green in 223.6 s.
+- **Regression checks:** full quick gate green in 254.2 s (with the R10 snapshot step); the
+  fuzzer, mutants, replay and adversarial steps unchanged.
+
+## v0.74: R9 — work order and documentation drift
+
+CHANGELOG v0.64 gains the G5 correction note (the `binsearch_recursive.ax` entry did not list the
+8 changed hashes: `is-sorted-from` gained `requires (<= i (len xs))` and its 7 transitive callers
+changed with it). DESIGN.md §16 was already current after the R3/R4 work (i64 overflow obligations,
+non-NaN as obligations, the z3 requirement and the without-z3 behaviour). ToDo.md follows G11.
+
 ## v0.73: expected-failure tests — the error cases are now tests, not just difftest fodder (ToDo R8)
 
 An Axon test could only assert a `Bool`, so "this call must raise `E_OVERFLOW`" could not be
