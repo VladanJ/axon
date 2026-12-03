@@ -305,6 +305,13 @@ def parse_type(t, path, tparams=()):
         return ("Adt", str(t), ())
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
         return ("List", parse_type(t[1], path, tparams))
+    # ToDo P1-4 part 2: function types (Fn (A B) R); pure — effects are not part of a function type,
+    # so only pure functions and lambdas are values
+    if isinstance(t, list) and t and isinstance(t[0], Sym) and t[0] == "Fn":
+        if not (len(t) == 3 and isinstance(t[1], list)):
+            raise AxError("E_TYPE_SYNTAX", f"function type must be (Fn (PARAM-TYPES...) RESULT), got {show(t)}",
+                          path, fix="e.g. (Fn (Int Int) Int); surface: Fn(Int, Int) -> Int")
+        return ("Fn", tuple(parse_type(a, path, tparams) for a in t[1]), parse_type(t[2], path, tparams))
     raise AxError("E_TYPE_SYNTAX", f"unknown type {show(t)}", path,
                   fix=suggest(t, list(BASE) + list(TYPES)) if isinstance(t, Sym) else
                   "use Int, Bool, Str, Unit, (List T) or a declared type")
@@ -316,6 +323,7 @@ def tstr(t):
     if t[0] == "Adt":
         return t[1] + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
     if t[0] == "Var": return t[1]
+    if t[0] == "Fn": return "(Fn (" + " ".join(tstr(a) for a in t[1]) + ") " + tstr(t[2]) + ")"
     return f"({t[0]} {tstr(t[1])})"
 
 
@@ -324,10 +332,66 @@ def has_hole(t):
     if isinstance(t, tuple):
         if t[0] in ("List", "Option"): return has_hole(t[1])
         if t[0] == "Adt": return any(has_hole(a) for a in t[2])
+        if t[0] == "Fn": return any(has_hole(a) for a in t[1]) or has_hole(t[2])
+    return False
+
+
+def has_fn(t):
+    """ToDo P1-4 part 2: does a type mention a function type anywhere?"""
+    if isinstance(t, tuple):
+        if t[0] == "Fn": return True
+        if t[0] in ("List", "Option"): return has_fn(t[1])
+        if t[0] == "Adt": return any(has_fn(a) for a in t[2])
+    return False
+
+
+def fn_nested(t):
+    """A function type inside a list, option or data type (not supported yet: such values could
+    not be compared, shown or derived in Rust)."""
+    if isinstance(t, tuple):
+        if t[0] in ("List", "Option"): return has_fn(t[1])
+        if t[0] == "Adt": return any(has_fn(a) for a in t[2])
+        if t[0] == "Fn": return any(fn_nested(a) for a in t[1]) or fn_nested(t[2])
     return False
 
 
 def is_kw(x): return isinstance(x, Sym) and x.startswith(":") and len(x) > 1
+
+
+def is_lambda(e): return isinstance(e, list) and len(e) == 3 and e[0] == "lambda" and isinstance(e[1], list)
+
+
+def lam_params(lam, path="?"):
+    """A lambda's parameters as [(name, type form or None)]: `(lambda (x y) B)` or, with types
+    (ToDo P1-4 part 2), `(lambda ((x Int) (y Int)) B)`."""
+    out = []
+    for p in lam[1]:
+        if isinstance(p, Sym): out.append((p, None))
+        elif isinstance(p, list) and len(p) == 2 and isinstance(p[0], Sym): out.append((p[0], p[1]))
+        else: raise AxError("E_FORM", "a lambda parameter is NAME or (NAME Type)", path)
+    return out
+
+
+def lam_names(lam): return [p if isinstance(p, Sym) else p[0] for p in lam[1]]
+
+
+class Closure:
+    """A lambda value (ToDo P1-4 part 2): parameters, body and the environment it closed over."""
+    __slots__ = ("params", "body", "env", "path")
+
+    def __init__(self, params, body, env, path):
+        self.params, self.body, self.env, self.path = params, body, env, path
+
+    def __repr__(self): return "<fn>"
+
+
+class FnRef:
+    """A named function used as a value."""
+    __slots__ = ("name",)
+
+    def __init__(self, name): self.name = name
+
+    def __repr__(self): return "<fn>"
 
 
 def needs_named(params):
@@ -718,7 +782,11 @@ def load_types(forms):
             for k, fd in enumerate(c[1:], 1):
                 if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)) or fd[0] in seen:
                     raise AxError("E_FORM", "field must be (name Type) with a unique name", f"{cp}/{k}")
-                seen.add(fd[0]); fields.append((str(fd[0]), parse_type(fd[1], f"{cp}/{k}", tps)))
+                ft = parse_type(fd[1], f"{cp}/{k}", tps)
+                if has_fn(ft):  # ToDo P1-4 part 2: not supported yet
+                    raise AxError("E_TYPE", f"field '{fd[0]}': function types cannot be stored in a type "
+                                  "declaration yet", f"{cp}/{k}", fix="pass the function as a parameter instead")
+                seen.add(fd[0]); fields.append((str(fd[0]), ft))
             TYPES[tn][str(c[0])] = fields; CTORS[str(c[0])] = tn
             j += 1
 
@@ -842,7 +910,8 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
     if h in ("forall", "exists"):
         return [h, rec(e[1]), rec(e[2], bound + (e[1][0],))]
     if h == "lambda":
-        return [h, e[1], rec(e[2], bound + tuple(e[1]))]
+        ps = [p if isinstance(p, Sym) else [p[0], _rt_type(p[1], types_own, prefix)] for p in e[1]]
+        return [h, ps, rec(e[2], bound + tuple(lam_names(e)))]
     if h == "nil" and len(e) == 2:
         return [h, _rt_type(e[1], types_own, prefix)]
     if h == "loop":
@@ -1084,6 +1153,9 @@ def join(a, b):
     if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == "Adt" and a[1] == b[1] and len(a) == len(b):
         js = [join(x, y) for x, y in zip(a[2], b[2])]
         return None if any(j is None for j in js) else ("Adt", a[1], tuple(js))
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "Fn" and len(a[1]) == len(b[1]):
+        js = [join(x, y) for x, y in zip(a[1], b[1])] + [join(a[2], b[2])]
+        return None if any(j is None for j in js) else ("Fn", tuple(js[:-1]), js[-1])
     return None
 
 
@@ -1092,6 +1164,7 @@ def _has_var(t):
         if t[0] == "Var": return True
         if t[0] in ("List", "Option"): return _has_var(t[1])
         if t[0] == "Adt": return any(_has_var(a) for a in t[2])
+        if t[0] == "Fn": return any(_has_var(a) for a in t[1]) or _has_var(t[2])
     return False
 
 
@@ -1100,6 +1173,7 @@ def _vars_of(t):
         if t[0] == "Var": return {t[1]}
         if t[0] in ("List", "Option"): return _vars_of(t[1])
         if t[0] == "Adt": return set().union(*(_vars_of(a) for a in t[2])) if t[2] else set()
+        if t[0] == "Fn": return set().union(_vars_of(t[2]), *(_vars_of(a) for a in t[1]))
     return set()
 
 
@@ -1126,6 +1200,11 @@ def unify(a, b, sub=None, flex=None):
             sub = unify(x, y, sub, flex)
             if sub is None: return None
         return sub
+    if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] == "Fn" and len(a[1]) == len(b[1]):
+        for x, y in zip(a[1] + (a[2],), b[1] + (b[2],)):
+            sub = unify(x, y, sub, flex)
+            if sub is None: return None
+        return sub
     return None
 
 
@@ -1134,6 +1213,7 @@ def _close(t, flex):
     if isinstance(t, tuple) and t[0] == "Var" and t[1] in flex: return "?"
     if isinstance(t, tuple) and t[0] in ("List", "Option"): return (t[0], _close(t[1], flex))
     if isinstance(t, tuple) and t[0] == "Adt": return ("Adt", t[1], tuple(_close(a, flex) for a in t[2]))
+    if isinstance(t, tuple) and t[0] == "Fn": return ("Fn", tuple(_close(a, flex) for a in t[1]), _close(t[2], flex))
     return t
 
 
@@ -1144,6 +1224,8 @@ def subst(sub, t):
         return (t[0], subst(sub, t[1]))
     if isinstance(t, tuple) and t[0] == "Adt":
         return ("Adt", t[1], tuple(subst(sub, a) for a in t[2]))
+    if isinstance(t, tuple) and t[0] == "Fn":
+        return ("Fn", tuple(subst(sub, a) for a in t[1]), subst(sub, t[2]))
     return t
 
 
@@ -1165,6 +1247,9 @@ def subst_flex(flex, t, seen=(), unresolved="?"):
         return (t[0], subst_flex(flex, t[1], seen, unresolved))
     if isinstance(t, tuple) and t[0] == "Adt":
         return ("Adt", t[1], tuple(subst_flex(flex, a, seen, unresolved) for a in t[2]))
+    if isinstance(t, tuple) and t[0] == "Fn":
+        return ("Fn", tuple(subst_flex(flex, a, seen, unresolved) for a in t[1]),
+                subst_flex(flex, t[2], seen, unresolved))
     return t
 
 
@@ -1194,6 +1279,8 @@ class Checker:
             return (t[0], self._flexify(t[1]))
         if isinstance(t, tuple) and t[0] == "Adt":
             return ("Adt", t[1], tuple(self._flexify(a) for a in t[2]))
+        if isinstance(t, tuple) and t[0] == "Fn":
+            return ("Fn", tuple(self._flexify(a) for a in t[1]), self._flexify(t[2]))
         return t
 
     def _resolve_flex(self, got, want, path):
@@ -1221,6 +1308,9 @@ class Checker:
             if (isinstance(a, tuple) and a[0] == "Adt" and isinstance(b, tuple)
                     and b[0] == "Adt" and a[1] == b[1]):
                 return ("Adt", a[1], tuple(walk(x, y) for x, y in zip(a[2], b[2])))
+            if (isinstance(a, tuple) and a[0] == "Fn" and isinstance(b, tuple) and b[0] == "Fn"
+                    and len(a[1]) == len(b[1])):
+                return ("Fn", tuple(walk(x, y) for x, y in zip(a[1], b[1])), walk(a[2], b[2]))
             return a
         return walk(got, want), walk(want, got)
 
@@ -1273,6 +1363,78 @@ class Checker:
         return self.elem(t, path, what + " (a list or a string)")
 
     def tc(self, e, env, path):
+        t, ef = self._tc(e, env, path)
+        if isinstance(t, tuple) and fn_nested(t):  # ToDo P1-4 part 2: not supported yet
+            raise AxError("E_TYPE", f"function values cannot be stored in lists, options or data types "
+                          f"yet (got {tstr(t)})", path, fix="pass the function as a parameter instead")
+        return t, ef
+
+    def fn_value_type(self, name, path):
+        """ToDo P1-4 part 2: a named function used as a value — pure and non-generic only."""
+        fn = self.mod.fns.get(str(name))
+        if fn is None or str(name) in CTORS:
+            return None
+        if getattr(fn, "type_params", None):
+            raise AxError("E_TYPE", f"generic function '{name}' cannot be used as a value yet", path,
+                          fix=f"wrap it in a lambda with concrete types, e.g. |x: Int| {name}(x)")
+        if fn.effects:
+            raise AxError("E_EFFECT", f"'{name}' has effects ({', '.join(sorted(fn.effects))}); only pure "
+                          "functions can be used as values", path, fix="call it directly, or make it pure")
+        return ("Fn", tuple(t for _, t in fn.params), fn.ret)
+
+    def tc_lambda(self, e, env, path, expected):
+        """ToDo P1-4 part 2: a lambda used as a value. Untyped parameters take their types from the
+        expected function type (a parameter of type Fn, a let annotation, the return type); the
+        body must be pure (function types carry no effects)."""
+        ps = lam_params(e, path)
+        if expected is not None and len(expected[1]) != len(ps):
+            raise AxError("E_TYPE", f"the lambda takes {len(ps)} parameter(s), but {tstr(expected)} takes "
+                          f"{len(expected[1])}", path)
+        env2, ptypes = dict(env), []
+        for i, (pn, pt) in enumerate(ps):
+            if pn in RESERVED or pn in env2:
+                raise AxError("E_SHADOW", f"lambda parameter '{pn}' is reserved or already bound", path)
+            want_t = expected[1][i] if expected is not None else None
+            if pt is not None:
+                t = parse_type(pt, f"{path}/1/{i}", self.tparams)
+                if want_t is not None and not self._open(want_t) and join(t, want_t) is None:
+                    raise AxError("E_TYPE", f"lambda parameter '{pn}' is {tstr(t)}, but the function type "
+                                  f"needs {tstr(want_t)}", path)
+            elif want_t is not None and not self._open(want_t) and not has_hole(want_t):
+                t = want_t
+            else:
+                raise AxError("E_TYPE", f"cannot infer the type of lambda parameter '{pn}'", path,
+                              fix=f"annotate it, e.g. |{pn}: Int| ..., or pass the lambda where a function "
+                                  "type is expected")
+            env2[pn] = t; ptypes.append(t)
+        if expected is not None and isinstance(expected[2], tuple) and expected[2][0] == "Fn":
+            bt, be = self.tc_expect(e[2], env2, f"{path}/2", expected[2], "lambda result")
+        else:
+            bt, be = self.tc(e[2], env2, f"{path}/2")
+            if expected is not None and not self._open(expected[2]):
+                self.want(bt, expected[2], f"{path}/2", "lambda result")
+        if be:
+            k = sorted(be)[0]
+            raise AxError("E_EFFECT", f"a lambda used as a value must be pure; it performs '{k}'", be[k],
+                          fix="function types carry no effects: do the effect outside the lambda")
+        t = ("Fn", tuple(ptypes), bt)
+        self.mod.__dict__.setdefault("lambda_types", {})[id(e)] = t  # for the Rust backend
+        return t, {}
+
+    def _open(self, t):
+        """Does `t` mention a type variable that is not yet known here? The current function's own
+        (rigid) type parameters are known; a callee's still-unbound ones (`A@f`) are not."""
+        return any("@" in v or v not in self.tparams for v in _vars_of(t))
+
+    def tc_expect(self, e, env, path, expected, what="value"):
+        """Check `e` against a known type; a lambda takes its parameter types from a function type."""
+        if isinstance(expected, tuple) and expected[0] == "Fn" and is_lambda(e):
+            return self.tc_lambda(e, env, path, expected)
+        t, ef = self.tc(e, env, path)
+        self.want(t, expected, path, what)
+        return t, ef
+
+    def _tc(self, e, env, path):
         if isinstance(e, bool): return "Bool", {}
         if isinstance(e, U64): return "U64", {}
         if isinstance(e, int): return "Int", {}
@@ -1281,6 +1443,8 @@ class Checker:
         if isinstance(e, Sym):
             if e == "unit": return "Unit", {}
             if e in env: return env[e], {}
+            fv = self.fn_value_type(e, path)  # ToDo P1-4 part 2: a function used as a value
+            if fv is not None: return fv, {}
             raise AxError("E_UNBOUND", f"unbound name '{e}'", path, fix=suggest(e, env))
         if not isinstance(e, list) or not e: raise AxError("E_FORM", "empty expression ()", path)
         h, args = e[0], e[1:]
@@ -1291,6 +1455,21 @@ class Checker:
         def arity(n):
             if len(args) != n:
                 raise AxError("E_ARITY", f"'{h}' takes {n} argument(s), got {len(args)}", path)
+
+        if h in env and isinstance(env[h], tuple) and env[h][0] == "Fn":
+            # ToDo P1-4 part 2: a call through a function value (a parameter or local of type Fn);
+            # a local of another type does not hide a function or builtin of the same name
+            ft = env[h]
+            for i, a in enumerate(args, 1):
+                if is_kw(a):
+                    raise AxError("E_FORM", f"'{h}' is a function value: positional arguments only", P(i))
+            if len(args) != len(ft[1]):
+                raise AxError("E_ARITY", f"'{h}' takes {len(ft[1])} argument(s), got {len(args)}", path)
+            effs = {}
+            for i, (a, pt) in enumerate(zip(args, ft[1]), 1):
+                _, ef = self.tc_expect(a, env, P(i), pt, f"argument {i} of '{h}'")
+                effs = U(effs, ef)
+            return ft[2], effs
 
         if h == "loop":
             lvars, cl = loop_parts(e, path)
@@ -1459,8 +1638,9 @@ class Checker:
         if h == "None":
             arity(0); return ("Option", "?"), {}
         if h == "lambda":
-            raise AxError("E_FORM", "a lambda can only be an argument of map, filter, fold, any, all, count or position",
-                          path)
+            if not is_lambda(e):
+                raise AxError("E_FORM", "(lambda (PARAM...) BODY)", path)
+            return self.tc_lambda(e, env, path, None)  # ToDo P1-4 part 2: lambdas are values
         if h == "field":
             if not (len(args) == 2 and isinstance(e[2], Sym)): raise AxError("E_FORM", "(field EXPR NAME)", path)
             st, ef = sub(1)
@@ -1478,8 +1658,7 @@ class Checker:
             n_lam = HOF[h]
             arity(3 if h == "fold" else 2)
             lam = e[-1]
-            if not (isinstance(lam, list) and len(lam) == 3 and lam[0] == "lambda" and isinstance(lam[1], list)
-                    and len(lam[1]) == n_lam and all(isinstance(x, Sym) for x in lam[1])):
+            if is_lambda(lam) and len(lam[1]) != n_lam:
                 raise AxError("E_FORM", f"the last argument of '{h}' must be a lambda with {n_lam} parameter(s)",
                               P(len(e) - 1), fix="e.g. |x| x + 1" if n_lam == 1 else "e.g. |acc, x| acc + x")
             xt, effs = sub(1)
@@ -1489,15 +1668,29 @@ class Checker:
                 ptypes = [acc_t, el]
             else:
                 ptypes = [el]
-            env2 = dict(env)
-            for pn, pt in zip(lam[1], ptypes):
-                if pn in RESERVED or pn in env2:
-                    raise AxError("E_SHADOW", f"lambda parameter '{pn}' is reserved or already bound", P(len(e) - 1))
-                env2[pn] = pt
-            bt, be = self.tc(lam[2], env2, f"{P(len(e) - 1)}/2")
-            if "fail" in be:
-                raise AxError("E_EFFECT", "fail inside a lambda is not supported; use a loop", be["fail"])
-            effs = U(effs, be)
+            if is_lambda(lam):
+                env2 = dict(env)
+                for (pn, ptf), pt in zip(lam_params(lam, P(len(e) - 1)), ptypes):
+                    if pn in RESERVED or pn in env2:
+                        raise AxError("E_SHADOW", f"lambda parameter '{pn}' is reserved or already bound", P(len(e) - 1))
+                    if ptf is not None:  # ToDo P1-4 part 2: an annotated parameter must fit
+                        at = parse_type(ptf, P(len(e) - 1), self.tparams)
+                        self.want(pt, at, P(len(e) - 1), f"lambda parameter '{pn}'")
+                        pt = at
+                    env2[pn] = pt
+                bt, be = self.tc(lam[2], env2, f"{P(len(e) - 1)}/2")
+                if "fail" in be:
+                    raise AxError("E_EFFECT", "fail inside a lambda is not supported; use a loop", be["fail"])
+                effs = U(effs, be)
+            else:  # ToDo P1-4 part 2: any function value of the right arity
+                ft, fe = self.tc(lam, env, P(len(e) - 1)); effs = U(effs, fe)
+                if not (isinstance(ft, tuple) and ft[0] == "Fn" and len(ft[1]) == n_lam):
+                    raise AxError("E_TYPE", f"the last argument of '{h}' must be a lambda or a function of "
+                                  f"{n_lam} parameter(s), got {tstr(ft)}", P(len(e) - 1),
+                                  fix="e.g. |x| x + 1" if n_lam == 1 else "e.g. |acc, x| acc + x")
+                for i, (pt, at) in enumerate(zip(ft[1], ptypes)):
+                    self.want(at, pt, P(len(e) - 1), f"parameter {i + 1} of the function passed to '{h}'")
+                bt = ft[2]
             if h in ("filter", "any", "all", "count", "position"):
                 self.want(bt, "Bool", f"{P(len(e) - 1)}/2", f"{h} predicate")
             if h == "map": return ("List", bt), effs
@@ -1535,9 +1728,15 @@ class Checker:
                 w = dict(err.d); w["code"] = "W_NAMED_REQUIRED"
                 self.warnings.append(w)
                 resolved = resolve_args(e, params, path, h, allow_positional=True)
-            arg_ts = []
-            for (x, xp), (pn, pt) in zip(resolved, params):
-                t, ef = self.tc(x, env, xp)
+            arg_ts, deferred = [], []
+            for k_, ((x, xp), (pn, pt)) in enumerate(zip(resolved, params)):
+                if is_lambda(x) and isinstance(pt, tuple) and pt[0] == "Fn":
+                    if _has_var(pt):  # its parameter types may depend on the other arguments
+                        arg_ts.append(None); deferred.append(k_)
+                        continue
+                    t, ef = self.tc_lambda(x, env, xp, pt)  # ToDo P1-4 part 2
+                else:
+                    t, ef = self.tc(x, env, xp)
                 arg_ts.append(t)
                 if not _has_var(pt):
                     self.want(t, pt, xp, f"argument '{pn}' of '{h}'")
@@ -1550,10 +1749,23 @@ class Checker:
                 flex = {f[1] for f in fresh.values()}
                 sub = {}
                 for t, (pn, pt) in zip(arg_ts, params):
+                    if t is None: continue  # a lambda, checked below
                     s2 = unify(subst(fresh, pt), t, dict(sub), flex)
                     if s2 is None:
                         raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
                     sub = s2
+                for k_ in deferred:  # ToDo P1-4 part 2: lambdas, with the parameter types now known
+                    (x, xp), (pn, pt) = resolved[k_], params[k_]
+                    t, ef = self.tc_lambda(x, env, xp, subst(sub, subst(fresh, pt)))
+                    effs = U(effs, ef)
+                    s2 = unify(subst(fresh, pt), t, dict(sub), flex)
+                    if s2 is None:
+                        raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
+                    sub = s2
+                for v, b in sub.items():
+                    if has_fn(b):
+                        raise AxError("E_TYPE", f"a function type ({tstr(b)}) cannot instantiate the type "
+                                      f"parameter '{v.partition('@')[0]}' of '{h}' yet", path)
                 ret = _close(subst(sub, subst(fresh, ret)), flex)
                 compared = getattr(self.mod.fns[h], "compared", set()) if h in self.mod.fns else set()
                 for v in compared:
@@ -1603,6 +1815,8 @@ class Checker:
         if h in PARTIAL or h in PARTIAL_T: return sig(["Int", "Int"], "Int")
         if h in CMP:
             arity(2)
+            if any(has_fn(t) for t in ts):
+                raise AxError("E_TYPE", "functions cannot be compared", path)
             if ts[0] == "Str": return sig(["Str", "Str"], "Bool")  # code-point order
             if _has_var(ts[0]) or _has_var(ts[1]):
                 self.compared |= _vars_of(ts[0]) | _vars_of(ts[1])
@@ -1639,6 +1853,8 @@ class Checker:
             arity(1); t, ef = sub(1); self.want(t, "File", P(1), "handle")
             return "Str", U(ef, {"io": path})
         if h == "print": return sig(["Str"], "Unit", {"io": path})
+        if h in ("show", "=") and any(has_fn(t) for t in ts):  # ToDo P1-4 part 2
+            raise AxError("E_TYPE", f"functions cannot be {'shown' if h == 'show' else 'compared'}", path)
         if h == "show": arity(1); return "Str", effs
         if h == "=":
             arity(2)
@@ -1667,6 +1883,9 @@ class Checker:
         if h == "cat":
             arity(2); el = self.elem(ts[0], P(1), "cat"); self.want(ts[1], ("List", el), P(2), "second list")
             return join(ts[0], ts[1]), effs
+        if h in env:  # ToDo P1-4 part 2: a local that is not a function value
+            raise AxError("E_TYPE", f"'{h}' is a {tstr(env[h])}, not a function", path,
+                          fix="only values of a function type Fn(...) -> T can be called")
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
                       fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
 
@@ -1715,10 +1934,13 @@ class Checker:
         self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
         self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}  # ToDo R7: per-fn
+        for pn, pt in list(fn.params) + [("result", fn.ret)]:  # ToDo P1-4 part 2
+            if fn_nested(pt):
+                raise AxError("E_TYPE", f"function values cannot be stored in lists, options or data types "
+                              f"yet ('{pn}': {tstr(pt)})", p, fix="pass the function as a parameter instead")
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
-        t, effs = self.tc(fn.body, env, f"{p}/body")
-        self.want(t, fn.ret, f"{p}/body", "return value")
+        t, effs = self.tc_expect(fn.body, env, f"{p}/body", fn.ret, "return value")
         # ToDo R7: the resolved types of `?`-carrying let bindings, for the Rust backend (which
         # re-derives types on its own). A variable no use resolved is unconstrained, so `()` is a
         # valid Rust type for it; `_` is not always inferable (R16: `Result<Rc<Vec<_>>, i64>`).
@@ -1789,8 +2011,17 @@ class Interp:
     def ev(self, e, env, path):
         if isinstance(e, bool) or isinstance(e, int) or isinstance(e, float): return e
         if isinstance(e, Str): return str(e)
-        if isinstance(e, Sym): return None if e == "unit" else env[e]
+        if isinstance(e, Sym):
+            if e == "unit": return None
+            try:
+                return env[e]
+            except KeyError:
+                if e in self.mod.fns: return FnRef(str(e))  # ToDo P1-4 part 2: a function as a value
+                raise
         h = e[0]
+        if h == "lambda": return Closure(lam_names(e), e[2], env, path)  # ToDo P1-4 part 2
+        if h in env and isinstance(env[h], (Closure, FnRef)):  # a call through a function value
+            return self.apply(env[h], [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))], path)
         if h == "if": return self.ev(e[2], env, path + "/2") if self.ev(e[1], env, path + "/1") \
             else self.ev(e[3], env, path + "/3")
         if h == "let": return self.ev(e[3], {**env, e[1]: self.ev(e[2], env, path + "/2")}, path + "/3")
@@ -1836,7 +2067,12 @@ class Interp:
             return v.fields[names.index(e[2])]
         if h in HOF and h not in self.mod.fns:
             lam = e[-1]
-            f = lambda *vals: self.ev(lam[2], {**env, **dict(zip(lam[1], vals))}, f"{path}/{len(e) - 1}/2")
+            if is_lambda(lam):
+                names = lam_names(lam)
+                f = lambda *vals: self.ev(lam[2], {**env, **dict(zip(names, vals))}, f"{path}/{len(e) - 1}/2")
+            else:  # ToDo P1-4 part 2: a function value
+                fv = self.ev(lam, env, f"{path}/{len(e) - 1}")
+                f = lambda *vals: self.apply(fv, list(vals), path)
             xs = self.ev(e[1], env, path + "/1")
             if h == "map": return [f(x) for x in xs]
             if h == "filter": return [x for x in xs if f(x)]
@@ -2051,6 +2287,12 @@ class Interp:
             for (n, _, _, _), v in zip(lvars, new): env2[n] = v
             step += 1
 
+    def apply(self, fv, vals, site):
+        """ToDo P1-4 part 2: call a function value (a lambda closure or a named function)."""
+        if isinstance(fv, Closure):
+            return self.ev(fv.body, {**fv.env, **dict(zip(fv.params, vals))}, fv.path + "/2")
+        return self.call(fv.name, vals, site)
+
     def call(self, name, args, site="<entry>"):
         fn = self.mod.fns[name]
         env = {p: v for (p, _), v in zip(fn.params, args)}
@@ -2139,7 +2381,14 @@ class Hasher:
         if isinstance(e, int): return ["i", e]
         if isinstance(e, float): return ["f", repr(e)]
         if isinstance(e, Str): return ["s", str(e)]
-        if isinstance(e, Sym): return sc.get(e, str(e))
+        if isinstance(e, Sym):
+            if e not in sc and e in self.mod.fns and e not in CTORS:
+                # ToDo P1-4 part 2: a function used as a value hashes by the callee's content, like a
+                # call head, so renaming the callee changes no hash
+                if e == me: return ["fnval", "@self"]
+                hh = self.h(str(e))
+                return ["fnval", "@" + hh if hh else "@cycle:" + str(e)]
+            return sc.get(e, str(e))
         # v0.53 lowers surface `-x` to (neg x) and `/` to (fdiv a b); for Int these mean exactly the
         # former (- 0 x) and (quot a b), so hash them as such. The Float forms of those spellings
         # are type errors, so no two valid programs share a hash.
@@ -2154,8 +2403,12 @@ class Hasher:
         if h == "nil": return ["nil", self.ty(parse_type(e[1], "", self.tparams))]
         if h == "lambda":
             sc2 = dict(sc)
-            for n in e[1]: sc2[n] = f"$l{len(sc2)}"
-            return ["lambda", len(e[1]), self.c(e[2], sc2, me)]
+            ps = lam_params(e)
+            for n, _ in ps: sc2[n] = f"$l{len(sc2)}"
+            if all(t is None for _, t in ps):  # the v0.77 form: untyped lambdas keep their hashes
+                return ["lambda", len(e[1]), self.c(e[2], sc2, me)]
+            return ["lambda", [self.ty(parse_type(t, "", self.tparams)) if t is not None else "?" for _, t in ps],
+                    self.c(e[2], sc2, me)]
         if h == "field": return ["field", self.c(e[1], sc, me), str(e[2])]
         if h in ("forall", "exists"):
             sc2 = {**sc, e[1][0]: f"$l{len(sc)}"}
@@ -2233,6 +2486,8 @@ def gen(t, rnd, depth=0):
             names = flat or names
         c = rnd.choice(names)
         return Con(c, [gen(subst(sub, ft), rnd, depth + 1) for _, ft in ctors[c]])
+    if t[0] == "Fn":
+        raise AxError("E_FORM", "no random generator for function values", "")
     return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice([0, 1, 2, 3, 5, 8]))]
 
 
@@ -2362,6 +2617,8 @@ def _prop_test(mod, fn, n, seed):
     if getattr(fn, "type_params", None):
         return {"fn": fn.name, "status": "skipped", "reason": "generic: tested through its concrete instantiations"}
     if fn.effects & {"io", "ffi"}: return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
+    if any(has_fn(t) for _, t in fn.params):  # ToDo P1-4 part 2: no generator for function values
+        return {"fn": fn.name, "status": "skipped", "reason": "takes a function: tested through its callers"}
     rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()
     old = signal.signal(signal.SIGALRM, _alarm)
     try:
@@ -2428,6 +2685,8 @@ def refs(e, out):
             elif not h in RESERVED: out.add(("fn", str(h)))
         for x in e[1:]: refs(x, out)
     elif isinstance(e, Sym) and e in TYPES: out.add(("type", str(e)))
+    elif isinstance(e, Sym) and e not in RESERVED:
+        out.add(("fn", str(e)))  # ToDo P1-4 part 2: maybe a function used as a value (callers filter)
     return out
 
 
@@ -3630,7 +3889,8 @@ def rx(e):
     if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
     if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
     if h == "lambda":
-        return f"|{', '.join(str(x) for x in e[1])}| {strip(rx(e[2]))}"
+        ps = [str(n) if t is None else f"{n}: {_type_text(t)}" for n, t in lam_params(e)]
+        return f"|{', '.join(ps)}| {strip(rx(e[2]))}"
     if h in ("forall", "exists"):
         return f"({h} {e[1][0]} in {strip(rx(e[1][1]))}..{strip(rx(e[1][2]))}: {strip(rx(e[2]))})"
     if h == "do": return "{ " + "; ".join(rx(x) for x in e[1:]) + " }"

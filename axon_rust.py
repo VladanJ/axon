@@ -12,7 +12,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 import os
 from axon import (Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
-                  HOF, LIB, ctors_of, U64)
+                  HOF, LIB, ctors_of, U64, is_lambda, lam_names)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -399,6 +399,7 @@ def rty(t):
     if t == "File": return "Rc<AxFile>"
     if t in ("?", "Never"): return "_"  # let Rust infer
     if t[0] == "List": return f"Rc<Vec<{rty(t[1])}>>"
+    if t[0] == "Fn": return f"Rc<dyn Fn({', '.join(rty(a) for a in t[1])}) -> {rty(t[2])}>"  # ToDo P1-4 part 2
     if t[0] == "Option": return f"Option<{rty(t[1])}>"
     if t[0] == "Adt":
         args = t[2] if len(t) > 2 else ()
@@ -411,6 +412,13 @@ def rty(t):
 
 
 def is_copy(t): return t in ("Int", "U64", "Bool", "Unit")
+
+
+def _syms(e):
+    """Every symbol in an expression (a superset of its free variables)."""
+    if isinstance(e, Sym): yield e
+    elif isinstance(e, list):
+        for x in e: yield from _syms(x)
 
 
 def is_adt(t): return isinstance(t, tuple) and t[0] == "Adt"
@@ -458,7 +466,8 @@ def uses(name, e):
         once = sum(uses(name, init) for _, _, init, _ in lvars)
         rest = [x for k, (_, items) in cl.items() if k != "vars" for x in items]
         return once + (2 if any(uses(name, x) for x in rest) else 0)
-    return sum(uses(name, x) for x in e[1:])
+    # a call through a function value borrows it (ToDo P1-4 part 2): `f(x, g(f))` uses f twice
+    return (1 if h == name else 0) + sum(uses(name, x) for x in e[1:])
 
 
 def borrow_only(name, e):
@@ -548,12 +557,22 @@ class RustGen:
         if isinstance(e, Str): return f"Rc::<str>::from({rstr(e)})", "Str"
         if isinstance(e, Sym):
             if e == "unit": return "()", "Unit"
+            if e not in env and e in self.mod.fns:  # ToDo P1-4 part 2: a function used as a value
+                fn = self.mod.fns[e]
+                ft = ("Fn", tuple(t for _, t in fn.params), fn.ret)
+                path = str(e)
+                path = (f"{ident(path.partition('.')[0])}::{ident(path.partition('.')[2])}" if "." in path
+                        else ident(path))
+                return f"(Rc::new({path}) as {rty(ft)})", ft
             t = env[e]
             if e in self.vec:  # Vec-mode list leaving the loop's hot path: wrap (O(1) when moved)
                 return (f"Rc::new({ident(e)})" if e in mv else f"Rc::new({ident(e)}.clone())"), t
             return (ident(e) if is_copy(t) or e in mv else f"{ident(e)}.clone()"), t
         h = e[0]
         E = lambda x, en=env, m=mv: self.emit(x, en, m)
+        if h == "lambda": return self.emit_lambda(e, env)  # ToDo P1-4 part 2: a lambda value
+        if h in env and isinstance(env[h], tuple) and env[h][0] == "Fn":  # a call through a value
+            return f"({ident(h)})(" + ", ".join(E(x)[0] for x in e[1:]) + ")", env[h][2]
         if h == "if":
             (c, _), (a, ta), (b, tb) = E(e[1]), E(e[2]), E(e[3])
             return f"(if {c} {{ {a} }} else {{ {b} }})", join(ta, tb)
@@ -735,11 +754,39 @@ class RustGen:
             hh = ident(hh)
         return f"{hh}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
 
+    def emit_lambda(self, e, env):
+        """ToDo P1-4 part 2: a lambda value is an `Rc<dyn Fn>` over a `move` closure; the outer
+        locals it uses are cloned into it first (the closure may outlive them and runs many times).
+        Its parameter types come from the checker (inferred from the expected function type)."""
+        ft = getattr(self.mod, "lambda_types", {}).get(id(e))
+        if ft is None:
+            raise AxError("E_RUST_INFER", "the type of this lambda was not resolved by the checker",
+                          fix="annotate its parameters, e.g. |x: Int| ...")
+        names = lam_names(e)
+        env2 = {**env, **dict(zip(names, ft[1]))}
+        body, _ = self.emit(e[2], env2, {n for n in names if uses(n, e[2]) == 1})
+        caps = sorted({str(x) for x in _syms(e[2])} - {str(n) for n in names} & {str(k) for k in env})
+        pre = "".join(f"let {ident(c)} = {ident(c)}.clone(); " for c in caps)
+        ps = ", ".join(f"{ident(n)}: {rty(t)}" for n, t in zip(names, ft[1]))
+        return f"{{ {pre}(Rc::new(move |{ps}| -> {rty(ft[2])} {{ {body} }}) as {rty(ft)}) }}", ft
+
     def emit_hof(self, e, env, mv):
         h, lam = e[0], e[-1]
         xs, xt = self.ref(e[1], env, mv, slice_ok=True)
         el = xt[1]
-        params = lam[1]
+        if not is_lambda(lam):  # ToDo P1-4 part 2: a function value
+            fv, ft = self.emit(lam, env, mv)
+            it = f"({xs}).iter()"
+            pre = f"let __f = {fv};"
+            if h == "fold":
+                init, _ = self.emit(e[2], env, mv)
+                return f"{{ {pre} ({xs}).iter().fold({init}, |__a, __x| __f(__a, __x.clone())) }}", ft[2]
+            if h == "map": return f"{{ {pre} Rc::new({it}.map(|__x| __f(__x.clone())).collect::<Vec<_>>()) }}", ("List", ft[2])
+            if h == "filter": return f"{{ {pre} Rc::new({it}.filter(|__x| __f((*__x).clone())).cloned().collect::<Vec<_>>()) }}", xt
+            if h in ("any", "all"): return f"{{ {pre} {it}.{h}(|__x| __f(__x.clone())) }}", "Bool"
+            if h == "count": return f"{{ {pre} ({it}.filter(|__x| __f((*__x).clone())).count() as i64) }}", "Int"
+            return f"{{ {pre} {it}.position(|__x| __f(__x.clone())).map(|i| i as i64) }}", ("Option", "Int")
+        params = lam_names(lam)
         if h == "fold":
             init, it = self.emit(e[2], env, mv)
             acc, x = params
@@ -943,7 +990,7 @@ class RustGen:
         if failing and self.cur_fail_type and self.cur_fail_type != "Str":
             err = rty(self.cur_fail_type)
         compared = getattr(fn, "compared", set())  # recorded by the checker (the Comparable constraint)
-        tps = [f"{tp}: Clone + PartialEq + std::fmt::Debug + AxShow" + (" + PartialOrd" if tp in compared else "")
+        tps = [f"{tp}: Clone + PartialEq + std::fmt::Debug + AxShow + 'static" + (" + PartialOrd" if tp in compared else "")
                for tp in getattr(fn, "type_params", [])]
         sig = ("pub fn " + ident(fn.name.partition(".")[2] or fn.name) + ("<" + ", ".join(tps) + ">" if tps else "") + "("
                + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params)

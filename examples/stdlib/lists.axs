@@ -7,15 +7,17 @@ pub fn reverse<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { reverse(xs.slice(1, xs.len())).push(xs[0]) }
 }
 
-pub fn member<T>(xs: List<T>, x: T) -> Bool {
-    if xs.len() == 0 { false } else if xs[0] == x { true } else { member(xs.slice(1, xs.len()), x) }
+// v0.79 (ToDo P1-4 part 2): one filtering recursion, parameterized by a function value, replaces
+// the three copies that member, count and remove each spelled out
+pub fn keep_if<T>(xs: List<T>, p: Fn(T) -> Bool) -> List<T> {
+    if xs.len() == 0 { [] } else if p(xs[0]) { cons(xs[0], keep_if(xs.slice(1, xs.len()), p)) } else { keep_if(xs.slice(1, xs.len()), p) }
 }
+
+pub fn member<T>(xs: List<T>, x: T) -> Bool { keep_if(xs, |y| y == x).len() > 0 }
 
 pub fn count<T>(xs: List<T>, x: T) -> Int
 ensures result >= 0
-{
-    if xs.len() == 0 { 0 } else if xs[0] == x { 1 + count(xs.slice(1, xs.len()), x) } else { count(xs.slice(1, xs.len()), x) }
-}
+{ keep_if(xs, |y| y == x).len() }
 
 pub fn take<T>(xs: List<T>, k: Int) -> List<T>
 requires k >= 0
@@ -35,9 +37,7 @@ ensures result.len() == a.len() + b.len()
     if a.len() == 0 { b } else { cons(a[0], append(a.slice(1, a.len()), b)) }
 }
 
-pub fn remove<T>(xs: List<T>, x: T) -> List<T> {
-    if xs.len() == 0 { [] } else if xs[0] == x { remove(xs.slice(1, xs.len()), x) } else { cons(xs[0], remove(xs.slice(1, xs.len()), x)) }
-}
+pub fn remove<T>(xs: List<T>, x: T) -> List<T> { keep_if(xs, |y| y != x) }
 
 pub fn dedup<T>(xs: List<T>) -> List<T> {
     if xs.len() == 0 { [] } else { cons(xs[0], dedup(remove(xs.slice(1, xs.len()), xs[0]))) }
@@ -56,13 +56,18 @@ requires lo <= hi
 ensures result >= lo && result <= hi
 { if x < lo { lo } else if x > hi { hi } else { x } }
 
+// v0.79: one reduction replaces the two copies in max and min
+pub fn reduce<T>(xs: List<T>, f: Fn(T, T) -> T) -> T
+requires xs.len() > 0
+{ if xs.len() == 1 { xs[0] } else { f(xs[0], reduce(xs.slice(1, xs.len()), f)) } }
+
 pub fn max<T>(xs: List<T>) -> T
 requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { max2(xs[0], max(xs.slice(1, xs.len()))) } }
+{ reduce(xs, |a, b| max2(a, b)) }
 
 pub fn min<T>(xs: List<T>) -> T
 requires xs.len() > 0
-{ if xs.len() == 1 { xs[0] } else { min2(xs[0], min(xs.slice(1, xs.len()))) } }
+{ reduce(xs, |a, b| min2(a, b)) }
 
 pub fn is_sorted<T>(xs: List<T>) -> Bool {
     if xs.len() <= 1 { true } else if xs[0] > xs[1] { false } else { is_sorted(xs.slice(1, xs.len())) }

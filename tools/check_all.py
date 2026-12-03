@@ -304,6 +304,11 @@ def main(argv):
     report["steps"]["generic_bad"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("generic_bad: must-not cases or the type-rename hash test failed")
+    # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
+    rc, j = run(["python3", "tools/check_must_not.py"])
+    report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append(f"must_not: {j.get('summary') if isinstance(j, dict) else j}")
 
     # R2 (P0): the prover fuzzer — 0 violations (proved + property-test counterexample) at a
     # fixed seed. Its negative control (≥ 4 of the 6 R1 classes on v0.66) is documented in the

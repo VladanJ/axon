@@ -60,6 +60,8 @@ def main():
             # a generic function is exercised at Int (comparable, so every Comparable constraint holds)
             inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
             ptypes = [A.subst(inst, t) for _, t in fn.params]
+            if any(A.has_fn(t) for t in ptypes + [fn.ret]):
+                continue  # ToDo P1-4 part 2: no generator and no printed form for function values
             tries = ok_cases = 0
             while ok_cases < n and tries < n * 50:
                 tries += 1

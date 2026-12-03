@@ -4,6 +4,77 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.79: function types and values (ToDo P1-4 part 2)
+
+Until v0.78 a lambda could only be the last argument of `map filter fold any all count position`,
+so code that differed only in a function had to be written once per function.
+
+- **Types.** `Fn(Int, Int) -> Int` (core `(Fn (Int Int) Int)`) in signatures, `let`
+  annotations and lambda parameters. A function type is **pure**: function types carry no
+  effects, so purity checking stays sound.
+  - An effectful lambda or function used as a value is `E_EFFECT`.
+  - A generic function used as a value is `E_TYPE` (wrap it in a lambda).
+- **Values.**
+  - Lambdas anywhere: `|x: Int| x + 1`, or `|x| ...` where a function type is expected (a
+    parameter of type `Fn`, a `let` annotation, the return type, the list of a HOF builtin).
+    Inside a generic call, the lambda's parameter types come from the other arguments
+    (`map_tree(t, |v| v + 1)`).
+  - Named pure functions as values: `apply(inc, 3)`.
+  - Closures over immutable values: `adder(n)` returns `|x| x + n`.
+  - Calls through a parameter or local: `f(x)`, plus the call of a computed value
+    `curry_add(1)(2)(3)`, which lowers to a `let`.
+  - The HOF builtins accept any function value of the right shape: `xs.map(inc)`.
+- **Not yet**, each a clear `E_TYPE`:
+  - comparing or showing functions;
+  - functions in lists, options or declared types;
+  - a function type instantiating a type parameter.
+- **Backends.**
+  - Interpreter: `Closure`/`FnRef` values and `Interp.apply`.
+  - Rust: `Rc<dyn Fn(..) -> ..>`. A lambda is a `move` closure that clones the locals it
+    captures; a function name coerces; generic bounds gain `'static`.
+  - `uses()` counts a call head, so `f(x, g(f))` clones instead of moving `f`.
+  - Hasher: a function used as a value hashes by the callee's content (renaming `inc` changes
+    none of `fn_values.axs`'s 24 hashes). Untyped lambdas keep their pre-v0.79 hash form; typed
+    ones include the parameter types.
+  - The property tester and difftest skip functions taking function values ("tested through
+    their callers"). The SMT backend answers `unbounded`.
+- **Must-check suite** `examples/fn_values.axs`: 24 functions and 21 unit tests covering apply,
+  twice, closures, compose, currying, typed lambdas in `if` branches, a contract calling the
+  function parameter, every HOF builtin with a function value, generic `map_tree`, `fold_tree`
+  and `map_list`, and a generic lambda capturing a value of the rigid type parameter.
+  - `axon.py test` 21/21; `cargo test` 21/21.
+  - `tools/difftest.py examples/fn_values.axs 50`: 364 cases, 0 mismatches (the functions
+    without function types in their signatures).
+- **Must-not-check suite** `examples/fn_bad/`: 22 files, each with `// expect: E_CODE` in its
+  header, checked by the new `tools/check_must_not.py` (a gate step).
+  - Cases: lambda arity, parameter and result type; effectful lambda and effectful function as
+    values; generic function as a value; uninferable lambda; calling an Int; value-call arity,
+    argument type and named arguments; comparing or showing functions; list of functions;
+    `Fn` field; `List<Fn>` parameter; wrong returned lambda; wrong function value; HOF arity; a
+    function instantiating a type parameter; malformed core `(Fn Int Int)`; lambda shadowing.
+  - With the generic suite (18), **40 must-not cases**.
+  - **Negative control:** with the lambda purity check removed, `fb04_effectful_lambda` fails
+    (21/22); restored, 22/22.
+- **stdlib rewrite** (`examples/stdlib/lists.axs`): `member`, `count` and `remove` each
+  spelled out the same filtering recursion; `max` and `min` the same reduction. They are now
+  one-liners over two generic higher-order functions, `keep_if(xs, p: Fn(T) -> Bool)` and
+  `reduce(xs, f: Fn(T, T) -> T)`.
+  - 5 hand-written recursions become 2: the module has 14 recursive functions instead of 17.
+  - The code-line count is unchanged (76), because the old functions were one-liners already.
+  - `stdlib/main.axs`: 27/27 tests (+3) in the interpreter and `cargo test`.
+  - G5: the hashes of `lists.count`, `dedup` (calls `remove`), `max`, `member`, `min` and
+    `remove` change, intended: 18 entries, because the three stdlib files each list the lists
+    functions. The other 719 of v0.78's 737 hash entries are unchanged.
+- **G8:** the full `axon.py test` JSON of every existing example is identical to v0.78's (timings
+  normalized).
+- **Gate:** quick gate on z3 5.4.1, **OK: all steps green in 473.0 s**.
+  - test 51/55 (+`fn_values.axs`); `no_internal` 275 commands.
+  - `must_not` 22/22; R10 exact.
+  - `prove_mutants`: 0 violations over 3,662 mutants.
+  - `adversarial`: 88 symbolic proofs, 0 violations.
+
+  The full gate (difftest + `cargo test` of every example) runs in CI on this commit.
+
 ## v0.78: CI; R12–R17 done; a call's contract needs its arguments (F15); precise R10 lines
 
 **CI** (`.github/workflows/ci.yml`, new):

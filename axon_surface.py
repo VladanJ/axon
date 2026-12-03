@@ -6,7 +6,7 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS
+from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS, LIB as LIB_NAMES
 
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
             "test", "requires",
@@ -250,6 +250,14 @@ class Parser:
 
     def typ(self):
         name = self.eat(kind="ID")[1]
+        if name == "Fn" and self.at("("):  # ToDo P1-4 part 2: Fn(Int, Int) -> Int
+            self.eat("(")
+            ps = []
+            while not self.at(")"):
+                ps.append(self.typ())
+                if self.at(","): self.eat(",")
+            self.eat(")"); self.eat("->")
+            return [Sym("Fn"), ps, self.typ()]
         while self.at("."): self.eat(); name += "." + self.eat(kind="ID")[1]
         if self.at("<"):  # generic application: List<Int>, Option<T>, lists.Tree<Int> (v0.66)
             self.eat("<")
@@ -434,6 +442,8 @@ class Parser:
                     e = ("field", e, m, ln)
             elif self.at("["):
                 self.eat("["); i = self.expr(); self.eat("]"); e = ("index", e, i, ln)
+            elif self.at("("):  # ToDo P1-4 part 2: calling a computed function value, f(1)(2)
+                e = ("callv", e, self.args(), ln)
             else:
                 return e
 
@@ -460,11 +470,15 @@ class Parser:
         if self.at("|"):
             self.eat("|"); ps = []
             while not self.at("|"):
-                ps.append(self.eat(kind="ID")[1])
+                pn_ = self.eat(kind="ID")[1]
+                if self.at(":"):  # ToDo P1-4 part 2: a typed parameter |x: Int|
+                    self.eat(":"); ps.append((pn_, self.typ()))
+                else:
+                    ps.append(pn_)
                 if self.at(","): self.eat(",")
             self.eat("|")
             self.open_scope()
-            for p_ in ps: self.decl("lambda", p_, ln)
+            for p_ in ps: self.decl("lambda", p_ if isinstance(p_, str) else p_[0], ln)
             body = self.block() if self.at("{") else [("expr", self.expr(), ln)]
             self.close_scope()
             return ("lambda", ps, body, ln)
@@ -726,6 +740,8 @@ class Translator:
             if e[1] == "None" or (e[1] in Translator.ctors and e[1] not in env): return [S(e[1])]
             if e[1] in env: return S(env[e[1]].core)
             if e[1] == "result": return S("result")
+            if e[1] in Translator.fn_names:  # ToDo P1-4 part 2: a function used as a value
+                return S(Translator.fn_names[e[1]])
             raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND", fix=_suggest(e[1], list(env)))
         if k == "list":
             return [S("list")] + [self.E(x, env) for x in e[1]] if e[1] else [S("nil"), S("?")]
@@ -737,8 +753,18 @@ class Translator:
         if k == "not": return [S("not"), self.E(e[1], env)]
         if k == "bitnot": return [S("~"), self.E(e[1], env)]
         if k == "index": return [S("get"), self.E(e[1], env), self.E(e[2], env)]
-        if k == "field": return [S("field"), self.E(e[1], env), S(e[2])]
+        if k == "field":
+            if (isinstance(e[1], tuple) and e[1][0] == "name" and e[1][1] not in env
+                    and e[1][1] in getattr(Translator, "modules", ())):
+                return S(e[1][1] + "." + core_name(e[2]))  # ToDo P1-4 part 2: mod.f as a value
+            return [S("field"), self.E(e[1], env), S(e[2])]
         if k == "call": return self.call(e[1], e[2], env, e[3])
+        if k == "callv":  # ToDo P1-4 part 2: f(1)(2) -> (let $cvN (f 1) ($cvN 2))
+            if any(n for n, _ in e[2]):
+                raise err("a computed function value takes positional arguments only", e[3])
+            Translator.cv_n = getattr(Translator, "cv_n", 0) + 1
+            tmp = S(f"$cv{Translator.cv_n}")
+            return [S("let"), tmp, self.E(e[1], env), [tmp] + [self.E(a, env) for _, a in e[2]]]
         if k == "mcall":
             name, args = e[2], e[3]
             if name == "code": name = "str-code" if args else "code"
@@ -753,9 +779,11 @@ class Translator:
             _, ps, body, ln = e
             env2, cores = dict(env), []
             for p in ps:
-                core, blk = self.declare(p, "let", ln, env2, "lambda")
-                env2[p] = V(core, "let", None, blk); cores.append(core)
-            return [S("lambda"), [S(c) for c in cores], self.block(body, env2, "value", None, None)]
+                pn, pt = (p, None) if isinstance(p, str) else p
+                core, blk = self.declare(pn, "let", ln, env2, "lambda")
+                env2[pn] = V(core, "let", None, blk)
+                cores.append(S(core) if pt is None else [S(core), pt])
+            return [S("lambda"), cores, self.block(body, env2, "value", None, None)]
         if k == "if":
             _, c, a, b, ln = e
             if b is None: raise err("an if used as a value needs an else branch", ln)
@@ -770,6 +798,13 @@ class Translator:
 
     def call(self, name, args, env, ln):
         if name == "fail" and len(args) == 1: return [S("fail"), self.E(args[0][1], env)]
+        if name in env and not any(n for n, _ in args) and (
+                (isinstance(env[name].ty, list) and env[name].ty[:1] == [S("Fn")])
+                or (name not in Translator.fn_names and name not in self.ALIASES
+                    and name not in CORE_RESERVED and name not in LIB_NAMES)):
+            # ToDo P1-4 part 2: a call through a local function value. A local that may not be a
+            # function and shares its name with a function or builtin keeps calling that one.
+            return [S(env[name].core)] + [self.E(a, env) for _, a in args]
         pmap = Translator.fn_params.get(name, {})
         name = Translator.fn_names.get(name, self.ALIASES.get(name, name))
         out = [S(name)]
@@ -808,6 +843,10 @@ class Translator:
             v = self.E(val, env)
             if ty is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(ty, list):
                 v = mark([S("nil"), ty[1]], ln)
+            if (ty is not None and isinstance(ty, list) and ty and ty[0] == "Fn" and isinstance(v, list)
+                    and v and v[0] == "lambda" and len(v[1]) == len(ty[1])):
+                # ToDo P1-4 part 2: `let f: Fn(Int) -> Int = |x| ...` types the lambda's parameters
+                v = mark([v[0], [p if not isinstance(p, Sym) else [p, t] for p, t in zip(v[1], ty[1])], v[2]], ln)
             core, blk = self.declare(name, kind, ln, env)
             return mark(let(core, v, nxt({**env, name: V(core, kind, ty, blk)})), ln)
         if kind == "assign":
@@ -1034,6 +1073,7 @@ def core_name(name): return name + "__0" if name in CORE_RESERVED else name
 
 def translate(src):
     """Surface source -> list of core top-level forms."""
+    Translator.cv_n = 0
     LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
     items = Parser(src).program()
     for it in items:

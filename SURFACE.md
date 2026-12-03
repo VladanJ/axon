@@ -118,7 +118,8 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `Some(x)`, `None` | Option values; inspect with `match` or `unwrap_or` / `is_some` |
 | `if c { a } else { b }` | Conditional expression (else required) |
 | `match e { ... }` | Match expression |
-| `\|x\| x * 2`, `\|acc, x\| acc + x`, `\|x\| { ... }` | Lambdas: only as the last argument of `map`, `filter`, `fold`, `any`, `all`, `count`, `position` |
+| `\|x\| x * 2`, `\|acc, x\| acc + x`, `\|x\| { ... }`, `\|x: Int\| x + 1` | Lambdas (v0.79: values). Untyped parameters take their types from the context: the list of `map`/`filter`/`fold`/`any`/`all`/`count`/`position`, a parameter of type `Fn(...)`, a `let f: Fn(Int) -> Int = ...` annotation, or the return type. A lambda value must be pure; it may use the surrounding values (a closure) |
+| `Fn(Int, Int) -> Int` | A function type (pure). `apply(inc, 3)` passes a function as a value; `f(x)` calls a parameter or local of a function type; `adder(3)(4)` calls a returned function |
 | `forall i in a..b: cond`, `exists i in a..b: cond` | Quantifiers (mainly for contracts) |
 | `result` | The return value, inside `ensures` |
 

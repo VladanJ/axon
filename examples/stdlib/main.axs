@@ -57,3 +57,10 @@ test factorial: numbers.factorial(5) == 120
 test primes: numbers.primes_up_to(10) == [7, 5, 3, 2]
 
 test collatz: numbers.collatz_steps(6) == 8
+
+// v0.79 (ToDo P1-4 part 2): the higher-order list functions, with lambdas and function values
+test keep_if: lists.keep_if([1, 2, 3, 4], |x| x % 2 == 0) == [2, 4]
+
+test reduce: lists.reduce([3, 9, 4], |a, b| a + b) == 16 && lists.max([3, 9, 4]) == 9 && lists.min(["b", "a"]) == "a"
+
+test member_count_remove: lists.member([1, 2], 2) && lists.count([1, 2, 1], 1) == 2 && lists.remove([1, 2, 1], 1) == [2]
