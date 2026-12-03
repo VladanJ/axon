@@ -273,7 +273,7 @@ Reproducers: `examples/review_v066/modules_types/` (`ut.axs` imports `t1.axs`; `
   another module, private type (if `pub type` exists), an import name clashing with a local type.
   `tools/check_modules_bad.py` covers ≥ 8 cases.
 
-### R7 (P1) — The unknown type `?` acts as a wildcard; the Rust backend crashes on it
+### R7 (P1) — The unknown type `?` acts as a wildcard; the Rust backend crashes on it — DONE (v0.72)
 
 **Why.** In `examples/review_v066/generic_unconstrained.axs`, `let r = Err(n)` has type
 `Result<?, Int>`, and the checker accepts `v` (the `Ok` payload) as an `Int` in one `match` and as a

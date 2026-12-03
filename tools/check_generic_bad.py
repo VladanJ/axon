@@ -27,6 +27,9 @@ CASES = [  # (file relative to examples/generic_bad, expected error code)
     ("gb14_non_type_arg.axs", "E_SYNTAX"),
     ("gb15_record_field_type.axs", "E_TYPE"),
     ("gb16_nested_mismatch.axs", "E_TYPE"),
+    # ToDo R7 (v0.72): the same `?`-typed payload used as Int in one match and as a list in the
+    # next — the flexible inference variable must conflict, not silently act as a wildcard
+    ("gb17_infer_conflict.axs", "E_TYPE"),
 ]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

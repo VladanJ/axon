@@ -538,6 +538,12 @@ class RustGen:
         if h == "let":
             v, tv = E(e[2])
             x = e[1]
+            # ToDo R7: a `?`-carrying value (e.g. Result<?, Int>) was resolved by the checker — the
+            # emitter re-derives types on its own and must use the recorded resolution, or the
+            # unresolved `?` compiles as `()` (rty), never a crash
+            rec = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(str(x))
+            if rec is not None:
+                tv = rec
             mv2 = mv | ({x} if uses(x, e[3]) == 1 else set())
             b, tb = self.emit(e[3], {**env, x: tv}, mv2)
             ann = "" if tv == "Never" else f": {rty(tv)}"
@@ -904,6 +910,7 @@ class RustGen:
 
     def emit_fn(self, fn):
         self.tparams = getattr(fn, "type_params", []) or []
+        self.cur_fn = fn.name  # ToDo R7: for the checker's recorded `?`-let resolutions
         env = dict(fn.params)
         failing = "fail" in fn.effects
         self.cur_fail_type = getattr(fn, "fail_type", None)

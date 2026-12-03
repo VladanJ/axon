@@ -4,6 +4,31 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.72: `?` is one unknown type per binding, not a wildcard — and Rust never crashes on it (ToDo R7)
+
+In `let r = Err(n)` the value has type `Result<?, Int>`, and the checker treated `?` as "anything"
+at *each* use: the `Ok` payload could be an `Int` in one `match` and a list in the next. The
+interpreter never ran that branch, but `axon.py rust` crashed with `E_INTERNAL` (G12).
+
+- **Flexible inference variables.** A `let` binding whose type contains `?` now replaces each `?`
+  with a fresh variable owned by the current function. The first use fixes it (both sides of
+  `want` participate); a conflicting later use is `E_TYPE` naming **both locations**
+  ("this use expects (List Int), the use at fn:… fixed it as Int"), with a fix suggesting an
+  explicit annotation. `join` treats an unresolved variable as pick-the-concrete-side, so `if`
+  branches, `push`, `Some`/`None` and generic calls with unconstrained type arguments all resolve
+  through later uses instead of crashing on a `None` type.
+- **The Rust backend never sees the raw `?`.** The checker records each function's resolved
+  let-types (`mod.infer_lets`), and the emitter uses them unconditionally for those bindings —
+  including a generic call whose result the emitter itself left as an uninstantiated `Var`. An
+  inference variable still unresolved at the end of the function stays `?` and compiles as `_`
+  (`rty`), never an `E_INTERNAL`.
+- **Proofs.** The reproducer is permanent as `examples/generic_bad/gb17_infer_conflict.axs`
+  (**E_TYPE**, `tools/check_generic_bad.py` now 17/17). Five accepted programs — an `Err` payload
+  fixed by a match, an empty list fixed by a later `push`, an `Option<?>` fixed by a match, an
+  empty list fixed by a later element read, and an unconstrained generic argument fixed by a
+  match — live in `examples/r7_flex.axs`: 6/8 property-tested, checks clean, transpiles, and
+  `cargo test` passes. Full quick gate green in 212.3 s.
+
 ## v0.71: imported types load; constructors no longer clash across modules (ToDo R6)
 
 `load_types` checked the *first* character of the type name, so a qualified `lists.Point` failed

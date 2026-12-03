@@ -312,6 +312,7 @@ def parse_type(t, path, tparams=()):
 
 def tstr(t):
     if isinstance(t, str): return t
+    if t[0] == "Flex": return "?"  # ToDo R7: an unresolved inference variable prints as `?`
     if t[0] == "Adt":
         return t[1] + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
     if t[0] == "Var": return t[1]
@@ -539,6 +540,7 @@ class Module:
     def __init__(self, name, fns, tests, types=None, externs=None):
         self.name, self.fns, self.tests, self.types = name, fns, tests, types or {}
         self.externs = externs or {}
+        self.infer_lets = {}  # ToDo R7: resolved `?`-let types per fn, for the Rust backend
 
 
 def suggest(name, cands):
@@ -1044,9 +1046,13 @@ def U(*ds):
 
 
 def join(a, b):
-    """Least common type, or None. "Never" (from fail) and "?" (unknown, from [] / None) fit anything."""
+    """Least common type, or None. "Never" (from fail) and "?" (unknown, from [] / None) fit anything,
+    and so does an unresolved inference variable (ToDo R7): the fixing happens in the checker's
+    `want`, so `join` simply picks the concrete side."""
     if a == "Never" or a == "?": return b
     if b == "Never" or b == "?": return a
+    if isinstance(a, tuple) and a[0] == "Flex": return b
+    if isinstance(b, tuple) and b[0] == "Flex": return a
     if a == b: return a
     if isinstance(a, tuple) and isinstance(b, tuple) and a[0] == b[0] and a[0] in ("List", "Option"):
         j = join(a[1], b[1])
@@ -1117,6 +1123,19 @@ def subst(sub, t):
     return t
 
 
+def subst_flex(flex, t):
+    """ToDo R7: replace flexible inference variables by their recorded resolutions; an unresolved
+    variable becomes `?` again (the Rust backend compiles it as `()`)."""
+    if isinstance(t, tuple) and t[0] == "Flex":
+        r = flex.get(t[1])
+        return r if r is not None else "?"
+    if isinstance(t, tuple) and t[0] in ("List", "Option"):
+        return (t[0], subst_flex(flex, t[1]))
+    if isinstance(t, tuple) and t[0] == "Adt":
+        return ("Adt", t[1], tuple(subst_flex(flex, a) for a in t[2]))
+    return t
+
+
 class Checker:
     """Types are monomorphic and fully annotated at fn boundaries; effects are
     inferred per expression (with the path of their first origin) and compared
@@ -1129,8 +1148,56 @@ class Checker:
         self.tparams = ()
         self.compared = set()
         self.in_acquire = self.in_release = False
+        # ToDo R7: flexible inference variables for `?`-carrying let bindings (Result<?, Int> ...).
+        # The first use fixes each variable; a conflicting later use is E_TYPE with both locations.
+        self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}
+
+    def _flexify(self, t):
+        """Replace every `?` in `t` with a fresh flexible variable owned by the current fn."""
+        if t == "?":
+            i = self.flex_n; self.flex_n += 1
+            self.flex.setdefault(i, None)
+            return ("Flex", i)
+        if isinstance(t, tuple) and t[0] in ("List", "Option"):
+            return (t[0], self._flexify(t[1]))
+        if isinstance(t, tuple) and t[0] == "Adt":
+            return ("Adt", t[1], tuple(self._flexify(a) for a in t[2]))
+        return t
+
+    def _resolve_flex(self, got, want, path):
+        """Substitute the recorded resolutions into both sides, fixing still-unresolved variables
+        from the matching position of the other side. A conflicting second use raises E_TYPE with
+        both paths."""
+        def is_soft(b):  # nothing concrete to fix against
+            return b == "?" or (isinstance(b, tuple) and b[0] == "Flex")
+
+        def walk(a, b):
+            if isinstance(a, tuple) and a[0] == "Flex":
+                i = a[1]
+                if self.flex.get(i) is None:
+                    if b is not None and not is_soft(b):
+                        self.flex[i] = b; self.flex_loc[i] = path
+                        return b
+                    return a
+                r = self.flex[i]
+                if b is not None and not is_soft(b) and join(r, b) is None:
+                    raise AxError("E_TYPE",
+                                  f"conflicting uses of the same value: this use expects {tstr(b)}, "
+                                  f"the use at {self.flex_loc[i]} fixed it as {tstr(r)}",
+                                  path, fix="both uses must agree on one type, or annotate the "
+                                          "binding explicitly (e.g. `let r: Result<Int, Int> = ...`)")
+                return r
+            if (isinstance(a, tuple) and a[0] in ("List", "Option") and isinstance(b, tuple)
+                    and b[0] == a[0]):
+                return (a[0], walk(a[1], b[1]))
+            if (isinstance(a, tuple) and a[0] == "Adt" and isinstance(b, tuple)
+                    and b[0] == "Adt" and a[1] == b[1]):
+                return ("Adt", a[1], tuple(walk(x, y) for x, y in zip(a[2], b[2])))
+            return a
+        return walk(got, want), walk(want, got)
 
     def want(self, got, want, path, what):
+        got, want = self._resolve_flex(got, want, path)  # ToDo R7: fix `?`-vars at their first use
         if join(got, want) is None:
             raise AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
 
@@ -1239,6 +1306,8 @@ class Checker:
                 raise AxError("E_SHADOW", f"'{e[1]}' is already bound; shadowing is not allowed", P(1),
                               fix="choose a fresh name")
             vt, ve = sub(2)
+            vt = self._flexify(vt)  # ToDo R7: one flexible variable per `?`, fixed by the first use
+            self.cur_lets[e[1]] = vt
             bt, be = sub(3, {**env, e[1]: vt})
             return bt, U(ve, be)
         if h == "do":
@@ -1592,10 +1661,15 @@ class Checker:
         self.tparams = getattr(fn, "type_params", []) or []
         self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
+        self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}  # ToDo R7: per-fn
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
         t, effs = self.tc(fn.body, env, f"{p}/body")
         self.want(t, fn.ret, f"{p}/body", "return value")
+        # ToDo R7: the resolved types of `?`-carrying let bindings, for the Rust backend (which
+        # re-derives types on its own); unresolved variables stay "?" and compile as `()`.
+        self.mod.infer_lets[fn.name] = {n: subst_flex(self.flex, tt)
+                                        for n, tt in self.cur_lets.items()}
         fn.compared = self.compared
         extra = set(effs) - fn.effects
         if extra:
