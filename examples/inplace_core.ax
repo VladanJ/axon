@@ -1,0 +1,14 @@
+; ToDo P2-5 (v0.86): in-place list updates in loops — orders only core can write.
+; A later next value reads the old list after the update in an earlier slot.
+(fn order-core (params (k Int)) (returns Int) (effects)
+  (requires (>= k 1) (<= k 50))
+  (body (loop (vars (i Int 0) (xs (List Int) (list 0)) (n Int 0)) (decreases (- k i)) (until (= i k))
+          (next (+ i 1) (push xs i) (len xs)) (result n))))
+; A with binding aliases the list; a later with binding reads the alias after the update.
+(fn with-alias (params (k Int)) (returns Int) (effects)
+  (requires (>= k 1) (<= k 50))
+  (body (loop (vars (i Int 0) (xs (List Int) (list 0)) (t Int 0)) (decreases (- k i)) (until (= i k))
+          (with (old xs) (ys (push xs i)) (m (len old)))
+          (next (+ i 1) ys (+ t m)) (result t))))
+(test order_core (= (order-core 3) 3))
+(test with_alias (= (with-alias 3) 6))

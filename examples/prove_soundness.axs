@@ -454,3 +454,9 @@ ensures result == n + 1
 fn count_up(xs: List<Int>, n: Int) -> Int
 ensures result == n + xs.len()
 { if xs.len() == 0 { n } else { count_up(xs.slice(1, xs.len()), n + 1) } }
+
+// R.2 F25: a typed empty list `[]` (core (nil T)) was an internal SMT error; it has length 0
+fn nil_len_wrong(k: Int) -> Int
+requires k >= 0 && k <= 10
+ensures result == 1
+{ let xs: List<Int> = []; xs.len() + k * 0 }

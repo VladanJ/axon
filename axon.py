@@ -298,6 +298,96 @@ class _TailCall:
     def __init__(self, args, site): self.args, self.site = args, site
 
 
+# ---- ToDo P2-5: in-place list updates inside loops ----------------------------------------------
+# Lists are immutable values; `push`/`set`/`+` normally copy. Inside a loop iteration, an update
+# `(push X e)`, `(set X i e)`, `(+ X ys...)` or `(cat X ys)` in tail position of a `with` binding or
+# a `next` value may modify the list in place when the old value can never be observed again:
+#   - every name bound to the list (in the loop's own environments) is dead for the rest of the
+#     iteration: no later `with`/`next` expression mentions it (Axon has no shadowing, so a name
+#     means one binding), and no closure created in the iteration can read it later; and
+#   - CPython's exact reference count shows no holder outside those environments.
+# Otherwise the update copies, as before. The loop's `previous_state` diagnostics keep an undo log.
+
+def _rc_local():
+    x = []
+    return sys.getrefcount(x)
+
+
+_RC_LOCAL = _rc_local()  # the count of a list held only by one local variable
+
+
+def _rc_item():
+    a = [[]]
+    return sys.getrefcount(a[0])
+
+
+_RC_ITEM = _rc_item()  # the count of a value held only by a builtin's argument list
+
+
+def _fresh(a):
+    """The first argument of a builtin is a list nothing else refers to (e.g. a call's result):
+    updating it in place cannot be observed (ToDo P2-5)."""
+    return type(a[0]) is list and sys.getrefcount(a[0]) == _RC_ITEM
+
+
+class _Prev:
+    """A loop variable's value at the start of the previous iteration after its list was updated
+    in place: the list plus that iteration's undo records (only rendered in loop diagnostics)."""
+    __slots__ = ("lst", "undo")
+
+    def __init__(self, lst): self.lst, self.undo = lst, []
+
+    def old(self):
+        r = list(self.lst)
+        for op in reversed(self.undo):
+            if op[0] == "len": del r[op[1]:]
+            else: r[op[1]] = op[2]
+        return r
+
+
+_UPDATES = ("push", "set", "+", "cat")
+
+
+def _upd_tail(e, mod):
+    """Is there an update of a variable in some tail position of e (through if/let/do/match)?"""
+    if not isinstance(e, list) or not e: return False
+    h = e[0]
+    if h == "if": return _upd_tail(e[2], mod) or _upd_tail(e[3], mod)
+    if h == "let": return _upd_tail(e[2] if e[3] == e[1] else e[3], mod)
+    if h == "do": return _upd_tail(e[-1], mod)
+    if h == "match": return any(_upd_tail(c[2], mod) for c in e[2:])
+    return h in _UPDATES and len(e) >= 3 and isinstance(e[1], Sym) and callee_params(mod, h) is None
+
+
+def _free_lambda(e, mod):
+    """A lambda that becomes a Closure value (it could be kept and read a variable later); a
+    lambda passed directly to a list builtin (map, filter, fold, ...) is consumed on the spot."""
+    if not isinstance(e, list) or not e: return False
+    if e[0] == "lambda": return True
+    if e[0] in HOF and e[0] not in mod.fns and is_lambda(e[-1]):
+        return any(_free_lambda(x, mod) for x in e[1:-1]) or _free_lambda(e[-1][2], mod)
+    return any(_free_lambda(x, mod) for x in e)
+
+
+def _sym_set(e, out):
+    if isinstance(e, Sym): out.add(e)
+    elif isinstance(e, list):
+        for x in e: _sym_set(x, out)
+    return out
+
+
+def _inplace_plan(cl, mod):
+    """Per `with` binding and `next` value: (does it end in an update?, names used afterwards)."""
+    positions = [wx for _, wx in cl.get("with", (0, []))[1]] + list(cl["next"][1])
+    flags = [_upd_tail(x, mod) for x in positions]
+    if not any(flags) or any(_free_lambda(x, mod) for x in positions): return None
+    later, acc = [None] * len(positions), set()
+    for i in range(len(positions) - 1, -1, -1):
+        later[i] = frozenset(acc)
+        _sym_set(positions[i], acc)
+    return list(zip(flags, later))
+
+
 def parse_type(t, path, tparams=()):
     if isinstance(t, Sym) and t in BASE: return str(t)
     if isinstance(t, Sym) and t == "File": return "File"  # builtin resource type
@@ -2257,6 +2347,9 @@ class Interp:
             if h == "+" and a and isinstance(a[0], (str, Rope)):
                 return functools.reduce(lambda x, y: Rope(x, y), a)
             if a and isinstance(a[0], (float, U64, list)):
+                if h == "+" and _fresh(a):  # ToDo P2-5: appending to a fresh list
+                    for ys in a[1:]: a[0].extend(ys)
+                    return a[0]
                 return functools.reduce(ARITH[h], a)  # floats, wrapping U64, list concatenation
             acc = a[0]
             for x in a[1:]:  # each step is checked: Rust folds left and panics on the first overflow
@@ -2362,13 +2455,18 @@ class Interp:
                 raise AxError("E_REQUIRES", "precondition of builtin 'get' violated: 0 <= index < len",
                               path, args=[dshow(x) for x in a])
             return a[0][a[1]]
-        if h == "push": return a[0] + [a[1]]
+        if h == "push":
+            if _fresh(a): a[0].append(a[1]); return a[0]
+            return a[0] + [a[1]]
         if h == "cons": return [a[0]] + a[1]
-        if h == "cat": return a[0] + a[1]
+        if h == "cat":
+            if _fresh(a): a[0].extend(a[1]); return a[0]
+            return a[0] + a[1]
         if h == "set":
             if not 0 <= a[1] < len(a[0]):
                 raise AxError("E_REQUIRES", "precondition of builtin 'set' violated: 0 <= index < len",
                               path, args=[dshow(x) for x in a])
+            if _fresh(a): a[0][a[1]] = a[2]; return a[0]
             r = list(a[0]); r[a[1]] = a[2]
             return r
         raise AxError("E_INTERNAL", f"cannot evaluate '{h}'", path)
@@ -2387,8 +2485,15 @@ class Interp:
         ri, (res,) = cl["result"]
         # Diagnostics keep *references* (values are immutable) and are rendered only on failure:
         # rendering every step is O(size) per iteration and flattens ropes, making appends O(n²).
+        # A list updated in place appears as a _Prev in the previous state (ToDo P2-5).
         snap = lambda: {str(n): env2[n] for n, _, _, _ in lvars}
-        render = lambda s: None if s is None else {k: dshow(v) for k, v in s.items()}
+        render = lambda s: None if s is None else {k: dshow(v.old() if type(v) is _Prev else v)
+                                                   for k, v in s.items()}
+        plans = self.mod.__dict__.setdefault("inplace_plans", {})
+        if id(e) not in plans: plans[id(e)] = (e, _inplace_plan(cl, self.mod))
+        plan = plans[id(e)][1]
+        nw = len(ws)
+        names = [n for n, _, _, _ in lvars]
         prev, prev_snap, step = None, None, 0
         while True:
             for k, inv in enumerate(invs, 1):
@@ -2406,10 +2511,90 @@ class Interp:
                               fix="make (next ...) make progress, or fix the measure / until condition")
             prev, prev_snap = m, snap()
             env3 = dict(env2)
-            for k, (wn, wx) in enumerate(ws, 1): env3[wn] = self.ev(wx, env3, f"{path}/{wi}/{k}/1")
-            new = [self.ev(nx, env3, f"{path}/{ni}/{k}") for k, nx in enumerate(nexts, 1)]
-            for (n, _, _, _), v in zip(lvars, new): env2[n] = v
+            if plan is None:
+                for k, (wn, wx) in enumerate(ws, 1): env3[wn] = self.ev(wx, env3, f"{path}/{wi}/{k}/1")
+                new = [self.ev(nx, env3, f"{path}/{ni}/{k}") for k, nx in enumerate(nexts, 1)]
+            else:
+                for k, (wn, wx) in enumerate(ws, 1):
+                    flag, later = plan[k - 1]
+                    p = f"{path}/{wi}/{k}/1"
+                    env3[wn] = self.ev_upd(wx, env3, p, env2, env3, prev_snap, later) if flag \
+                        else self.ev(wx, env3, p)
+                new = []
+                for k, nx in enumerate(nexts, 1):
+                    flag, later = plan[nw + k - 1]
+                    p = f"{path}/{ni}/{k}"
+                    new.append(self.ev_upd(nx, env3, p, env2, env3, prev_snap, later) if flag
+                               else self.ev(nx, env3, p))
+            env2.update(zip(names, new))
+            new = None  # no lingering reference to an old value (it would defeat in-place updates)
             step += 1
+
+    def ev_upd(self, e, cur, path, env2, env3, snap, later):
+        """Evaluate a `with`/`next` expression of a loop iteration like `ev`, except that an update
+        in tail position may modify its list in place (ToDo P2-5; see `_inplace_plan`). Iterative,
+        so no frame of this method holds the list while its references are counted."""
+        while isinstance(e, list) and e:
+            h = e[0]
+            if h == "if":
+                c = self.ev(e[1], cur, path + "/1")
+                e, path = (e[2], path + "/2") if c else (e[3], path + "/3")
+            elif h == "let":
+                if e[3] == e[1]:  # (let x VAL x) is VAL
+                    e, path = e[2], path + "/2"
+                else:
+                    cur = {**cur, e[1]: self.ev(e[2], cur, path + "/2")}
+                    e, path = e[3], path + "/3"
+            elif h == "do":
+                for i in range(1, len(e) - 1): self.ev(e[i], cur, f"{path}/{i}")
+                e, path = e[-1], f"{path}/{len(e) - 1}"
+            elif h == "match":
+                v = self.ev(e[1], cur, path + "/1")
+                for i in range(2, len(e)):
+                    _, pat, body = e[i]
+                    if pat[0] == v.ctor:
+                        cur = dict(cur)
+                        for b, fv in zip(pat[1:], v.fields):
+                            if b != "_": cur[b] = fv
+                        e, path = body, f"{path}/{i}/2"
+                        break
+                else:
+                    return self.ev(e, cur, path)
+            elif (h in _UPDATES and len(e) >= 3 and isinstance(e[1], Sym) and e[1] in cur
+                  and type(cur[e[1]]) is list and callee_params(self.mod, h) is None
+                  and not (h in cur and isinstance(cur[h], (Closure, FnRef)))):
+                return self.update(h, e, cur, path, env2, env3, snap, later)
+            else:
+                break
+        return self.ev(e, cur, path)
+
+    def update(self, h, e, cur, path, env2, env3, snap, later):
+        lst = cur[e[1]]
+        rest = [self.ev(e[i], cur, f"{path}/{i}") for i in range(2, len(e))]
+        if h == "set" and not 0 <= rest[0] < len(lst):
+            raise AxError("E_REQUIRES", "precondition of builtin 'set' violated: 0 <= index < len",
+                          path, args=[dshow(x) for x in [lst, *rest]])
+        dicts = (env2, env3) if cur is env3 else (env2, env3, cur)
+        names = {n for d in dicts for n, v in d.items() if v is lst}
+        holders = sum(1 for d in dicts for v in d.values() if v is lst) + \
+            sum(1 for v in snap.values() if v is lst or (type(v) is _Prev and v.lst is lst))
+        if names.isdisjoint(later) and sys.getrefcount(lst) == _RC_LOCAL + holders:
+            undo = ("set", rest[0], lst[rest[0]]) if h == "set" else ("len", len(lst))
+            if h == "push": lst.append(rest[0])
+            elif h == "set": lst[rest[0]] = rest[1]
+            else:
+                for ys in rest: lst.extend(ys)
+            for k, v in snap.items():  # the previous state must still show the old value
+                if v is lst:
+                    snap[k] = v = _Prev(lst)
+                if type(v) is _Prev and v.lst is lst:
+                    v.undo.append(undo)
+            return lst
+        if h == "push": return lst + [rest[0]]
+        if h == "set":
+            r = list(lst); r[rest[0]] = rest[1]
+            return r
+        return functools.reduce(lambda a, b: a + b, rest, lst)
 
     def call_c(self, ext, vals, site):
         """ToDo P2-6: call a C extern through ctypes, with its contracts checked at the boundary.

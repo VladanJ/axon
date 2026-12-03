@@ -40,6 +40,7 @@
     "self-call under || violating its requires (R14)": "depth_or_req",
     "self-call without structural decrease (R14)": "depth_and_noterm",
     "call argument with an overflow obligation (contract must not discharge it, F15)": "arg_ovf_call",
-    "recursive argument with an overflow obligation (hypothesis must not discharge it, F15)": "count_up"
+    "recursive argument with an overflow obligation (hypothesis must not discharge it, F15)": "count_up",
+    "typed empty list [] / (nil T) (F25)": "nil_len_wrong"
   }
 }

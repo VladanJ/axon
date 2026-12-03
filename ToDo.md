@@ -211,6 +211,7 @@ obligation is guarded too.
 | F22 | high | Found in v0.85 because the CI full gate of v0.81 ran for over 75 minutes (v0.80: 18). Since v0.81 a non-terminating self tail call loops instead of failing fast with `E_DEPTH`. `tools/difftest.py` skipped each 2 s interpreter timeout and retried, up to 2,500 tries per function. `prove_soundness.axs` (`no_termination`, …) went over any timeout. | difftest stops a function after 10 slow cases (`slow_functions` in its output and in the gate report), like the property tester's `W_SLOW`. `prove_soundness.axs`: 105 s, 4,810 cases, 0 mismatches. |
 | F23 | high | Also v0.81: the Rust tail-call loop pushed the `ensures` frame after evaluating the arguments. An argument that moves a parameter (`let __a0 = xs;`) made the push a use after move, so `binsearch_recursive.ax` did not compile (E0382). | The frame is pushed first. `cargo test` 4/4 with and without contracts, difftest 632 cases, 0 mismatches. |
 | F24 | medium | `axon_smt._gate` reported a counterexample replay that *timed out* (2 s alarm) as "did not fail on replay (spurious…)". Under load this flipped `bad_loop` and broke the R10 snapshot. | A distinct reason with "timeout" (volatile in R10, like solver timeouts). `_gate` on a 5.5M-iteration replay: v0.84 "spurious", v0.85 "timeout". |
+| F25 | medium | Found in v0.86 by the gate on a new example: the SMT encoded a typed empty list `[]` (core `(nil T)`) with the element sort, so z3 raised "Non-sequence … passed to Empty". Every function with `var xs: List<Int> = []` was `unbounded` with an `internal:` reason since v0.63. | `(nil T)` is `Empty(Seq(T))`. `prove_complete.axs` `nil_len` proved; `prove_soundness.axs` `nil_len_wrong` refuted (in `smt_coverage.json`). |
 
 ---
 
@@ -755,7 +756,7 @@ renaming apart, rigid type parameters, fixpoint inference of Comparable — do n
 
 ---
 
-## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`); open: interpreter push/set in place, compiled string append, deeper non-tail recursion
+## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place); open: compiled string append, deeper non-tail recursion
 
 **Why.**
 - The interpreter is slow: `tools/difftest.py examples/toolkit.axs 20` did not finish in 10 minutes
@@ -928,7 +929,7 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 
-- **P2-5** (rest) — interpreter push/set in place (O(1) amortized), compiled string append in
-  loops (a String mode like the Vec mode), deeper non-tail recursion. Done in v0.81: self tail
-  calls (both backends), `_flat`, `bench/perf.py`; `difftest examples/toolkit.axs 50` completes.
+- **P2-5** (rest) — compiled string append in loops (a String mode like the Vec mode), deeper
+  non-tail recursion. Done in v0.81: self tail calls (both backends), `_flat`, `bench/perf.py`;
+  v0.86: interpreter push/set/concat in place (loops and fresh temporaries).
 - Generated Rust identifiers still contain `__N` (P3-7 covers user-facing output only; v0.83).

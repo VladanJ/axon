@@ -207,3 +207,9 @@ fn depth_or(n: Int, k: Int) -> Int
 requires n >= 0 && n <= 100 && k >= 1 && k <= 100
 ensures result >= 0
 { if n == 0 { 0 } else { if k < 2 || depth_or(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+
+// R.2 F25: a typed empty list `[]` (core (nil T))
+fn nil_len(k: Int) -> Int
+requires k >= 0 && k <= 10
+ensures result == k
+{ let xs: List<Int> = []; xs.len() + k }

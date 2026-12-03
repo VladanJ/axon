@@ -365,6 +365,13 @@
     "reason": "unsupported body expression",
     "status": "unbounded"
    },
+   "nil_len_wrong": {
+    "hint": null,
+    "line": 461,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "no_term_callee": {
     "hint": null,
     "line": null,
@@ -843,6 +850,13 @@
     "reason": "unsupported body expression",
     "status": "unbounded"
    },
+   "nil_len_wrong": {
+    "hint": null,
+    "line": 461,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "no_term_callee": {
     "hint": null,
     "line": null,
@@ -1320,6 +1334,13 @@
     "obligation": null,
     "reason": "unsupported body expression",
     "status": "unbounded"
+   },
+   "nil_len_wrong": {
+    "hint": null,
+    "line": 461,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
    },
    "no_term_callee": {
     "hint": null,

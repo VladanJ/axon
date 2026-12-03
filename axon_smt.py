@@ -307,8 +307,12 @@ class SMT:
                 if v is None: return None
                 acc = z3.Concat(acc, z3.Unit(v))
             return acc
-        if h == "nil" and len(e) == 2:
-            s = self.sort(e[1]); return z3.Empty(s) if s is not None else None
+        if h == "nil" and len(e) == 2:  # (nil T) names the element type (R.2 F25)
+            try:
+                s = self.sort(("List", A.parse_type(e[1], "", list(getattr(self.fn, "type_params", [])))))
+            except A.AxError:
+                return None
+            return z3.Empty(s) if s is not None else None
         if h == "slice" and len(e) == 4:
             a = self.val(e[1]); i = self.val(e[2]); j = self.val(e[3])
             if a is None or i is None or j is None: return None

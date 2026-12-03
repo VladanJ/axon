@@ -37,6 +37,25 @@ requires n >= 0 && n <= 100000000
     xs.len()
 }
 
+// list concatenation in a loop: `xs = xs + [i]`
+fn list_concat(n: Int) -> Int
+requires n >= 0 && n <= 100000000
+{
+    var xs = [0]
+    var i = 0
+    while i < n invariant i >= 0 && i <= n decreases n - i { xs = xs + [i]; i = i + 1 }
+    xs.len()
+}
+
+// a conditional push in a for loop (the update sits under `if` and a `let`)
+fn cond_push(n: Int) -> Int
+requires n >= 0 && n <= 100000000
+{
+    var xs: List<Int> = []
+    for i in 0..n { if i % 3 != 1 { let v = i * 2; xs.push(v) } }
+    xs.len()
+}
+
 // set in a loop: overwrite every element of an n-element list
 fn set_loop(n: Int) -> Int
 requires n >= 1 && n <= 100000000
@@ -66,15 +85,28 @@ requires n >= 0
 fn build_rec(n: Int) -> Int
 requires n >= 0 && n <= 2900
 { build(n).len() }
+
+// building a list recursively by pushing onto the result of the recursive call
+fn build_p(n: Int) -> List<Int>
+requires n >= 0
+{ if n == 0 { [] } else { build_p(n - 1).push(n) } }
+
+fn build_push(n: Int) -> Int
+requires n >= 0 && n <= 2900
+{ build_p(n).len() }
 """
 
 PATTERNS = [  # (function, n for the interpreter, n for Rust)
     ("str_append", 20000, 20000),
     ("list_push", 20000, 200000),
-    ("set_loop", 2000, 20000),
+    ("list_concat", 20000, 200000),
+    ("cond_push", 20000, 200000),
+    ("set_loop", 20000, 20000),
     ("tail_rec", 100000, 10000000),
     ("build_rec", 500, 500),
+    ("build_push", 700, 700),
 ]
+CAPPED = {"build_rec": 2900, "build_push": 2900}  # non-tail recursion: the interpreter's depth limit
 
 MAIN_RS = """use std::time::Instant;
 fn main() {
@@ -110,8 +142,7 @@ def main(argv):
         R.transpile(mod, crate)
         os.makedirs(os.path.join(crate, "src", "bin"), exist_ok=True)
         crate_name = next(l.split('"')[1] for l in open(os.path.join(crate, "Cargo.toml")) if l.startswith("name"))
-        arms = "\n".join(f'        "{f}" => {crate_name}::{f}(n) as i64,' if f != "build_rec" else
-                         f'        "{f}" => {crate_name}::{f}(n),' for f, _, _ in PATTERNS)
+        arms = "\n".join(f'        "{f}" => {crate_name}::{f}(n) as i64,' for f, _, _ in PATTERNS)
         with open(os.path.join(crate, "src", "bin", "perf.rs"), "w") as fh:
             fh.write(MAIN_RS % arms)
         b = subprocess.run(["cargo", "build", "--release", "-q", "--bin", "perf"], cwd=crate,
@@ -123,9 +154,9 @@ def main(argv):
             if quick:
                 ni, nr = max(1, ni // 4), max(1, nr // 4)
             row = {"pattern": fn}
+            n4 = min(4 * ni, CAPPED.get(fn, 4 * ni))
             t1, r1 = interp_time(mod, fn, ni)
-            t4, r4 = interp_time(mod, fn, 4 * ni if fn != "build_rec" else min(4 * ni, 2900))
-            n4 = 4 * ni if fn != "build_rec" else min(4 * ni, 2900)
+            t4, r4 = interp_time(mod, fn, n4)
             row["interp"] = {"n": ni, "t_n": round(t1, 4), "n4": n4, "t_4n": round(t4, 4),
                              "ratio": round(t4 / t1, 2) if t1 > 0 else None}
             if have_rust:
@@ -134,7 +165,7 @@ def main(argv):
                     if out.returncode != 0:
                         return None
                     return float(out.stdout.split()[1])
-                rt1, rt4 = rust(nr), rust(4 * nr if fn != "build_rec" else min(4 * nr, 2900))
+                rt1, rt4 = rust(nr), rust(min(4 * nr, CAPPED.get(fn, 4 * nr)))
                 row["rust"] = {"n": nr, "t_n": rt1, "t_4n": rt4,
                                "ratio": round(rt4 / rt1, 2) if rt1 and rt4 else None}
             rows.append(row)

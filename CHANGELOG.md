@@ -4,6 +4,66 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.86: in-place list updates in the interpreter (ToDo P2-5, part); R.2 F25 (typed `[]` crashed the SMT)
+
+- **Interpreter `push`/`set`/`+`/`cat` run in place when the old list can never be seen again.**
+  Lists stay values; `push`/`set`/`+`/`cat` still return a new list. But the interpreter now
+  modifies the list when no one can observe the difference, in two cases.
+  - **Loops** (`Interp.loop` → `ev_upd`/`update`): an update in tail position (through
+    `if`/`let`/`do`/`match`, and `(let t (push xs e) t)`) of a `with` binding or a `next` value.
+    The update runs in place if both of these hold:
+    - **liveness:** no later `with`/`next` expression of the iteration mentions any name bound to
+      the list. Axon has no shadowing, so a name means one binding.
+    - **exact reference count:** `sys.getrefcount` equals the references the loop's own
+      environments hold (counted by identity), so no other variable, structure or caller holds it.
+    - A loop with a lambda that becomes a closure value in its `with`/`next` clauses never updates
+      in place (a closure could read the old list later). Lambdas passed directly to `map`/`filter`/…
+      are fine.
+    - The previous state shown in `E_INVARIANT`/`E_DECREASES` diagnostics keeps an undo log
+      (`_Prev`), so it is unchanged (checked: an invariant failure after a push and a set in one
+      iteration shows the same `previous_state` as v0.85).
+  - **Fresh temporaries** (`_fresh`): when only the builtin's argument list holds the list, e.g. a
+    call's result in `build(n - 1).push(n)`.
+- **Negative controls** (`examples/inplace.axs`, 15 tests; `examples/inplace_core.ax`, 2 tests;
+  both identical on v0.85):
+  - Without the reference-count check: `alias_keep` (a `snap = xs` alias) and `nested` (a list
+    of lists containing the list) fail.
+  - Without the liveness check: `old_name` (`let old = xs; xs.push(i); … old.len()`) and both
+    core cases fail (`order-core`: a later `next` value reads the old list; `with-alias`).
+  - With `_fresh` always true: `keep_arg` (a call returning its argument) and `keep_field` (a
+    record's list field) fail.
+  - difftest: `inplace.axs` 592 cases, `inplace_core.ax` 100 cases, 0 mismatches.
+- **`bench/perf.py`** gains `list_concat`, `cond_push` and `build_push`; `set_loop` now runs at
+  n = 20,000 in the interpreter. `python3 bench/perf.py`, interpreter, t(4n)/t(n) at n = 20,000:
+
+  | pattern | v0.85 | v0.86 |
+  |---|---|---|
+  | `list_push` (`xs = xs.push(i)`) | 12.14 | **4.08** |
+  | `list_concat` (`xs = xs + [i]`) | 11.75 | **3.89** |
+  | `cond_push` (push under `if`/`let` in a `for`) | 7.52 | **4.12** |
+  | `set_loop` (`xs[i] = i`) | 10.38 | **4.16** |
+  | `str_append` (ropes since v0.57) | 4.10 | 4.15 |
+
+  At 4n, `list_push` takes 1.92 s (was 9.84 s) and `set_loop` 4.12 s (was 16.52 s). A binary
+  heap built by sifting (`heap` in `inplace.axs`) is linear too: 4.19 for 4,000 → 16,000
+  elements. `build_push` is limited to 2,800 deep by the recursion limit; see v0.88.
+- **R.2 F25 (medium, pre-existing since v0.63):** the SMT encoded a typed empty list `[]`
+  (core `(nil T)`) with the *element* sort, so z3 raised "Non-sequence … passed to Empty".
+  Every function containing `var xs: List<Int> = []` was `unbounded` with an `internal:` reason.
+  The gate's `prove internal` check found it on `inplace.axs`.
+  - Fix: `(nil T)` is `Empty(Seq(T))`.
+  - `prove_complete.axs` `nil_len` is proved (v0.85: internal error).
+  - `prove_soundness.axs` `nil_len_wrong` (`ensures result == 1` for an empty list's length) is
+    refuted with a replayed counterexample, and is listed in `tools/smt_coverage.json`.
+  - The R10 snapshot gains that one entry on z3 4.9.0, 4.13.4 and 5.4.1 (`--r10-only
+    --update-r10`); no other entry changed.
+- **SPEC §6** describes the cost of list updates.
+- Quick gate on z3 5.4.1: **OK: all steps green in 495.8 s** (test 57/61; replay 56/56; `no_internal`
+  305; `api_transpile` 652 functions).
+- **G8:** `axon.py test` JSON over all 59 examples is identical to v0.85, except for the two new
+  suite cases and the timing-dependent iteration counts in `prove_soundness`'s `W_SLOW` messages.
+- G5: hashes are unchanged (no checker/hasher change).
+
 ## v0.85: two v0.81 regressions found by CI (R.2 F22 difftest hang, F23 Rust tail call with a moved list); F24 replay timeout reason
 
 - **R.2 F22 (high, in the reviewer's own v0.81).** The CI full gate of v0.81 ran for over 75
