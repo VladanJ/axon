@@ -6,8 +6,9 @@ does. Files named `*buggy*` and `prove_soundness.axs` are *expected* to fail `te
 wrong contracts); anything else failing is a regression.
 
 Steps (full mode):
-  1. `test`   every example (normalized JSON)
+  1. `test`   every example (normalized JSON; output scanned for E_INTERNAL/Traceback)
   2. `prove`  every example (summary per file)
+     `no_internal`: `check`/`render`/`rust` on every example — never E_INTERNAL (G12, R7)
   3. `hash`   every example
   4. `tools/adversarial.py`  (no violations)
   5. `tools/pyoracle.py`     (0 mismatches)
@@ -15,6 +16,7 @@ Steps (full mode):
   7. `cargo test`            on every transpilable crate
 
 usage: python3 tools/check_all.py [--quick] [--difftest-cases N] [--skip-cargo] [--baseline REV] [--json]
+                                  [--update-r10]
 
 ToDo R11: run `--quick` (skips the difftest and cargo steps, ~3 minutes) before every commit, and
 the full run (no --quick) before every version tag. The JSON output (and check_all.baseline.json)
@@ -31,10 +33,17 @@ EXPECTED_FAIL = ("buggy", "prove_soundness", "wrong_fails")
 
 def examples():
     # stdlib/main.axs is the P1-3 multi-module example (imports stdlib/{lists,strings,numbers}.axs);
+    # modules_types/ holds the R6 imported-type examples (a module graph with two `Circle`s);
     # examples/modules_bad/ is the negative suite (checked by tools/check_modules_bad.py, not here).
     top = sorted(glob.glob("examples/*.ax") + glob.glob("examples/*.axs"))
-    sub = sorted(glob.glob("examples/stdlib/*.axs"))
+    sub = sorted(glob.glob("examples/stdlib/*.axs")) + sorted(glob.glob("examples/modules_types/*.axs"))
     return top + sub
+
+
+def key(p):
+    """Report key of an example: its path below examples/ (`stdlib/main.axs` and
+    `modules_types/main.axs` must not collide, as their basenames would)."""
+    return os.path.relpath(p, "examples")
 
 
 def transpilable():
@@ -78,6 +87,13 @@ def run(cmd, cwd=None, timeout=3600, env=None):
     return rc, last_json(out) or last_json(err) or {}
 
 
+def r10_z3_version():
+    """The z3 version `prove` runs with ("none: <reason>" when the SMT backend is unavailable)."""
+    rc, out, err = sh(["python3", "-c", "import axon_smt as s; print(s.z3.get_version_string() "
+                       "if s.z3 is not None else 'none: ' + str(s.Z3_REASON))"])
+    return out.strip() or "unknown"
+
+
 def norm(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False)
 
@@ -89,6 +105,8 @@ def main(argv):
     ap.add_argument("--skip-cargo", action="store_true")
     ap.add_argument("--baseline", metavar="REV")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--update-r10", action="store_true",
+                    help="record the prove_soundness report for the running z3 version in tools/r10_snapshot.json")
     a = ap.parse_args(argv)
 
     t0 = time.time()
@@ -96,9 +114,16 @@ def main(argv):
 
     # 1. test
     tests = {}
+    internal = []  # G12: E_INTERNAL anywhere (see the no_internal step below)
+
+    def run_scan(cmd, what):
+        rc, out, err = sh(cmd)
+        if "E_INTERNAL" in out or "E_INTERNAL" in err or "Traceback" in err:
+            internal.append(what)
+        return rc, last_json(out) or last_json(err) or {}
     for p in examples():
-        rc, j = run(["python3", "axon.py", "test", p])
-        tests[os.path.basename(p)] = {"ok": j.get("ok", False), "summary": j.get("summary", "parse error")}
+        rc, j = run_scan(["python3", "axon.py", "test", p], f"test {key(p)}")
+        tests[key(p)] = {"ok": j.get("ok", False), "summary": j.get("summary", "parse error")}
     unexpected = sorted(b for b, t in tests.items() if not t["ok"] and not is_expected_fail(b))
     expected = sorted(b for b, t in tests.items() if not t["ok"] and is_expected_fail(b))
     report["steps"]["test"] = {
@@ -112,12 +137,12 @@ def main(argv):
     prove = {}
     internal_reasons = []  # ToDo R1: any `internal:` reason is a prover bug and fails the gate
     for p in examples():
-        rc, j = run(["python3", "axon.py", "prove", p])
-        prove[os.path.basename(p)] = j.get("summary", "parse error")
+        rc, j = run_scan(["python3", "axon.py", "prove", p], f"prove {key(p)}")
+        prove[key(p)] = j.get("summary", "parse error")
         if isinstance(j, dict):
             for f in j.get("functions", []):
                 if isinstance(f.get("reason"), str) and f["reason"].startswith("internal:"):
-                    internal_reasons.append(f"{os.path.basename(p)}:{f['fn']}: {f['reason']}")
+                    internal_reasons.append(f"{key(p)}:{f['fn']}: {f['reason']}")
     report["steps"]["prove"] = {"per_file": prove, "internal_reasons": internal_reasons}
     failures += [f"prove internal: {r}" for r in internal_reasons]
     # ToDo R3: with z3 disabled (or missing), `prove` must not crash and the hand-written provers
@@ -129,9 +154,11 @@ def main(argv):
         if isinstance(j, dict):
             for f in j.get("functions", []):
                 if isinstance(f.get("reason"), str) and f["reason"].startswith("internal:"):
-                    no_z3_internal.append(f"{os.path.basename(p)}:{f['fn']}: {f['reason']}")
-                if f.get("status") == "proved" and f.get("smt"):
-                    no_z3_internal.append(f"{os.path.basename(p)}:{f['fn']}: smt proved with z3 disabled")
+                    no_z3_internal.append(f"{key(p)}:{f['fn']}: {f['reason']}")
+                if f.get("status") == "proved" and any(f.get(k) for k in ("smt", "symbolic", "inductive", "ordered")):
+                    how = next(k for k in ("smt", "symbolic", "inductive", "ordered") if f.get(k))
+                    no_z3_internal.append(f"{key(p)}:{f['fn']}: proved by '{how}' with z3 disabled "
+                                          "(only the bounded (domain ...) prover may prove without z3)")
     report["steps"]["prove_no_z3"] = {"internal": no_z3_internal}
     failures += [f"prove_no_z3: {r}" for r in no_z3_internal]
     # P0-1 hard assertions: the must-not-prove and completeness suites. prove_soundness may declare
@@ -154,7 +181,11 @@ def main(argv):
     if not ok_wf:
         failures.append(f"wrong_fails.axs: expected a clear wrong-code failure, got {j}")
 
-    # ToDo R10: the LLM report format is pinned by a committed snapshot of prove_soundness.axs
+    # ToDo R10: the LLM report format is pinned by a committed snapshot of prove_soundness.axs.
+    # Solver outcomes legitimately differ between z3 versions, so the snapshot holds one entry per
+    # z3 version: it is compared exactly when the running version has one; the report *format*
+    # (every refuted result names its obligation and line, every unbounded one its reason) is
+    # checked always. `--update-r10` records the running version's entry.
     rc, j = run(["python3", "axon.py", "prove", "examples/prove_soundness.axs"])
     live = {f["fn"]: {"status": f["status"], "obligation": f.get("obligation"),
                       "line": f.get("line"), "hint": f.get("hint"), "reason": f.get("reason")}
@@ -162,9 +193,33 @@ def main(argv):
     snap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "r10_snapshot.json")
     with open(snap_path) as fh:
         snap = json.load(fh)
-    drift = {k: (snap.get(k), live.get(k)) for k in set(snap) | set(live) if snap.get(k) != live.get(k)}
-    if drift:
-        failures.append(f"r10_snapshot.json drifted from the live prove report: {drift}")
+    zver = r10_z3_version()
+    fmt_bad = [k for k, v in live.items()
+               if (v["status"] == "refuted" and (not v["obligation"] or not isinstance(v["line"], int)))
+               or (v["status"] == "unbounded" and not v["reason"])]
+    if fmt_bad:
+        failures.append(f"r10: results without obligation/line (refuted) or reason (unbounded): {fmt_bad}")
+    if a.update_r10:
+        snap.setdefault("by_z3", {})[zver] = live
+        with open(snap_path, "w") as fh:
+            json.dump(snap, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+    pinned = snap.get("by_z3", {}).get(zver)
+    report["steps"]["r10_snapshot"] = {"z3": zver, "pinned_versions": sorted(snap.get("by_z3", {})),
+                                       "exact": pinned is not None, "format_failures": fmt_bad}
+    if pinned is not None:
+        # A result that depends on solver *time* (a timeout, or a counterexample search that ran out
+        # of attempts) may flip between unknown and refuted under machine load; it may never flip
+        # to "proved" (a proved non-helper fails the hard assertion above), so it is not drift.
+        def volatile(v):
+            return bool(v) and v.get("status") == "unbounded" and any(
+                t in (v.get("reason") or "") for t in ("timeout", "no replayable counterexample"))
+        drift = {k: (pinned.get(k), live.get(k)) for k in set(pinned) | set(live)
+                 if pinned.get(k) != live.get(k)
+                 and not ((volatile(pinned.get(k)) or volatile(live.get(k)))
+                          and pinned.get(k) and live.get(k))}
+        if drift:
+            failures.append(f"r10_snapshot.json[{zver}] drifted from the live prove report: {drift}")
     # G13 / ToDo R1: the construct->case coverage table must exist and every named case must
     # be present in prove_soundness.axs and not proved.
     cov = {"constructs": {}}
@@ -206,11 +261,23 @@ def main(argv):
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("prove_fuzz: " + (j.get("summary") if isinstance(j, dict) else "failed"))
 
+    # G12 / ToDo R7: no command may answer E_INTERNAL on any example. The `test`/`prove` outputs of
+    # steps 1-2 were scanned (an E_INTERNAL inside an expected-failure file would otherwise hide);
+    # here `check`, `render` and `rust` (transpile only, no cargo — so it runs in --quick too) must
+    # succeed or name a documented error code.
+    for p in examples():
+        for cmd in (["check", p], ["render", p]):
+            run_scan(["python3", "axon.py", *cmd], f"{cmd[0]} {key(p)}")
+        with tempfile.TemporaryDirectory() as d:
+            run_scan(["python3", "axon.py", "rust", p, d], f"rust {key(p)}")
+    report["steps"]["no_internal"] = {"commands": 5 * len(examples()), "internal": internal}
+    failures += [f"E_INTERNAL: {x}" for x in internal]
+
     # 3. hash
     hsh = {}
     for p in examples():
         rc, j = run(["python3", "axon.py", "hash", p])
-        hsh[os.path.basename(p)] = j.get("hashes", {})
+        hsh[key(p)] = j.get("hashes", {})
     report["steps"]["hash"] = {"per_file": hsh}
 
     # 4. adversarial
@@ -247,7 +314,7 @@ def main(argv):
         if not have_cargo:
             report["steps"]["difftest"]["skipped"] = "cargo is not in PATH"
         for p in difftest_list():
-            b = os.path.basename(p)
+            b = key(p)
             if not have_cargo:
                 report["steps"]["difftest"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
                 continue
@@ -266,7 +333,7 @@ def main(argv):
             if not have_cargo:  # ToDo R11: skip only the Rust steps, with a message — never a failure
                 report["steps"]["cargo_test"]["skipped"] = "cargo is not in PATH"
             for p in transpilable():
-                b = os.path.basename(p)
+                b = key(p)
                 if not have_cargo:
                     report["steps"]["cargo_test"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
                     continue
@@ -345,11 +412,11 @@ def run_baseline(rev):
         tests, prove, hsh = {}, {}, {}
         for p in examples():
             rc, j = run(["python3", "axon.py", "test", p], cwd=d)
-            tests[os.path.basename(p)] = {"ok": j.get("ok", False)}
+            tests[key(p)] = {"ok": j.get("ok", False)}
             rc, j = run(["python3", "axon.py", "prove", p], cwd=d)
-            prove[os.path.basename(p)] = j.get("summary", "parse error")
+            prove[key(p)] = j.get("summary", "parse error")
             rc, j = run(["python3", "axon.py", "hash", p], cwd=d)
-            hsh[os.path.basename(p)] = j.get("hashes", {})
+            hsh[key(p)] = j.get("hashes", {})
         subprocess.run(["git", "worktree", "remove", "--force", d], capture_output=True)
     return {"test": tests, "prove": prove, "hash": hsh}
 

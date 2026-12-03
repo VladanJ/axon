@@ -244,7 +244,8 @@ class Gen:
 def attack_template(rnd, params):
     """One of the six R1 shapes verbatim (parameter names adjusted) — the v0.66 backend falsely
     proved every one, so these are the negative control's guaranteed finds. Returns
-    (ret, body, op, e, requires) or None when the parameters do not fit."""
+    (ret, body, op, e, requires, helper) or None when the parameters do not fit; `helper` is
+    "restate" when the template needs the helper whose ensures restates its requires."""
     xs = next((n for n, t in params if t == ("List", "Int")), None)
     ni = next((n for n, t in params if t == "Int"), None)
     fl = next((n for n, t in params if t == "Float"), None)
@@ -253,15 +254,24 @@ def attack_template(rnd, params):
         fits.append(0)  # rec_arg
     if ni:
         fits += [1, 2, 3]  # with_div, let_before_loop, cond_loops
+        fits += [6, 7]  # guarded_call, if_call (review of v0.75: callee contracts assumed unguarded)
     if fl:
         fits += [4, 5]  # list_zero, nan_list2
     if not fits:
         return None
     kind = rnd.choice(fits)
+    if kind == 6:  # guarded_call: g(n) runs only when n is in g's domain; the else-branch is wrong
+        body = ["if", ["and", [">=", s(ni), -100], ["<=", s(ni), 100], ["=", ["g", s(ni)], s(ni)]],
+                0, s(ni)]
+        return "Int", body, ">=", 0, [], "restate"
+    if kind == 7:  # if_call: the call is in one branch of a value-level `if` inside a `let`
+        body = ["let", s("$t"), ["if", ["and", [">=", s(ni), -100], ["<=", s(ni), 100]],
+                                 ["-", ["g", s(ni)], s(ni)], s(ni)], s("$t")]
+        return "Int", body, ">=", 0, [], "restate"
     if kind == 0:  # rec_arg: the extra argument is poisoned, the step is the bare call
         body = ["if", ["=", ["len", s(xs)], 0], 0,
                 ["f", ["slice", s(xs), 1, ["len", s(xs)]], ["fdiv", s(ni), 0]]]
-        return "Int", body, "=", s("result"), []
+        return "Int", body, "=", s("result"), [], None
     if kind == 1:  # with_div
         i = "$i"
         body = ["loop", ["vars", [s(i), s("Int"), 0]],
@@ -271,7 +281,7 @@ def attack_template(rnd, params):
                 ["with", [s("$d"), ["fdiv", s(ni), ["-", s(i), s(i)]]]],
                 ["next", ["if", [">", s("$d"), 0], ["+", s(i), 1], ["+", s(i), 1]]],
                 ["result", s(i)]]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]]
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
     if kind == 2:  # let_before_loop
         i = "$i"
         body = ["let", s("$k"), ["fdiv", 100, s(ni)],
@@ -281,7 +291,7 @@ def attack_template(rnd, params):
                  ["until", ["not", ["<", s(i), s(ni)]]],
                  ["next", ["if", [">", s("$k"), 0], ["+", s(i), 1], ["+", s(i), 1]]],
                  ["result", s(i)]]]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]]
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
     if kind == 3:  # cond_loops
 
         def branch(v):
@@ -291,13 +301,13 @@ def attack_template(rnd, params):
                     ["until", ["not", ["<", s(v), s(ni)]]],
                     ["next", ["+", s(v), 1]], ["result", s(v)]]
         body = ["if", [">", ["fdiv", 100, s(ni)], -1], branch("$i"), branch("$j")]
-        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]]
+        return "Int", body, "=", s("result"), [[">=", s(ni), 0], ["<", s(ni), 1000]], None
     if kind == 4:  # list_zero: [x] == [neg(x)] holds for x = 0.0 in Python, `!result` is false
         body = ["=", ["list", s(fl)], ["list", ["neg", s(fl)]]]
-        return "Bool", body, "=", ["not", s("result")], [["=", s(fl), 0.0]]
+        return "Bool", body, "=", ["not", s("result")], [["=", s(fl), 0.0]], None
     # nan_list2: [x-x] == [x-x] is false for x = inf in Python (two distinct NaNs), `result` is false
     body = ["=", ["list", ["-", s(fl), s(fl)]], ["list", ["-", s(fl), s(fl)]]]
-    return "Bool", body, "=", s("result"), [["=", s(fl), s(fl)]]
+    return "Bool", body, "=", s("result"), [["=", s(fl), s(fl)]], None
 
 
 
@@ -320,10 +330,16 @@ def gen_fn(rnd, idx):
     for k in range(rnd.randint(1, 3)):
         params.append((chr(ord("a") + k), rnd.choice(pool)))
     g = Gen(rnd, params, ret, helper=rnd.random() < 0.3)
+    # The helper's ensures either only describes the result, or also restates the requires; the
+    # second shape leaks the callee's domain into the caller if a call's contract is assumed where
+    # the call does not run (the class the v0.75 review found), so both must be exercised.
+    restate = rnd.random() < 0.5
     fname = "f"
     tpl = attack_template(rnd, params)
     if tpl is not None and rnd.random() < 0.22:
-        ret, body, op, e, requires = tpl
+        ret, body, op, e, requires, need = tpl
+        if need == "restate":
+            g.helper, restate = True, True
     else:
         body, op, e, requires = gen_random(rnd, ret, params, g, fname)
     forms = [[s("module"), s("fuzz")]]
@@ -337,7 +353,9 @@ def gen_fn(rnd, idx):
     if g.helper:  # ToDo R5: a helper with a true contract, so `f` can call a proved function
         forms.append([s("fn"), s("g"), [s("params"), [s("x"), s("Int")]], [s("returns"), s("Int")],
                       [s("requires"), [">=", s("x"), -100], ["<=", s("x"), 100]],
-                      [s("ensures"), ["=", s("result"), s("x")]], [s("body"), s("x")]])
+                      [s("ensures"), ["=", s("result"), s("x")]] +
+                      ([[">=", s("x"), -100], ["<=", s("x"), 100]] if restate else []),
+                      [s("body"), s("x")]])
     src = "\n".join(render_form(f) for f in forms)
     return src, params, ret
 

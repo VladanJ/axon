@@ -3307,7 +3307,7 @@ def _smt_or_legacy(fn, mod, proved=None):
     for prover, how in ((symbolic_prove, "symbolic"), (inductive_prove, "inductive"),
                         (ordered_prove, "ordered")):
         s, c = prover(fn, mod)
-        if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c):
+        if s == "refuted" and c and axon_smt._replay_fails(fn, mod, c)[0]:  # (ok, err), not a bool
             return "refuted", c, how
     return "unbounded", axon_smt.Z3_REASON or "z3 not available", None
 

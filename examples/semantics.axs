@@ -163,3 +163,19 @@ requires b != 0
 // The surface operators pair C-style: `/` truncates (quot) and `%` is the truncating remainder
 // (rem); the floor pair is the `div`/`mod` builtins.
 test divmod_edges: ops_divmod(-7, 2) == [-3, -1, -4, 1] && ops_divmod(7, -2) == [-3, 1, -4, -1]
+// ---- (v0.76, review R.1) surface `/` by zero: the interpreter's error names the builtin `fdiv`;
+// the Rust backend named it `quot` (it compiled `/` to ax_quot/ax_uquot). The domains keep the
+// property tester away from 0; difftest ignores them, so its boundary values (0 for Int and for
+// U64) reach the division. ----
+fn idiv_raw(a: Int, b: Int) -> Int
+domain a in -1000..1000
+domain b in 1..1000
+{ a / b }
+
+fn udiv_raw(a: Int, b: Int) -> U64  // Int parameters: domains apply to Int only
+domain a in 0..1000
+domain b in 1..1000
+{ to_u64(a) / to_u64(b) }
+
+test idiv_zero fails E_REQUIRES: idiv_raw(1, 0)
+test udiv_zero fails E_REQUIRES: udiv_raw(1, 0)

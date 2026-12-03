@@ -4,6 +4,158 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.76: review of v0.67–v0.75 — call assumptions only where the call runs; the replay search works again (ToDo R.1)
+
+A reviewer re-ran R1–R11 and attacked the new code; ToDo.md section **R.1** lists all 14 findings
+(F1–F14), and the open tasks R12–R17. Fixed here:
+
+- **F1 (critical): a false "proved" through a callee contract.** v0.70's `call_val` assumed the
+  callee's `ensures` unconditionally, also behind `&&`/`||` short-circuit and in the untaken branch
+  of a value-level `if`. A callee whose `ensures` restates its `requires` leaked that range into
+  the caller and made the other branch vacuous. The assumption also discharged the callee's own
+  `requires` obligation.
+  - **The fix.** `SMT.guard` holds the conditions under which the current subterm is evaluated
+    (each `&&`/`||` operand is translated under the earlier ones, each `if` branch under its
+    condition). Every obligation becomes `guard ⟹ cond`. A call assumes
+    `guard ∧ requires(args) ⟹ ensures(args, r)`; for a fresh `r` and a callee proved total and
+    correct, that excludes no real state.
+  - **The evidence:** `python3 axon.py prove examples/prove_soundness.axs`:
+
+    | case | v0.75 | v0.76 |
+    |---|---|---|
+    | `guarded_call` (`if n >= -100 && n <= 100 && dom_id(n) == n { 0 } else { n }`, `ensures result >= 0`) | **proved** | refuted at `n = -101` |
+    | `if_call_leak` (`let t = if … { dom_id(n) - n } else { n }; t`) | **proved** | refuted |
+- **F2: the counterexample search was dead since v0.75.** `_replay_fails` returns `(ok, err)` since
+  v0.75, but `_solve_refute` (twice) and the no-z3 path of `_smt_or_legacy` still tested it as a
+  bool (a tuple is always truthy). The replay-and-block loop therefore accepted the first model,
+  and the final `_certify` replay turned a spurious first model into `unknown`. Without z3, the
+  hand-written provers' refutations were not replayed at all.
+  - **Fixed** (`[0]`); `_z3_body` also no longer stops at the first `unknown` path.
+  - Evidence (`prove examples/prove_soundness.axs`, z3 5.4.1): six cases were `unbounded:
+    counterexample did not fail on replay` on v0.75 and are refuted on v0.76: `half_f`,
+    `bad_float_neg`, `bad_float_cmp`, `bad_loop`, `bad_loop2`, and the new `then_call` (spurious
+    models in the then-branch, the real counterexample in the else-branch).
+  - Whole file: v0.75 6 proved (2 false), 41 refuted, 18 unbounded; v0.76 4 proved (the
+    declared helpers), 50 refuted, 11 unbounded.
+- **F3/F13: completeness.**
+  - Guarded obligations make `xs.len() > 0 && xs[0] == 1` and calls in one `if` branch provable.
+  - A function without `ensures` is now provable ("proved" = total under its requires), so its
+    callers no longer "rely on unproved" (the R5 requirement).
+  - `examples/prove_complete.axs` gains `first_is_one`, `head_or_zero`, `in_dom`,
+    `guarded_in_dom`, `safe_div`, `div_by_seven`: 35 proved, 1 unbounded (`opt_unwrap`, as
+    before). On v0.75: 30 proved, 6 unbounded. `first_is_one`, `head_or_zero` and
+    `guarded_in_dom` fail through F3; `safe_div` ("no ensures") and `div_by_seven` (relies on it)
+    fail through F13.
+  - Must-not case `div_nonneg` (no `ensures`, `b` may be 0): v0.75 unbounded ("no ensures"),
+    v0.76 refuted.
+- **F4: the z3 minimum stays 4.9.0, now for the real reason.** v0.68/v0.69 justified it with
+  `Int2BV`'s argument order, but 4.8.12 already has `(a, num_bits)`. The reviewer first lowered the
+  minimum to 4.8.12 on the strength of the prove suites. The fuzzer then hung at 0% CPU inside
+  `Solver.check()`.
+  - The query is trivial: `a` in i64 range, is `a + 100` out of range?
+    (`fn f(a: Int) -> Int ensures true { a + 100 }`).
+  - On z3 4.8.12 it deadlocks even with a timeout set, and also outside Axon (a 6-line z3py
+    script). It does not deadlock with bounds of 2³¹, or with `Then('simplify', 'smt')`.
+  - The cause is z3's `scoped_timer` (Z3Prover/z3#5371, fixed in 4.8.14; #5990 and #6102, fixed
+    in 4.9.0).
+  - On z3-solver 4.9.0.0 the same query returns `unknown` after the timeout (sound). Axon reports
+    `unbounded: solver timeout on an obligation`.
+  - On z3 4.9.0 the suites match 5.4.1 except one case: `prove_complete` 35/1,
+    `prove_modular` 18, `symbolic` 11, and `prove_soundness` 49 refuted, 12 unbounded, where
+    `bad_loop2` is `no replayable counterexample found`. `add100` is unbounded (timeout) instead
+    of refuted. The fuzzer finishes: `--seed 7 --count 400` 0 violations (28 s),
+    `--quick --seed 42` 0 violations.
+  - `Z3_MIN = (4, 9, 0)` with the reason in `axon_smt.py`, README and DESIGN.md §16.
+  - Note: z3-solver 4.9.0 needs `setuptools<70` (`pkg_resources`) on Python 3.12; without it,
+    `import z3` fails and Axon reports `z3 not installed`.
+- **F5: R10 snapshot per z3 version.** `tools/r10_snapshot.json` is now
+  `{"by_z3": {version: results}}`.
+  - The live report is compared exactly when the running version has an entry. The format
+    invariants (refuted → obligation and int line, unbounded → reason) are checked always.
+  - `--update-r10` records the running version.
+  - Timeout and "no replayable counterexample" outcomes are volatile and may flip under load;
+    a flip to "proved" still fails the hard assertion.
+  - The v0.75 entries (z3 4.13.3, recorded with F1/F2 present) were dropped. Pinned now:
+    `5.4.1` (recorded with `--update-r10` and compared exactly on the next full run).
+- **F6: gate gaps.**
+  - New step `no_internal`: `check`, `render` and `rust` on every example; it fails on
+    `E_INTERNAL`.
+  - `test`/`prove` output (also of expected-failure files) is scanned for `E_INTERNAL`/`Traceback`.
+  - `examples/modules_types/` is included.
+  - `prove_no_z3` fails on any proof by smt/symbolic/inductive/ordered.
+  - Per-file keys are paths relative to `examples/` (`stdlib/main.axs` vs
+    `modules_types/main.axs`).
+- **F7:** a constant overflow in a test (`fails E_OVERFLOW: 9223372036854775807 + 1`) made rustc
+  reject the crate (deny-by-default `arithmetic_overflow`). The prelude now allows
+  `arithmetic_overflow` and `unconditional_panic`.
+- **F14 (found by this version's gate): `x / 0` named a different builtin in Rust.** The
+  interpreter reports surface `/` by zero as `precondition of builtin 'fdiv' violated`, but the
+  Rust backend compiled Int/U64 `/` to `ax_quot`/`ax_uquot`, whose panic says `'quot'` (G9).
+  - This was pre-existing and never exercised. The new `div_nonneg` made difftest feed
+    `b = 0`, and the full gate failed: `difftest: prove_soundness.axs`, 10 mismatches, 9 in
+    `div_nonneg` and 1 in the old `rec_arg`, whose random inputs shifted.
+  - Now `/` compiles to `ax_idiv`/`ax_udiv`, which panic with `'fdiv'`.
+  - `examples/semantics.axs` gains `idiv_raw` and `udiv_raw` (domains keep the property tester
+    away from 0; difftest ignores domains) and two `fails E_REQUIRES` tests (36/36 unit tests).
+  - **Negative control:** `python3 tools/difftest.py examples/semantics.axs 50` with the old
+    mapping gives 10 mismatches (`idiv_raw`, `udiv_raw`); with the fix, 0 mismatches over 1,215
+    cases. `prove_soundness.axs`: 0 mismatches over 5,027 cases.
+- **G5:** all 709 function hashes of v0.75 are unchanged (`axon.py hash` on every example, the
+  v0.75 files with v0.76 code and v0.75 code). Added: 6 functions in `prove_complete.axs`, 6 in
+  `prove_soundness.axs`, 2 in `semantics.axs`.
+- **F9: the fuzzer could not find F1.** Its helper only had `ensures result == x`, and no
+  template put a call under `&&` or in one `if` branch.
+  - New templates `guarded_call` and `if_call`; the helper sometimes restates its `requires`.
+  - **Negative control (G4)**, `AXON_ROOT=/tmp/r75/head python3 tools/prove_fuzz.py --seed 7
+    --count 400` against v0.75 (z3 5.4.1):
+    - v0.75's own generator: 0 violations (177 checked).
+    - The new generator: **28 violations** (175 checked; e.g. `a = -101` through the guarded
+      helper).
+    - The same command on v0.76: **0 violations** (175 checked, 22 proved, 124 refuted,
+      29 unknown).
+  - **0 violations over ≥ 20,000 checked functions (R2):**
+    - `python3 tools/prove_fuzz.py --seed 3 --count 25000`: 0 violations, 0 errors (10,302
+      checked: 1,642 proved, 6,754 refuted, 1,906 unknown; 14,698 invalid; 877 s).
+    - `--seed 4 --count 25000`: 0 violations, 0 errors (10,256 checked: 1,539 proved, 6,767
+      refuted, 1,950 unknown; 14,744 invalid; 722 s).
+    - Total: 20,558 checked, z3 5.4.1.
+    - Also `--seed 1`/`--seed 2 --count 10000`: 0 violations (4,097 + 4,191 checked).
+- **F8/F10:** the baseline is refreshed (with the environment block), and the ToDo summary's
+  "10,000 fuzz cases" is corrected (v0.68 ran 20,000 generated / 8,193 checked).
+- **Gate (z3 5.4.1, Python 3.12, `python3 tools/check_all.py --json --update-r10`):** **OK: all steps green in 1370.4 s**
+  (`--baseline 15f6975`; the `environment.commit` field shows the parent because the run was on
+  the uncommitted v0.76 tree; Python 3.12.3, rustc/cargo 1.99.1). Per step:
+  - test 49/53 (expected failures: `binsearch_buggy.ax`, `buggy.ax`, `prove_soundness.axs`,
+    `wrong_fails.axs`).
+  - `no_internal`: 265 commands, 0 `E_INTERNAL`. `prove_no_z3`: clean.
+  - R10: exact on 5.4.1. `smt_coverage`: 33 constructs.
+  - Fuzzer `--quick --seed 42`: 0 violations over 210 checked.
+  - `prove_mutants`: 0 violations over 3,236 mutants. Replay: 50/50.
+  - `adversarial`: 80 symbolic proofs cross-checked, 0 violations.
+  - `pyoracle`: 0 mismatches.
+  - difftest: 50 files, 59,701 cases, 0 mismatches.
+  - cargo test: 52 crates; only the expected-failure crates fail.
+  - `modules_bad`/`generic_bad`: all cases as expected.
+
+  The first full run (before F14) failed only on `difftest: prove_soundness.axs`.
+
+  **Baseline diff vs v0.75:** test changes none.
+  - Hash changes: only added functions (see G5).
+  - Prove changes in `prove_complete`, `prove_soundness` and `semantics` (new functions; F1/F2/F3
+    above).
+  - Prove changes in `stbds` and `surface_more` (F13: requires-only functions are now analyzed):
+    - `bucket` and `twice` are now **proved** (total).
+    - `rotl`, `rotr`, `caesar` and `norm1` now name the unsupported construct instead of
+      "no ensures".
+- **Open (ToDo R.1, R12–R17):**
+  - R12: the full gate on 4.9.0 and on 4.13.x, with pinned snapshots.
+  - R13: a gate/prove watchdog against solver hangs.
+  - R14: guarded self-calls in induction; `depth_and`, `depth_if` and `depth_or` are true but
+    unbounded on v0.75 and v0.76.
+  - R15: `fails` as a contextual keyword.
+  - R16: the R7 message names the resolved type.
+  - R17: the fuzzer has 59% invalid functions and calls only in templates.
+
 ## v0.75: `prove` reports what failed and what to do; the gate is reproducible (ToDo R10, R11)
 
 - **R10 — every non-proved result names the problem and its fix.** A `refuted` entry now carries

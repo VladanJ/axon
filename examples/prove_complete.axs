@@ -1,7 +1,8 @@
 // Prover completeness suite (ToDo P0-1). Every contract here is TRUE (so `test` finds no
 // counterexample); `prove` should report as many as possible as "proved". The goal is to show what
 // the provers *can* prove and to guard against regressions in coverage. Since v0.63 the SMT backend
-// (z3) proves 29 of the 30; the Option/sum-type `match` still reports "unbounded" (honest gap).
+// (z3) proves 29 of the original 30 (the Option/sum-type `match` still reports "unbounded" — an honest
+// gap); the short-circuit cases at the end were added by the review of v0.75.
 module prove_complete
 
 // ---- linear integer arithmetic (symbolic_prove) ----
@@ -155,3 +156,35 @@ requires a >= -3000000000000000000 && a <= 3000000000000000000 &&
           c >= -3000000000000000000 && c <= 3000000000000000000
 ensures result == a + b + c
 { a + b + c }
+
+// ---- short-circuit guards (review of v0.75): an obligation or a callee's contract inside the
+// right operand of `&&`/`||` or a branch of a value-level `if` only has to hold when that operand
+// is evaluated. v0.75 required them unconditionally, so these true contracts were "unbounded". ----
+fn first_is_one(xs: List<Int>) -> Bool
+ensures result == (xs.len() > 0 && xs[0] == 1)
+{ xs.len() > 0 && xs[0] == 1 }
+
+fn head_or_zero(xs: List<Int>) -> Int
+ensures result == 0 || xs.len() > 0
+{ let t = if xs.len() > 0 { xs[0] } else { 0 }; t }
+
+fn in_dom(x: Int) -> Int
+requires x >= 0 && x <= 100
+ensures result == x
+{ x }
+
+fn guarded_in_dom(a: Int) -> Bool
+ensures result == (a >= 0 && a <= 100)
+{ a >= 0 && a <= 100 && in_dom(a) == a }
+
+// ---- a callee without `ensures` (ToDo R5): proved = total under its requires; its caller only has
+// to establish that requires ----
+fn safe_div(a: Int, b: Int) -> Int
+requires b != 0 && a > -1000 && a < 1000
+{ a / b }
+
+// proved = total: the call establishes safe_div's requires (7 != 0, a in range); nothing is
+// promised about the result, so no ensures could be proved here
+fn div_by_seven(a: Int) -> Int
+requires a > -1000 && a < 1000
+{ safe_div(a, 7) }

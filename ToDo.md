@@ -1,8 +1,9 @@
 # Axon ToDo — what would make Axon worth choosing over Python/Rust for LLM-driven development
 
-This file is a work order for an LLM implementer. It comes from four code reviews of v0.25–v0.66
+This file is a work order for an LLM implementer. It comes from five code reviews of v0.25–v0.75
 (see `CHANGELOG.md` v0.51, v0.57, v0.58 for what the first three found and fixed; section **R**
-below lists the open findings of the fourth). **Start with section R.** Each task has:
+lists the findings of the fourth, all done by v0.75; section **R.1** lists the findings of the fifth,
+mostly fixed by the reviewer in v0.76, and the open tasks R12–R17). **Start with section R.1.** Each task has:
 
 - **Why** — the concrete problem, with evidence from this repository.
 - **What** — the required behaviour (design freedom is allowed where noted).
@@ -36,6 +37,161 @@ These exist because each of them was violated before:
 | G12 | **No `E_INTERNAL`, ever.** Every command on every input either succeeds or reports a documented error code. A missing or too-old optional dependency (z3, cargo) degrades to `unknown` or a documented error. The gate checks this. | v0.64 made `prove` crash on 28 examples without z3; z3 4.8.12 crashes on `z3.Abs`; `axon.py rust` crashes on a program the checker accepts (R3, R7). |
 | G13 | **Soundness coverage is per construct, not per count.** Every construct a verifier translates needs at least one must-not-prove case, and a fuzzer explores combinations. | The 42-case must-not-prove suite had no recursive call with extra arguments, no `let`/`with` around a loop and no list equality: six false proofs (R1, R2). |
 | G14 | **A regression test must be able to fail.** Before relying on a test, show it fails on the old behaviour. When the behaviour is an error, use an expected-failure test (R8). | All 22 unit tests of `examples/semantics.axs` also pass on v0.63, which had no overflow checks (R8). |
+| G15 | **A version requirement names the failure it avoids**, with a reproducer, and is established by running the gate *and the fuzzer* on the versions it names. | v0.69 required z3 ≥ 4.9 because of a false claim about `Int2BV`. The reviewer then lowered it to 4.8.12 after running only the suites, but 4.8.12 deadlocks in z3's timer (R.1 F4). |
+| G16 | **When a function's return shape changes, update every caller in the same commit** (grep for the name) and add a test that fails if a caller still uses the old shape. | v0.75 made `_replay_fails` return `(ok, err)`; three callers kept testing it as a bool, a tuple is always truthy, and the counterexample search silently died (R.1 F2). |
+
+---
+
+## R.1 Review of v0.67–v0.75 (2026-12-03): findings, what v0.76 fixed, what is open — do R12–R17 first
+
+A reviewer re-ran the claims of v0.67–v0.75 (R1–R11) and attacked the new code. Much of it holds:
+- R3/R4 behave as specified with `AXON_NO_Z3=1`.
+- R6: imported generic types, same-named local/imported types and qualified constructors work;
+  difftest gives 200 cases, 0 mismatches.
+- R7 conflicts are detected, and the R8 codes pass in both backends.
+- No example produces `E_INTERNAL`.
+
+But **R5 (modular calls) reopened R1: the SMT backend again said "proved" for false contracts**
+(F1), and a v0.75 refactoring silently disabled the counterexample search (F2). The reviewer fixed
+F1–F10, F13 and F14 in **v0.76**; see `CHANGELOG.md` v0.76 for commands, before/after outputs and
+negative controls. **R12–R17 below are open.**
+
+### R.1.0 Findings (all reproduced; status after v0.76)
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| F1 | **critical** | `call_val` assumed a callee's `ensures` **unconditionally** (`call_assume`), also where the call is not evaluated: behind `&&`/`\|\|` short-circuit and in the untaken branch of a value-level `if`. A callee whose `ensures` restates its `requires` (`dom_id`: `requires -100 <= x <= 100`, `ensures result == x && -100 <= x <= 100`) leaked that range into the caller and made the other branch vacuous: `fn guarded_call(n: Int) -> Int ensures result >= 0 { if n >= -100 && n <= 100 && dom_id(n) == n { 0 } else { n } }` was **proved** (false for `n = -101`), as was `let t = if … { dom_id(n) - n } else { n }; t`. The assumption also discharged the callee's own `requires` obligation (circular). | **Fixed (v0.76).** `SMT.guard` holds the conditions under which the current subterm is evaluated (short-circuit operands, `if` branches); every obligation is `guard ⟹ cond`; a call assumes `guard ∧ requires(args) ⟹ ensures(args, r)` (always sound for a fresh `r` when the callee is proved total and correct). Cases `guarded_call`, `if_call_leak` in `prove_soundness.axs`. |
+| F2 | high | v0.75 changed `_replay_fails` to return `(ok, err)`, but three callers still used it as a bool (a tuple is always truthy): `_solve_refute` (twice) and the no-z3 path of `_smt_or_legacy`. In the z3 path, the replay-and-block search accepted the first model, so when that model was spurious no other model was tried. The final `_certify` replay masked this as `unknown`. Without z3, the hand-written provers' refutations were no longer replayed at all (G6 for refutations). | **Fixed (v0.76).** Six must-not cases were `unknown` ("counterexample did not fail on replay") on v0.75 and are refuted on v0.76: `half_f`, `bad_float_neg`, `bad_float_cmp`, `bad_loop`, `bad_loop2`, `then_call`. `_z3_body` also no longer stops at the first `unknown` path. |
+| F3 | medium | Obligations inside `&&`/`\|\|`/`if` were unguarded, so true idioms were unprovable: `xs.len() > 0 && xs[0] == 1`, `if b != 0 { a / b } else { 0 }` inside an expression. | **Fixed (v0.76)** by the same guard. `first_is_one`, `head_or_zero`, `guarded_in_dom`, `in_dom`, `safe_div`, `div_by_seven` in `prove_complete.axs` (v0.75: five of the six unbounded, through F3 or F13). |
+| F4 | medium | R3 asked to *determine* the minimum z3 by running the gate on 4.8.12 and on current PyPI. v0.69 instead chose 4.9.0 and justified it with a false claim: that `Int2BV`'s argument order differs before 4.9, when 4.8.12 already has `(a, num_bits)`. The reviewer first lowered the minimum to 4.8.12 (also wrong: only the suites had been run, not the fuzzer). The fuzzer then hung, and the cause is a z3 bug: z3 < 4.9.0 can **deadlock** in its `scoped_timer` (Z3Prover/z3#5371, #5990, #6102). On 4.8.12, `fn f(a: Int) -> Int ensures true { a + 100 }` hangs `prove` forever at 0% CPU, and the solver timeout cannot interrupt it. | **Fixed (v0.76).** The minimum stays 4.9.0, now with the real reason in `axon_smt.py`, README and DESIGN.md §16. On z3-solver 4.9.0.0 the reviewer ran the suites and the fuzzer: no hang; the query above answers `unknown` (timeout), and `bad_loop2` is unbounded instead of refuted. The full gate on 4.9.0 is R12. |
+| F5 | medium | The R10 snapshot pinned z3-4.13.3 outcomes, including the F1/F2-degraded ones, so the gate fails on any other z3 version. | **Fixed (v0.76).** The snapshot is keyed by z3 version (`{"by_z3": {version: results}}`): an exact comparison when the running version has an entry, format checks always, and `--update-r10` records an entry. Timeout and "no replayable counterexample" outcomes are volatile. Only `5.4.1` is pinned (R12). |
+| F6 | medium | Gate gaps: the R7 step "`rust` on every example, never `E_INTERNAL`" was missing; `E_INTERNAL` inside expected-failure files was invisible; `examples/modules_types/` was not run; `prove_no_z3` only flagged `smt` proofs; per-file keys were basenames (`stdlib/main.axs` and `modules_types/main.axs` collide). | **Fixed (v0.76).** New `no_internal` step (check/render/rust on every example), test/prove output scanned for `E_INTERNAL`/`Traceback`, `modules_types/` included, any proof by smt/symbolic/inductive/ordered fails `prove_no_z3`, keys are paths relative to `examples/`. |
+| F7 | medium | A constant overflow such as `test t fails E_OVERFLOW: 9223372036854775807 + 1` made the generated crate **fail to compile**: rustc's deny-by-default `arithmetic_overflow` lint. | **Fixed (v0.76).** The prelude allows `arithmetic_overflow` and `unconditional_panic`; the panic happens at run time as in the interpreter. |
+| F8 | low | `tools/check_all.baseline.json` was not refreshed: no environment block, still v0.66's 537.3 s. | **Fixed (v0.76)** (refreshed from the full v0.76 gate). |
+| F9 | high | The R2 fuzzer could not produce the F1 shape: its helper `g` only had `ensures result == x`, and no template put a call under `&&` or in one `if` branch. Run against v0.75 with seed 7 and 400 functions, the original generator found **0** violations. | **Fixed (v0.76).** Templates 6 (`guarded_call`) and 7 (`if_call`); the helper sometimes restates its `requires` in its `ensures`. Same seed against v0.75: **28 violations**; against v0.76: 0. |
+| F10 | low | The status summary says the fuzzer ran 10,000 cases. The CHANGELOG (v0.68) says 20,000 *generated* (8,193 checked); R2 asks for ≥ 20,000 functions. | **Fixed (v0.76)**: 0 violations over 20,558 checked functions (seeds 3 and 4, 25,000 generated each, z3 5.4.1); see CHANGELOG. |
+| F11 | low | `fails` became a reserved surface keyword (v0.73), so `module fails`, `let fails = …` and `fn fails(…)` no longer parse. | **Open → R15.** |
+| F12 | low | The R7 conflict message says `got ?` instead of the resolved type of the first use (e.g. `let r = Err(n)`, then `v + 1` and `v.len()`). | **Open → R16.** |
+| F13 | medium | R5 incomplete: `z3_prove` returned `unknown` for a function without `ensures` ("no ensures"). Such a function was never proved, so every caller was "relies on unproved". | **Fixed (v0.76).** Without `ensures`, "proved" means total under the requires. `div_nonneg` (b may be 0) is refuted, `safe_div` is proved, and `div_by_seven` is proved through it. |
+| F14 | medium | Found by the v0.76 gate: surface `/` by zero is `precondition of builtin 'fdiv'` in the interpreter but `'quot'` in Rust, because Int/U64 `/` compiled to `ax_quot`/`ax_uquot` (G9). No example ever divided by zero through `/`, so difftest never saw it. | **Fixed (v0.76).** `ax_idiv`/`ax_udiv`. `semantics.axs` `idiv_raw`/`udiv_raw` give 10 difftest mismatches with the old mapping and 0 with the fix. |
+
+### R12 (P0) — Run the gate on the z3 you use and on the minimum, and pin both snapshots
+
+**Why.** The reviewer ran three z3 versions:
+- z3 4.8.12: unusable (F4).
+- z3 5.4.1 (PyPI): the full gate is green and the snapshot is pinned.
+- z3 4.9.0, the documented minimum: only the suites and the fuzzer.
+
+Your environment had 4.13.3, where nothing has been run since v0.76.
+
+**How.**
+1. In a venv, run `pip install z3-solver==4.9.0.0`.
+2. Run `python3 tools/check_all.py --json --update-r10`.
+3. Repeat steps 1–2 with your usual z3 (4.13.x).
+4. If 4.9.0 fails or hangs anywhere, raise `Z3_MIN` to the oldest version that passes. Name the
+   failure in the comment next to `Z3_MIN` (G15).
+
+**Proof of done.**
+- `tools/r10_snapshot.json` has entries for `4.9.0`, your version and `5.4.1`.
+- The CHANGELOG quotes both gate summaries with their `environment` blocks.
+- `python3 tools/prove_fuzz.py --seed 7 --count 400` reports 0 violations on each version and
+  completes (a hang is a failure).
+
+### R13 (P1) — The prover must not hang when the solver hangs
+
+**Why.** F4 showed that a z3 bug can block `Solver.check()` uninterruptibly. Then `prove` hangs at
+0% CPU, and a gate step only times out after 3,600 s.
+
+**How.**
+- Give every gate step a timeout sized to its normal duration times about 5 (e.g. `prove` of one
+  file: 300 s; the quick fuzzer: 600 s already).
+- Report a timeout as a failure that names the command, not as a missing result.
+- Optional: in `axon.py prove`, a per-function wall-clock watchdog that reports
+  `unknown: solver did not return within Ns`. A thread calling `z3.main_ctx().interrupt()` is not
+  enough for a deadlock; a subprocess per function is.
+
+**Proof of done.**
+- With a fake z3 whose `check()` sleeps forever (monkeypatched in a test script), the gate fails
+  within its step timeout and names the file.
+
+### R14 (P1) — Guarded self-calls in structural induction
+
+**Why.** The F1 guard is used by `_z3_body` and `_z3_loop`, but not by `_z3_induct`. A
+self-call behind `&&`/`||` or in one branch of a value-level `if` is not handled by the induction
+at all. These three true contracts are all `unbounded` on v0.75 and on v0.76 (verified with z3
+5.4.1). The recursive `requires` (`k >= 1`) holds only where the call is evaluated:
+```
+fn depth_and(n: Int, k: Int) -> Int
+requires n >= 0 && k >= 1
+ensures result >= 0
+{ if n == 0 { 0 } else { if k >= 2 && depth_and(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+// -> unbounded: "relies on unproved depth_and" (the self-call in a condition goes the modular way)
+
+fn depth_if(n: Int, k: Int) -> Int
+requires n >= 0 && k >= 1
+ensures result >= 0 && result <= n
+{ if n == 0 { 0 } else { let t = if k >= 2 { depth_if(n - 1, k - 1) } else { 0 }; t + 1 } }
+// -> unbounded: "no replayable counterexample found" (no induction hypothesis for this call)
+
+fn depth_or(n: Int, k: Int) -> Int
+requires n >= 0 && k >= 1
+ensures result >= 0
+{ if n == 0 { 0 } else { if k < 2 || depth_or(n - 1, k - 1) >= 0 { 1 } else { 0 } } }
+```
+
+**How.** Handle self-calls in every expression position in `_z3_induct`. Register the
+argument/decrease obligations through `obligation()`, which applies the guard. Assume the
+induction hypothesis as `guard ∧ requires(args) ⟹ ensures(args, r)`, like F1; the decrease
+obligation is guarded too.
+
+**Proof of done.**
+- `depth_and`, `depth_if` and `depth_or` become proved (add them to `prove_complete.axs`).
+- Must-not cases (add them to `prove_soundness.axs`), never proved:
+  - `depth_and` calling `depth_and(n, k)` (no decrease, loops forever for `k >= 2`): unknown or
+    refuted;
+  - each of the three with `ensures result >= 1` (false at `n == 0`): refuted.
+- The fuzzer has a template with a self-call under `&&`. Its negative control against v0.76 must
+  produce 0 violations: v0.76 is incomplete here, not unsound, so this proves the template runs.
+
+### R15 (P2) — `fails` as a contextual keyword (F11)
+
+**How.**
+- `fails` is a keyword only directly after `test NAME`. Everywhere else it is an identifier.
+
+**Proof of done.**
+- A must-check file with `module fails`, `fn fails(x: Int) -> Int` and `let fails = 1` checks,
+  runs and transpiles.
+- `semantics.axs`'s expected-failure tests still pass in both backends.
+
+### R16 (P2) — The R7 conflict message names the resolved type (F12)
+
+**How.**
+- When an inference variable conflicts, print its type as fixed by the first use, together with
+  that use's line: "`v` is used as Int at line 7 and as List<…> at line 9".
+
+**Proof of done.**
+- The reviewer's probe (`let r = Err(n)`, then `v + 1` and `v.len()` in two `match`es) reports
+  both types and both lines.
+- A case in `tools/check_generic_bad.py` pins the message.
+
+### R17 (P1) — Fuzzer: fewer invalid functions, calls everywhere
+
+**Why.**
+- 59% of generated functions are discarded as invalid, which wastes about half of every run.
+- Calls appear only in a few templates.
+
+**How.**
+- Classify invalid functions by reason (print counts per reason) and fix the top reasons in the
+  generator.
+- Let the grammar generate calls to 1–3 helpers with random contract strength (exact, weaker,
+  restating requires, none) in every expression position: short-circuit operands, `if`
+  conditions and branches, `let` values, loop bodies and loop conditions.
+
+**Proof of done.**
+- Invalid share below 25%.
+- Against v0.75 (`git worktree add /tmp/v075 15f6975`), violations within 2,000 functions show
+  both F1 shapes.
+- 0 violations over ≥ 20,000 **checked** functions on HEAD (paste seed and counts).
 
 ---
 
@@ -717,7 +873,7 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 
 ---
 
-## Status summary — what is implemented and what is not (updated after v0.75)
+## Status summary — what is implemented and what is not (updated after v0.76)
 
 **Implemented** (each version ran the regression gate before its tag):
 
@@ -725,10 +881,10 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 |---|---|---|
 | Task 0 — the regression gate | v0.59 | `tools/check_all.py` with `--baseline`/`--quick`/`--json` |
 | P0-1 — SMT backend | v0.63 | `prove` over unbounded inputs via z3, replay-certified counterexamples |
-| R1 — six false proofs | v0.67 | obligation accounting with `unknown` on gap/no-term |
-| R2 — prover fuzzer | v0.68 | `tools/prove_fuzz.py`: 10,000 cases, 0 false proofs |
-| R3/R4 — no crashes, no lone hand-provers | v0.69 | z3-version checks, `PROVE_SKIP`/`Z3_DISABLED`, hand-written provers are cross-check only |
-| R5 — modular SMT calls | v0.70 | `prove_modular.axs` 18/18 proved; fuzzer with calls: 0 violations |
+| R1 — six false proofs | v0.67 | obligation accounting with `unknown` on gap/no-term; reopened by R5 (R.1 F1), fixed v0.76 |
+| R2 — prover fuzzer | v0.68 | `tools/prove_fuzz.py`: v0.68 ran 20,000 generated (8,193 checked) functions, but could not produce the F1 shape (R.1 F9); v0.76 templates find F1 in v0.75 (28 violations / 400) |
+| R3/R4 — no crashes, no lone hand-provers | v0.69 | z3-version checks, `PROVE_SKIP`/`Z3_DISABLED`, hand-written provers are cross-check only; z3 ≥ 4.9.0 because older z3 deadlocks (R.1 F4); replay gate restored v0.76 (R.1 F2) |
+| R5 — modular SMT calls | v0.70 | `prove_modular.axs` 18/18 proved; unsound until v0.76 (R.1 F1: guarded call assumptions), callees without `ensures` provable since v0.76 (R.1 F13) |
 | R6 — imported types, ctor clash | v0.71 | `modules_types/` (both `a.Circle` and `b.Circle`); content-hashed ctors; `modules_bad` 8/8 |
 | P0-2 — one semantics | v0.64 | i64 `Int` in both backends, `difftest` vs Rust |
 | R8 — expected-failure tests | v0.73 | 12 `fails E_*` tests, 34/34 in the interpreter and `cargo test` |
@@ -736,12 +892,16 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 | P1-4 part 1 — generic sum types | v0.66 | `Tree<T>`, `Result<T, E>`, `Box<T>` in checker/interpreter/hasher/Rust |
 | R7 — `?` is one unknown type | v0.72 | dual-location `E_TYPE`; 5 accept-cases check + transpile + `cargo test` |
 | R9 — work order, doc drift | v0.74 | CHANGELOG v0.64 G5 correction; DESIGN.md §16 current |
-| R10 — `prove` output for an LLM | v0.75 | obligation/line/error/fix-hint, pinned by `tools/r10_snapshot.json` |
-| R11 — reproducible gate | v0.75 | environment block; without cargo the Rust steps are skipped, never failed |
+| R10 — `prove` output for an LLM | v0.75 | obligation/line/error/fix-hint, pinned by `tools/r10_snapshot.json` (per z3 version since v0.76, R.1 F5) |
+| R11 — reproducible gate | v0.75 | environment block; without cargo the Rust steps are skipped, never failed; v0.76 adds `no_internal`, `modules_types/`, path keys (R.1 F6) |
 
 Supporting harnesses, all committed: must-not-prove suite (42 → 47 cases), completeness suite (30),
 contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversarial.py`, `pyoracle.py`,
 `difftest.py`, `check_modules_bad.py`, `check_generic_bad.py`, `equivtest.py`.
+
+**Open review tasks** (section R.1): R12 (gate on z3 4.9.0 and 4.13.x, pin snapshots), R13 (no hang
+when the solver hangs), R14 (guarded self-calls in induction), R15 (`fails` contextual keyword),
+R16 (R7 message names the resolved type), R17 (fuzzer: fewer invalid functions, calls everywhere).
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 

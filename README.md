@@ -165,8 +165,9 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   Rust; see RUST_BACKEND.md.
 - Contracts are verified by **property testing plus runtime checks**, and by **`prove`** in two ways:
   over an explicit `(domain ...)` by bounded exhaustive verification, and over unbounded inputs by
-  an **SMT backend** (`pip install "z3-solver>=4.9"`, optional; `apt install python3-z3` is 4.8.12
-  and is treated as missing — without z3, `prove` answers `unbounded` and only the bounded
+  an **SMT backend** (optional: `pip install "z3-solver>=4.9.0"`; an older z3, e.g. Ubuntu's
+  `python3-z3` 4.8.12, is treated as missing because its timer can deadlock — without z3, `prove`
+  answers `unbounded` and only the bounded
   `(domain ...)` prover can say "proved", and `AXON_NO_Z3=1` simulates that) that proves contracts
   for the Int/Bool/Str/List/U64/Float
   fragment, structural recursion (with termination), and `while` loops with `invariant`/`decreases`

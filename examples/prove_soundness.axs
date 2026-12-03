@@ -10,7 +10,7 @@
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
 // proved helpers (correct contracts, needed as callees by the R5 modular-call cases; the gate and
-// the adversarial tool ignore them): mod_inc mod_pos
+// the adversarial tool ignore them): mod_inc mod_pos dom_id dom_only
 module prove_soundness
 
 // ---- order theory (ordered_prove): three-valued evaluation ----
@@ -272,6 +272,43 @@ ensures result == 0
 fn mutual_b(n: Int) -> Int
 ensures result == 0
 { if n == 0 { 0 } else { mutual_a(n - 1) } }
+
+// ---- ToDo R.1 (review of v0.67-v0.75), F1: a callee's contract may only be assumed where the call is evaluated. v0.70
+// assumed it unconditionally — even behind `&&`/`||` short-circuit and in the untaken branch of a
+// value-level `if` — so a callee whose ensures restates its requires leaked that requires into the
+// caller and made the other branch vacuous. Both were falsely "proved" by v0.70-v0.75.
+fn dom_id(x: Int) -> Int
+requires x >= -100 && x <= 100
+ensures result == x && x >= -100 && x <= 100
+{ x }
+
+// R.1 F1a: the call is behind `&&`; for n < -100 the else-branch returns n < 0
+fn guarded_call(n: Int) -> Int
+ensures result >= 0
+{ if n >= -100 && n <= 100 && dom_id(n) == n { 0 } else { n } }
+
+// R.1 F1b: the call is in one branch of a value-level `if` inside a `let`
+fn if_call_leak(n: Int) -> Int
+ensures result >= 0
+{ let t = if n >= -100 && n <= 100 { dom_id(n) - n } else { n }; t }
+
+// R.1 F2: the callee's ensures says nothing about its result, so the then-branch only has spurious
+// counterexamples; the real one is in the else-branch. v0.75 answered unknown (its replay-and-block
+// search was dead — `_replay_fails` returns a tuple since v0.75 — and it stopped at the first path).
+fn dom_only(x: Int) -> Int
+requires x >= -100 && x <= 100
+ensures x >= -100 && x <= 100
+{ 0 }
+
+fn then_call(n: Int) -> Int
+ensures result >= -100
+{ if n >= -100 && n <= 100 { dom_only(n) } else { n } }
+
+// R.1 F13: a function without `ensures` is "proved" only when it is total under its requires (the R5
+// rule for callers of such functions); b >= 0 still admits b = 0
+fn div_nonneg(a: Int, b: Int) -> Int
+requires b >= 0 && a > -1000 && a < 1000
+{ a / b }
 
 // ---- ToDo R1 (v0.67): obligation accounting — every construct the SMT backend translates must
 // have a must-not-prove case. These eight were falsely "proved" by v0.66 (the obligation was

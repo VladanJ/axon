@@ -30,6 +30,10 @@
     "equality on List<Float> with a computed NaN": "nan_list2",
     "string literal at/above U+20000 (SMT-LIB range)": "max_char",
     "ensures evaluation obligations": "bad_len",
-    "unsupported construct -> honest unknown": "bad_opt"
+    "unsupported construct -> honest unknown": "bad_opt",
+    "call behind && / || (callee contract under the short-circuit guard)": "guarded_call",
+    "call in a value-level if branch (callee contract under the branch guard)": "if_call_leak",
+    "refutation on a later path after an unknown path": "then_call",
+    "function without ensures (proved = total)": "div_nonneg"
   }
 }

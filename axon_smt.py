@@ -33,26 +33,30 @@ except ImportError:
 
 Z3_VERSION = None
 Z3_REASON = None
+Z3_MIN = (4, 9, 0)  # the first z3 without the scoped_timer deadlocks (see below)
 if z3 is not None and os.environ.get("AXON_NO_Z3"):
     z3 = None
     Z3_REASON = "disabled by AXON_NO_Z3"
 elif z3 is not None:
-    # z3 4.8.12 (Ubuntu 24.04's python3-z3) lacks the API this backend needs (e.g. Int2BV's new
-    # argument order); below the minimum, behave as if z3 were missing instead of crashing (ToDo R3)
+    # Below 4.9.0, behave as if z3 were missing (ToDo R3). z3 < 4.9.0 can deadlock in its
+    # scoped_timer (Z3Prover/z3#5371, fixed in 4.8.14; #5990 and #6102, fixed in 4.9.0): on
+    # 4.8.12 (Ubuntu's `python3-z3`) `fn f(a: Int) -> Int ensures true { a + 100 }` hangs
+    # `prove` forever at 0% CPU, and the solver timeout cannot interrupt it. The API is not
+    # the problem: 4.8.12 works through `_abs` and `_int2bv` below.
     try:
         Z3_VERSION = tuple(int(x) for x in z3.get_version_string().split(".")[:3])
     except Exception:
         Z3_VERSION = None
-    if Z3_VERSION is not None and Z3_VERSION < (4, 9, 0):
-        Z3_REASON = f"z3 {z3.get_version_string()} too old (need >= 4.9.0)"
+    if Z3_VERSION is not None and Z3_VERSION < Z3_MIN:
+        Z3_REASON = f"z3 {z3.get_version_string()} too old (need >= {'.'.join(map(str, Z3_MIN))})"
         z3 = None
 else:
     Z3_REASON = Z3_REASON or "z3 not installed"
 
 if z3 is not None:
     import inspect
-    # z3py >= 4.9 changed Int2BV's argument order from (num_bits, a) to (a, num_bits);
-    # detect it once so the SMT backend works on both (ToDo R3/R2).
+    # Int2BV takes (a, num_bits) in every z3py seen so far (4.8.12, 4.13.3, 5.4.1); the
+    # signature check guards against a binding with the reverse order (ToDo R3/R2).
     _INT2BV_NEW = "num_bits" in str(inspect.signature(z3.Int2BV))
 
     def _int2bv(a, n):
@@ -89,6 +93,18 @@ class SMT:
         self.proved = set()   # (ToDo R5) functions already proved — their contracts may be assumed
         self.call_assume = []  # (ToDo R5) ensures of proved callees, per call site, per path
         self.last_fail = None  # (ToDo R10) the obligation dict that refuted, for the report
+        # Evaluation guard: the conditions under which the sub-expression being translated is
+        # actually evaluated (`&&`/`||` short-circuit, the branches of a value-level `if`). Every
+        # obligation and every callee assumption created inside is conditional on it.
+        self.guard = []
+
+    def guarded(self, cond, f):
+        """Translate `f()` with `cond` added to the evaluation guard."""
+        self.guard.append(cond)
+        try:
+            return f()
+        finally:
+            self.guard.pop()
 
     def fresh(self, sort, tag):
         self.names += 1
@@ -96,7 +112,10 @@ class SMT:
 
     def obligation(self, cond, what):
         """Register a precondition obligation (ToDo R1): it must be discharged by a `_verify` call
-        before the function may be reported proved. `what` names the source construct."""
+        before the function may be reported proved. `what` names the source construct.
+        Inside a guarded sub-expression the obligation only has to hold when the guard does."""
+        if self.guard:
+            cond = z3.Implies(z3.And(*self.guard), cond)
         self.obl.append({"cond": cond, "what": what, "discharged": False})
         return self.obl[-1]
 
@@ -163,12 +182,19 @@ class SMT:
         if isinstance(e, A.Sym): return self.env.get(str(e))
         if not isinstance(e, list) or not e: return None
         h = e[0]
-        if h == "and":
-            vs = [self.bool(x) for x in e[1:]]
-            return z3.And(*vs) if vs and all(v is not None for v in vs) else (None if any(v is None for v in vs) else z3.BoolVal(True))
-        if h == "or":
-            vs = [self.bool(x) for x in e[1:]]
-            return z3.Or(*vs) if vs and all(v is not None for v in vs) else (None if any(v is None for v in vs) else z3.BoolVal(False))
+        if h in ("and", "or"):
+            # short-circuit, like the interpreter: operand k is evaluated only when the earlier
+            # operands are all true (`and`) / all false (`or`)
+            vs = []
+            for x in e[1:]:
+                prior = vs if h == "and" else [z3.Not(v) for v in vs]
+                v = self.guarded(z3.And(*prior), lambda x=x: self.bool(x)) if prior else self.bool(x)
+                if v is None:
+                    return None
+                vs.append(v)
+            if not vs:
+                return z3.BoolVal(h == "and")
+            return z3.And(*vs) if h == "and" else z3.Or(*vs)
         if h == "not" and len(e) == 2:
             v = self.bool(e[1]); return z3.Not(v) if v is not None else None
         if h in CMP and len(e) == 3:
@@ -190,8 +216,10 @@ class SMT:
                 return a != b
             return self._cmp(h, a, b)
         if h == "if" and len(e) == 4:
-            c = self.bool(e[1]); a = self.bool(e[2]); b = self.bool(e[3])
-            return z3.If(c, a, b) if c is not None and a is not None and b is not None else None
+            c = self.bool(e[1])
+            if c is None: return None
+            a = self.guarded(c, lambda: self.bool(e[2])); b = self.guarded(z3.Not(c), lambda: self.bool(e[3]))
+            return z3.If(c, a, b) if a is not None and b is not None else None
         return None
 
     def val(self, e):
@@ -204,8 +232,10 @@ class SMT:
         if not isinstance(e, list) or not e: return None
         h = e[0]
         if h == "if" and len(e) == 4:
-            c = self.bool(e[1]); a = self.val(e[2]); b = self.val(e[3])
-            return z3.If(c, a, b) if c is not None and a is not None and b is not None else None
+            c = self.bool(e[1])
+            if c is None: return None
+            a = self.guarded(c, lambda: self.val(e[2])); b = self.guarded(z3.Not(c), lambda: self.val(e[3]))
+            return z3.If(c, a, b) if a is not None and b is not None else None
         if h == "let" and len(e) == 4:
             v = self.val(e[2])
             if v is None: return None
@@ -358,35 +388,50 @@ class SMT:
         saved = dict(self.env)
         for (n, _), v in zip(callee.params, avs):
             self.env[n] = v
-        ok = True
+        ok, reqs = True, []
         for r in callee.requires:
             rz = self.bool(r)
             if rz is None:
                 ok = False
                 break
+            reqs.append(rz)
             self.obligation(rz, f"{h}: requires")
         self.env.clear(); self.env.update(saved)
         if not ok:
             self.unsupported = f"unsupported callee requires of {h}"
             return None
         r = self.fresh(ret_s, f"call.{h}")
-        if ret_s == z3.IntSort():
-            self.call_assume.append(z3.And(I64_LO <= r, r <= I64_HI))
+        facts = [z3.And(I64_LO <= r, r <= I64_HI)] if ret_s == z3.IntSort() else []
         if callee.ensures:
             saved = dict(self.env)
             for (n, _), v in zip(callee.params, avs):
                 self.env[n] = v
             self.env["result"] = r
+            # The callee's own proof verified that evaluating its ensures cannot fail whenever its
+            # requires holds, and the caller proves that requires (the obligations above), so the
+            # obligations of re-translating the ensures here are discharged by the callee's proof.
+            obl_ens = len(self.obl)
             for en in callee.ensures:
                 enz = self.bool(en)
                 if enz is None:
                     ok = False
                     break
-                self.call_assume.append(enz)
+                facts.append(enz)
+            for o in self.obl[obl_ens:]:
+                o["discharged"] = True
+                o["what"] += f" (discharged by the proof of {h})"
+            del self.obl[obl_ens:]
             self.env.clear(); self.env.update(saved)
             if not ok:
                 self.unsupported = f"unsupported callee ensures of {h}"
                 return None
+        if facts:
+            # Assume the contract only where the call is evaluated (the guard) and its requires
+            # holds: `r` is fresh and the callee is proved total and correct, so for every value of
+            # the other variables some `r` satisfies this — the assumption excludes no real state.
+            # Assuming the bare ensures would let it constrain the caller where the call never runs
+            # (`a >= 0 && g(a) == 0`) and discharge the callee's own requires (circular).
+            self.call_assume.append(z3.Implies(z3.And(*self.guard, *reqs), z3.And(*facts)))
         return r
 
     def _trunc(self, a, b):
@@ -671,7 +716,7 @@ def _solve_refute(smt, conds, timeout):
             valid = z3.is_true(m.eval(z3.And(*conds), model_completion=True))
         except Exception:
             valid = False
-        if valid and cex and _replay_fails(smt.fn, smt.mod, cex):
+        if valid and cex and _replay_fails(smt.fn, smt.mod, cex)[0]:  # (ok, err) since v0.75
             return "refuted", cex
         block = _block_clause(smt, m)
         if not block:
@@ -690,7 +735,7 @@ def _solve_refute(smt, conds, timeout):
             elif z3.is_bv(v): o.minimize(z3.BV2Int(v, is_signed=False))
         if o.check() == z3.sat:
             cex = _cex(smt, o.model())
-            if cex and _replay_fails(smt.fn, smt.mod, cex):
+            if cex and _replay_fails(smt.fn, smt.mod, cex)[0]:
                 return "refuted", cex
     except Exception:
         pass
@@ -740,8 +785,10 @@ def z3_prove(fn, mod, timeout=5, proved=None):
     smt = SMT(fn, mod)
     smt.proved = set(proved or ())
     ret = A.subst(smt.inst, fn.ret)
-    if ret not in ("Int", "Bool", "Str", "U64", "Float") or not fn.ensures:
-        return "unknown", "unsupported return type or no ensures"
+    if ret not in ("Int", "Bool", "Str", "U64", "Float"):
+        return "unknown", "unsupported return type"
+    # No `ensures` is fine (ToDo R5): "proved" then means total — every obligation holds under the
+    # requires — and a caller may assume nothing about the result but the callee's requires.
     if smt.vars() is None:
         return "unknown", smt.unsupported
     if A._self_calls(fn.body, fn.name, []):
@@ -770,6 +817,10 @@ def _z3_body(fn, mod, smt, timeout):
     if len(smt.obl) > obl0:
         return "unknown", "partial operation in requires"
     reqz = z3.And(*req) if req else z3.BoolVal(True)
+    # A path that is merely `unknown` (e.g. its only counterexamples are spurious because a callee's
+    # contract is weak) must not hide a real refutation on a later path: remember the first unknown
+    # and keep going; a refutation anywhere wins, otherwise the function is unknown.
+    first_unknown = None
     for steps, res_expr in smt._paths(fn.body):
         # every path condition's obligations are verified under its own prefix (ToDo R1)
         pc, pc_assume = [], []
@@ -782,9 +833,16 @@ def _z3_body(fn, mod, smt, timeout):
             st, cex = _verify(smt, [reqz, *pc], smt.obl[obl_c:], [], timeout,
                               assume=[*pc_assume, *smt.call_assume[as_c:]])
             if st != "proved":
-                return st, cex
+                break
             pc.append(cz if pol else z3.Not(cz))
             pc_assume += smt.call_assume[as_c:]
+        else:
+            st = "proved"
+        if st == "refuted":
+            return st, cex
+        if st != "proved":
+            first_unknown = first_unknown or (st, cex)
+            continue
         # peel `let` bindings off the result expression (loops live under them)
         lets, core = [], res_expr
         while isinstance(core, list) and core and core[0] == "let" and len(core) == 4:
@@ -792,8 +850,10 @@ def _z3_body(fn, mod, smt, timeout):
         if isinstance(core, list) and core and core[0] == "loop":
             st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc],
                                assume=pc_assume)
-            if st != "proved":
+            if st == "refuted":
                 return st, cex
+            if st != "proved":
+                first_unknown = first_unknown or (st, cex)
             continue
         obl1 = len(smt.obl)
         as1 = len(smt.call_assume)
@@ -816,9 +876,11 @@ def _z3_body(fn, mod, smt, timeout):
             return "unknown", smt.unsupported or "unsupported ensures"
         status, cex = _verify(smt, [reqz, *pc], obls + ens_obls, ens, timeout,
                               assume=[*pc_assume, *assumes, *ens_assume])
-        if status != "proved":
+        if status == "refuted":
             return status, cex
-    return "proved", None
+        if status != "proved":
+            first_unknown = first_unknown or (status, cex)
+    return first_unknown or ("proved", None)
 
 
 def _decrease(fn, cond, step):

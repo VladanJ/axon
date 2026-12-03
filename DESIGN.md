@@ -249,8 +249,9 @@ When `z3` is installed and a function has no `(domain ...)`, `prove` trusts only
 "proved": the hand-written provers (`symbolic_prove`, `inductive_prove`, `ordered_prove`) may only
 **refute** (a concrete counterexample, confirmed by replaying it in the interpreter) and **may never
 be the only reason for "proved"** (ground rules G6, R4). **Requirements (R3):** `pip install
-"z3-solver>=4.9"` (Ubuntu's `apt install python3-z3` is 4.8.12, which lacks the API the backend
-needs — it is detected at import and treated as missing). Without z3, `prove` answers `unbounded`
+"z3-solver>=4.9.0"`. Anything older is detected at import and treated as missing: z3 < 4.9.0 can
+deadlock in its `scoped_timer` (Z3Prover/z3#5990), so on Ubuntu's `python3-z3` 4.8.12 even
+`fn f(a: Int) -> Int ensures true { a + 100 }` hangs `prove` forever. Without z3, `prove` answers `unbounded`
 (reason `z3 not installed` / the version) for every function without a `(domain ...)`; the bounded
 exhaustive prover over `(domain ...)` remains the only prover that can say "proved", and an SMT
 crash is reported as `unknown` with an `internal: smt error: …` reason (the gate fails on it) —
