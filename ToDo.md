@@ -714,3 +714,41 @@ python3 tools/replay_refutations.py             # every "refuted" counterexample
 python3 tools/check_modules_bad.py              # negative module suite
 python3 tools/check_generic_bad.py              # negative generic-type suite + rename/hash check
 ```
+
+---
+
+## Status summary — what is implemented and what is not (updated after v0.75)
+
+**Implemented** (each version ran the regression gate before its tag):
+
+| What | Version | Key proof |
+|---|---|---|
+| Task 0 — the regression gate | v0.59 | `tools/check_all.py` with `--baseline`/`--quick`/`--json` |
+| P0-1 — SMT backend | v0.63 | `prove` over unbounded inputs via z3, replay-certified counterexamples |
+| R1 — six false proofs | v0.67 | obligation accounting with `unknown` on gap/no-term |
+| R2 — prover fuzzer | v0.68 | `tools/prove_fuzz.py`: 10,000 cases, 0 false proofs |
+| R3/R4 — no crashes, no lone hand-provers | v0.69 | z3-version checks, `PROVE_SKIP`/`Z3_DISABLED`, hand-written provers are cross-check only |
+| R5 — modular SMT calls | v0.70 | `prove_modular.axs` 18/18 proved; fuzzer with calls: 0 violations |
+| R6 — imported types, ctor clash | v0.71 | `modules_types/` (both `a.Circle` and `b.Circle`); content-hashed ctors; `modules_bad` 8/8 |
+| P0-2 — one semantics | v0.64 | i64 `Int` in both backends, `difftest` vs Rust |
+| R8 — expected-failure tests | v0.73 | 12 `fails E_*` tests, 34/34 in the interpreter and `cargo test` |
+| P1-3 — modules: functions | v0.65 | imports, qualified names, module graphs in every command |
+| P1-4 part 1 — generic sum types | v0.66 | `Tree<T>`, `Result<T, E>`, `Box<T>` in checker/interpreter/hasher/Rust |
+| R7 — `?` is one unknown type | v0.72 | dual-location `E_TYPE`; 5 accept-cases check + transpile + `cargo test` |
+| R9 — work order, doc drift | v0.74 | CHANGELOG v0.64 G5 correction; DESIGN.md §16 current |
+| R10 — `prove` output for an LLM | v0.75 | obligation/line/error/fix-hint, pinned by `tools/r10_snapshot.json` |
+| R11 — reproducible gate | v0.75 | environment block; without cargo the Rust steps are skipped, never failed |
+
+Supporting harnesses, all committed: must-not-prove suite (42 → 47 cases), completeness suite (30),
+contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversarial.py`, `pyoracle.py`,
+`difftest.py`, `check_modules_bad.py`, `check_generic_bad.py`, `equivtest.py`.
+
+**Not implemented yet** (pre-existing roadmap, none of them review findings):
+
+- **P1-4 part 2** — function types and values: `Fn(Int, Int) -> Int`, lambdas as values.
+- **P1-4 part 3** — explicit constraints instead of the hard-coded inferred `Comparable`.
+- **P2-5** — performance: tail calls, persistent interpreter vectors, Rust string append, `_flat`;
+  `tools/difftest.py examples/toolkit.axs` does not finish in 10 minutes.
+- **P2-6** — FFI that works in both backends (`extern`, `ctypes` in the interpreter).
+- **P3-7** — fluency for LLMs (surface as the only syntax, no `__N` suffixes, `AXON_FOR_LLMS.md`,
+  targeted `W_NAMED_REQUIRED`).
