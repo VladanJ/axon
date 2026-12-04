@@ -221,9 +221,16 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
 
 ## Does it work? (measured)
 
-A controlled benchmark ([BENCHMARK.md](./BENCHMARK.md)) had the same model solve 19 logic-heavy tasks in plain
-Rust, Rust with proptest/clippy/cargo-mutants, and Axon. Every setup passed **100%** of 2,776 hidden test cases,
-and those tests reject 92% of realistic mutants. Plain Rust was the cheapest; Axon cost about 2× the tokens. On
-small, well-specified tasks Axon brings no measurable benefit. A later round (v0.84) gave a fresh model only the
-2,800-token cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md): it passed all 1,078 hidden cases with 15% more
-code than Rust. Axon's remaining case is maintenance at scale, which is not yet measured.
+A controlled benchmark ([BENCHMARK.md](./BENCHMARK.md)) had the same model solve 19 logic-heavy tasks (2,776 hidden
+test cases) in plain Rust, in Rust with proptest/clippy/cargo-mutants, and in Axon.
+
+- **Correctness:** every setup passed **100%** of the hidden cases. The tests are not weak: single-point mutants of
+  the round-2 Rust solutions were rejected 34 of 37 times (92%).
+- **Cost:** in the original S-expression syntax Axon took about 2× Rust's implementation tokens. In the surface
+  syntax (v0.8+) the gap shrank to 9–15%: 3,638 (v0.9) and 3,842 (v0.83) tokens against Rust's 3,332 on the same
+  7 tasks. Plain Rust still needed the fewest tool runs (8, against 11–14).
+- **Learnability:** a fresh model given only the 2,412-token cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md)
+  (no other docs, no examples) passed all 1,078 hidden cases of round 2 (v0.83, "round 2d").
+- **What it does not show:** on small, well-specified tasks the model made essentially no bugs in any setup, so
+  verification had nothing to catch; Axon brings no measurable benefit there. Its remaining case is maintenance
+  at scale (large codebases, refactoring, evolving specs), which is not yet measured.

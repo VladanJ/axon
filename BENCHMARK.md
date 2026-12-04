@@ -199,7 +199,9 @@ Being limited to the cheat sheet was an instruction, not a sandbox.
    realistic bugs (92% mutant kill rate). Plain Rust needed one `cargo test` per task in most cases. On such tasks,
    **verification, whether Axon or Rust tooling, cannot reduce bugs, because there are none to reduce.** It is
    pure cost.
-2. **Axon cost the most:** about 2× the implementation tokens of Rust in both rounds, and the most tool runs.
+2. **Axon cost the most:** about 2× the implementation tokens of Rust in both rounds in the core S-expression
+   syntax, and the most tool runs. With the surface syntax (rounds 2b–2d) the token gap fell to 9–15% and the tool
+   runs to 11–14 (Rust: 8).
    Part of this is learning a language never seen before, which the "trained on Axon" scenario would remove. Part
    is inherent: contracts, invariants, measures, and the lack of a standard library. Round 2 was cheaper for Axon
    than round 1 (2.6 min of tool activity and 21 runs, vs 47 runs), which suggests the learning cost shrinks fast.
