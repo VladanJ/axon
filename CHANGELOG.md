@@ -4,6 +4,38 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.87: String mode in compiled Rust — linear string building (ToDo P2-5, part)
+
+- **String mode** (`axon_rust.py`: `str_friendly`, `emit_string`, `stringable`), like the Vec
+  mode for lists. A Str loop variable that is only appended to (`s + x`, `concat(s, x)`, under
+  `if`, and through the `let` chains the surface translator produces for several appends per
+  iteration) and otherwise only borrowed (`len`/`get`/`slice`) is a `String` inside the loop.
+  Each append is a `push_str` on the moved `String`. It becomes an `Rc<str>` once when it leaves
+  the loop (or for contract-only clauses).
+- **`bench/perf.py` `str_append`, compiled Rust** (Rust n raised to 200,000):
+
+  | | t(n), n = 200,000 | t(4n) | ratio |
+  |---|---|---|---|
+  | v0.86 (`ax_concat` copies) | 1.675 s | 38.746 s | 23.13 |
+  | v0.87 (String mode) | 0.0027 s | 0.0103 s | **3.81** |
+
+  All other Rust patterns are unchanged: `list_push` 4.03, `list_concat` 4.08, `cond_push` 3.63,
+  `set_loop` 2.56.
+- **Correctness:** `examples/inplace.axs` gains `repeat_ab`, `digits` and `wrap` (String mode; `wrap`
+  appends up to three times per iteration through `if`s), plus `str_alias` (`t = s` keeps the old
+  value) and `str_double` (`s + s`), which correctly stay `Rc<str>`.
+  - `cargo test` 20/20; difftest 1,042 cases, 0 mismatches.
+  - The generated crate declares exactly three `let mut …: String` loop variables (`s__1`,
+    `s__3`, `out__3`).
+  - An invariant that reads the String-mode variable (`s.len() == 2 * i`) compiles and is checked
+    under `cargo test --features contracts`, including an expected `E_INVARIANT` failure.
+  - Among the existing examples, `strings.ax` (2 loops) and `surface_more.axs` (3) now use String
+    mode: `cargo test` passes, difftest 500 and 350 cases, 0 mismatches.
+- RUST_BACKEND.md has a String mode section; SPEC §6 mentions it.
+- **Full gate (local, z3 5.4.1): OK: all steps green in 1440.2 s.** difftest 65,571 cases, 0
+  mismatches; `cargo test` 58/60 (the 2 documented expected-failure files); `hang_guard` OK.
+  The interpreter and the hashes are unchanged in this version.
+
 ## v0.86: in-place list updates in the interpreter (ToDo P2-5, part); R.2 F25 (typed `[]` crashed the SMT)
 
 - **Interpreter `push`/`set`/`+`/`cat` run in place when the old list can never be seen again.**

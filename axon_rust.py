@@ -509,6 +509,23 @@ def vec_friendly(name, e):
     return h == "loop"
 
 
+def str_friendly(name, e):
+    """ToDo P2-5: True if e computes the next value of Str variable `name` by appending to it
+    (`name + x`, `concat(name, x)`, under `if` or `(let t ... t)`), so it can stay a growable String."""
+    if isinstance(e, Sym): return e == name
+    if not isinstance(e, list) or not e: return False
+    h = e[0]
+    if h in ("+", "concat") and len(e) >= 3: return str_friendly(name, e[1])
+    if h == "if": return str_friendly(name, e[2]) and str_friendly(name, e[3])
+    if h == "let" and len(e) == 4 and e[3] == e[1]: return str_friendly(name, e[2])
+    if h == "let" and len(e) == 4:  # several appends in one iteration: (let t (+ name x) (+ t y))
+        if (str_friendly(name, e[2]) and uses(name, e[2]) == 1 and not uses(name, e[3])
+                and str_friendly(e[1], e[3]) and uses(e[1], e[3]) == 1):
+            return True
+        return e[1] != name and not uses(name, e[2]) and str_friendly(name, e[3])  # an unrelated let
+    return False
+
+
 class RustGen:
     def __init__(self, mod):
         self.mod, self.n = mod, 0
@@ -517,6 +534,7 @@ class RustGen:
         # List variables currently represented as a plain Vec<T> (inside loops) instead of
         # Rc<Vec<T>>: no refcount checks or double indirection on each get/set.
         self.vec = set()
+        self.strs = set()  # ToDo P2-5: Str loop variables represented as a growable String
         self.tail_ids = set()  # ToDo P2-5: self calls in tail position of the current fn
         self.cur_fail_type = None
         self.cur_fn = None  # R.2 F21: tests are emitted outside any fn (no `?`-let record)
@@ -528,6 +546,7 @@ class RustGen:
         """slice_ok: the consumer accepts &[T] (get, len), which both representations deref to."""
         if isinstance(e, Sym) and e in env:
             if e in self.vec and not slice_ok: return f"&Rc::new({ident(e)}.clone())", env[e]
+            if e in self.strs and not slice_ok: return f"&Rc::<str>::from({ident(e)}.as_str())", env[e]
             return f"&{ident(e)}", env[e]
         c, t = self.emit(e, env, mv)
         return f"&({c})", t
@@ -556,6 +575,38 @@ class RustGen:
         c, t = self.emit(e, env, mv)
         return f"Rc::unwrap_or_clone({c})", t
 
+    def emit_string(self, e, env, mv):
+        """Emit e as a String (for Str loop variables in String mode): appends are push_str."""
+        if isinstance(e, Sym) and e in self.strs:
+            return ident(e) if e in mv else f"{ident(e)}.clone()"
+        if isinstance(e, list) and e:
+            h = e[0]
+            if h in ("+", "concat") and len(e) >= 3 and self._in_strs(e[1]):
+                parts = [f"__s.push_str({self.ref(x, env, mv)[0]});" for x in e[2:]]
+                return f"{{ let mut __s: String = {self.emit_string(e[1], env, mv)}; {' '.join(parts)} __s }}"
+            if h == "if":
+                return (f"(if {self.emit(e[1], env, mv)[0]} {{ {self.emit_string(e[2], env, mv)} }} "
+                        f"else {{ {self.emit_string(e[3], env, mv)} }})")
+            if h == "let" and len(e) == 4 and e[3] == e[1]:
+                return self.emit_string(e[2], env, mv)
+            if h == "let" and len(e) == 4 and self._in_strs(e[2]) and str_friendly(e[1], e[3]):
+                v = self.emit_string(e[2], env, mv)
+                outer = self.strs
+                self.strs = outer | {e[1]}
+                try:
+                    body = self.emit_string(e[3], {**env, e[1]: "Str"}, set(mv) | {e[1]})
+                finally:
+                    self.strs = outer
+                return f"{{ let {ident(e[1])}: String = {v}; {body} }}"
+            if h == "let" and len(e) == 4 and self._in_strs(e[3]) and not any(uses(n, e[2]) for n in self.strs):
+                v, tv = self.emit(e[2], env, mv)
+                body = self.emit_string(e[3], {**env, e[1]: tv}, mv)
+                return f"{{ let {ident(e[1])}: {rty(tv)} = {v}; {body} }}"
+        return f"String::from(&*{self.emit(e, env, mv)[0]})"
+
+    def _in_strs(self, e):
+        return any(str_friendly(n, e) for n in self.strs)
+
     def emit(self, e, env, mv):
         if isinstance(e, bool): return ("true" if e else "false"), "Bool"
         if isinstance(e, U64): return f"{int(e)}u64", "U64"
@@ -583,6 +634,8 @@ class RustGen:
             t = env[e]
             if e in self.vec:  # Vec-mode list leaving the loop's hot path: wrap (O(1) when moved)
                 return (f"Rc::new({ident(e)})" if e in mv else f"Rc::new({ident(e)}.clone())"), t
+            if e in self.strs:  # String-mode Str leaving the loop's hot path (one copy)
+                return f"Rc::<str>::from({ident(e)}.as_str())", t
             return (ident(e) if is_copy(t) or e in mv else f"{ident(e)}.clone()"), t
         h = e[0]
         E = lambda x, en=env, m=mv: self.emit(x, en, m)
@@ -867,6 +920,13 @@ class RustGen:
         stmts = [wx for _, wx in withs] + list(nexts)
         until_e = cl["until"][1][0]
 
+        def stringable(n, ty, nx):
+            # ToDo P2-5: String mode, like Vec mode — appended to, otherwise only borrowed
+            if ty != "Str" or not str_friendly(n, nx) or not borrow_only(n, until_e): return False
+            hits = [j for j, x in enumerate(stmts) if uses(n, x)]
+            if any(not borrow_only(n, stmts[j]) for j in hits[:-1]): return False
+            return not hits or borrow_only(n, stmts[hits[-1]]) or uses(n, stmts[hits[-1]]) == 1
+
         def unboxable(n, ty, nx):
             # Vec mode is safe and copy-free if, per iteration, the list is only borrowed
             # (get/len) except for one final move, and its next value threads it through.
@@ -877,23 +937,26 @@ class RustGen:
             return not hits or borrow_only(n, stmts[hits[-1]]) or uses(n, stmts[hits[-1]]) == 1
 
         lines = ["{"]
-        env2, unboxed = dict(env), set()
+        env2, unboxed, strings = dict(env), set(), set()
         for (n, t, init, _), nx in zip(lvars, nexts):
             ty = self.emit(init, env, mv)[1] if t == "_" else parse_type(t, "", self.tparams)
             if unboxable(n, ty, nx):
                 unboxed.add(n)
                 lines.append(f"let mut {ident(n)}: Vec<{rty(ty[1])}> = {self.emit_vec(init, env, mv)[0]};")
+            elif stringable(n, ty, nx):
+                strings.add(n)
+                lines.append(f"let mut {ident(n)}: String = {self.emit_string(init, env, mv)};")
             else:
                 lines.append(f"let mut {ident(n)}: {rty(ty)} = {self.emit(init, env, mv)[0]};")
             env2[n] = ty
-        outer_vec = self.vec
-        self.vec = outer_vec | unboxed
+        outer_vec, outer_strs = self.vec, self.strs
+        self.vec, self.strs = outer_vec | unboxed, outer_strs | strings
         try:
-            return self._loop_body(cl, names, env2, lines, unboxed, want_vec, withs, nexts, stmts)
+            return self._loop_body(cl, names, env2, lines, unboxed, want_vec, withs, nexts, stmts, strings)
         finally:
-            self.vec = outer_vec
+            self.vec, self.strs = outer_vec, outer_strs
 
-    def _loop_body(self, cl, names, env2, lines, unboxed, want_vec, withs, nexts, stmts):
+    def _loop_body(self, cl, names, env2, lines, unboxed, want_vec, withs, nexts, stmts, strings=()):
         prev = self.fresh("prev")
         lines.append(f"let mut {prev}: Option<i64> = None;")
         lines.append("loop {")
@@ -934,6 +997,8 @@ class RustGen:
             if n in unboxed:
                 code = self.emit_vec(nx, env3, mv_at(k, names + bound))[0]
                 lines.append(f"let {tmp}: Vec<{rty(env2[n][1])}> = {code};")
+            elif n in strings:
+                lines.append(f"let {tmp}: String = {self.emit_string(nx, env3, mv_at(k, names + bound))};")
             else:
                 lines.append(f"let {tmp}: {rty(env2[n])} = {self.emit(nx, env3, mv_at(k, names + bound))[0]};")
         lines += [f"{ident(n)} = {tmp};" for n, tmp in zip(names, tmps)]

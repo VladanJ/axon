@@ -28,7 +28,7 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 | `Bool`, `Unit` | `bool`, `()` |
 | `U64` | `u64` with `wrapping_add`/`wrapping_sub`/`wrapping_mul`/`wrapping_neg`; `shl`/`shr` via `ax_ushl`/`ax_ushr` (shift count checked, high bits dropped, logical right shift) |
 | `Float` | `f64`; `min`/`max` via `ax_fmin`/`ax_fmax`, which follow Python's `min`/`max` on `NaN` and `-0.0` |
-| `Str` | `Rc<str>` (cheap clone) |
+| `Str` | `Rc<str>` (cheap clone); inside loops, a string that is only appended to becomes a `String` ("String mode", below) |
 | `(List T)` | `Rc<Vec<T>>`; inside loops, eligible list variables become a plain `Vec<T>` ("Vec mode", below) |
 | `(type T (C (f X))...)` | `#[derive(Clone, Debug, PartialEq)] enum T { C(X), ... }`; fields of declared types are `Rc<...>`, so recursive types work |
 | constructor call (positional or named) | `T::C(args...)` in declaration order |
@@ -82,6 +82,23 @@ So a list loop variable is represented as a **plain `Vec<T>`** inside the loop w
 3. contract-only clauses (`invariant`, `decreases`) may use it freely: there it is wrapped in a fresh `Rc` (a copy), which costs something only when contracts are enabled.
 
 It is unwrapped once on entry (`Rc::unwrap_or_clone`, free when uniquely owned) and wrapped once on exit (`Rc::new`, O(1)). Nested loops pass the `Vec` straight through. Otherwise it stays `Rc`, which is always correct. Examples from the adversarial test module: a `push` accumulator and an in-place `reverse` become `Vec`. Kept as `Rc` (correctly): a list passed to a function every iteration, a list compared with `=` in `until`, and a list both moved and borrowed in the same statement (which Rust would reject anyway).
+
+### String mode: appending to a Str loop variable (v0.87, ToDo P2-5)
+
+`Rc<str>` cannot grow, so `s = s + x` in a loop copied the whole string every time: building a
+string was quadratic (`bench/perf.py` `str_append`: 38.7 s for 800,000 appends). A Str loop
+variable is now a **`String`** inside the loop when all of these hold:
+
+1. its `next` value appends to it: `s + x`, `concat(s, x)`, under `if`, and through the `let` chains
+   the surface translator produces for several appends in one iteration
+   (`(let s1 (if c (+ s "\n") s) (let line ... (+ s1 x)))`);
+2. on the per-iteration path it is only borrowed by `len`/`get`/`slice`, except for the final move;
+3. contract-only clauses may use it (a copy, only when contracts are enabled).
+
+Each append is `push_str` on the moved `String` (amortized O(1)). The variable is copied into an
+`Rc<str>` once when it leaves the loop. Kept as `Rc<str>`: an alias of the old value (`t = s`) and a
+self-concatenation (`s + s`); see `examples/inplace.axs`. `str_append` at 800,000 appends: **0.0103 s**
+(t(4n)/t(n) = 3.81).
 
 Generated inner loop of the insertion sort:
 

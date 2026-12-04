@@ -148,3 +148,41 @@ requires n >= 0 && n <= 2000
 test t12: keep_arg([1, 2]) == 23
 test t13: keep_field(Bag(items: [1])) == 12
 test t14: build_up(4) == [1, 2, 3, 4]
+
+// ToDo P2-5 (v0.87): Str loop variables that are only appended to compile to a growable String
+fn repeat_ab(n: Int) -> Str
+requires n >= 0 && n <= 2000
+{ var s = ""; var i = 0; while i < n { s = s + "ab"; i = i + 1 }; s }
+
+fn digits(n: Int) -> Str
+requires n >= 0 && n <= 500
+{ var s = ""; for i in 0..n { if i % 3 == 0 { s = s + to_str(i) } else { s = s + "-" } }; s }
+
+fn wrap(words: List<Str>, w: Int) -> Str
+requires w >= 1 && w <= 100
+{
+    var out = ""
+    var line = 0
+    for x in words {
+        if line > 0 && line + 1 + x.len() > w { out = out + "\n"; line = 0 }
+        if line > 0 { out = out + " "; line = line + 1 }
+        out = out + x
+        line = line + x.len()
+    }
+    out
+}
+
+// not String mode: an alias of the old value, and a self-concatenation
+fn str_alias(n: Int) -> Int
+requires n >= 0 && n <= 500
+{ var s = ""; var t = ""; for i in 0..n { t = s; s = s + "x" }; s.len() * 10000 + t.len() }
+
+fn str_double(n: Int) -> Int
+requires n >= 0 && n <= 10
+{ var s = "a"; for i in 0..n { s = s + s }; s.len() }
+
+test s1: repeat_ab(3) == "ababab"
+test s2: digits(5) == "0--3-"
+test s3: wrap(["aa", "bb", "ccc"], 5) == "aa bb\nccc"
+test s4: str_alias(3) == 30002
+test s5: str_double(3) == 8

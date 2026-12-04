@@ -756,7 +756,7 @@ renaming apart, rigid type parameters, fixpoint inference of Comparable — do n
 
 ---
 
-## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place); open: compiled string append, deeper non-tail recursion
+## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place; v0.87: String mode in compiled Rust); open: deeper non-tail recursion
 
 **Why.**
 - The interpreter is slow: `tools/difftest.py examples/toolkit.axs 20` did not finish in 10 minutes
@@ -929,7 +929,7 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 
-- **P2-5** (rest) — compiled string append in loops (a String mode like the Vec mode), deeper
-  non-tail recursion. Done in v0.81: self tail calls (both backends), `_flat`, `bench/perf.py`;
-  v0.86: interpreter push/set/concat in place (loops and fresh temporaries).
+- **P2-5** (rest) — deeper non-tail recursion. Done in v0.81: self tail calls (both backends),
+  `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place (loops and fresh
+  temporaries); v0.87: String mode in compiled Rust.
 - Generated Rust identifiers still contain `__N` (P3-7 covers user-facing output only; v0.83).

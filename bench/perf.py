@@ -97,7 +97,7 @@ requires n >= 0 && n <= 2900
 """
 
 PATTERNS = [  # (function, n for the interpreter, n for Rust)
-    ("str_append", 20000, 20000),
+    ("str_append", 20000, 200000),
     ("list_push", 20000, 200000),
     ("list_concat", 20000, 200000),
     ("cond_push", 20000, 200000),
