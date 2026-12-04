@@ -27,6 +27,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [REWRITE.md](./REWRITE.md) | Real rewrites: cJSON's parser core and md4c's entity/escaping foundation, both verified against the compiled originals |
 | [BENCHMARK.md](./BENCHMARK.md) | Controlled experiment: the same model in Rust, Rust + verification tools, and Axon, graded by hidden tests |
 | [CHANGELOG.md](./CHANGELOG.md) | How the design evolved, and which experiment motivated each change |
+| [LICENSE-MIT](./LICENSE-MIT), [LICENSE-APACHE](./LICENSE-APACHE) | Dual license: MIT or Apache-2.0, at your option (see [License](#license)) |
 
 ## Quick start
 
@@ -234,3 +235,20 @@ test cases) in plain Rust, in Rust with proptest/clippy/cargo-mutants, and in Ax
 - **What it does not show:** on small, well-specified tasks the model made essentially no bugs in any setup, so
   verification had nothing to catch; Axon brings no measurable benefit there. Its remaining case is maintenance
   at scale (large codebases, refactoring, evolving specs), which is not yet measured.
+
+## License
+
+Axon is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](./LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](./LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.
+
+**Your programs are yours.** Code you write in Axon, and the Rust code `axon.py rust` generates from it
+(including the `ax_*` runtime helpers copied into every generated crate), is not covered by these terms: you
+may license it however you like.
+
+**Contributions.** Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in Axon by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any
+additional terms or conditions.
