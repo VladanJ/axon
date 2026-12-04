@@ -1242,6 +1242,13 @@ class RustGen:
         return "\n".join(parts)
 
 
+CARGO_CONFIG = """# The interpreter allows 100,000 nested calls (ToDo P2-5); give the threads `cargo test` runs the
+# tests in a stack large enough for that depth. It is a virtual reservation: only used pages cost memory.
+[env]
+RUST_MIN_STACK = "1073741824"
+"""
+
+
 def transpile(mod, outdir):
     crate = ident(mod.name).lower().replace("__", "_").strip("_") or "axon_module"
     deps = ""
@@ -1255,6 +1262,8 @@ def transpile(mod, outdir):
     os.makedirs(os.path.join(outdir, "src"), exist_ok=True)
     with open(os.path.join(outdir, "Cargo.toml"), "w") as f: f.write(CARGO.format(crate=crate, deps=deps))
     with open(os.path.join(outdir, "src", "lib.rs"), "w") as f: f.write(code)
+    os.makedirs(os.path.join(outdir, ".cargo"), exist_ok=True)
+    with open(os.path.join(outdir, ".cargo", "config.toml"), "w") as f: f.write(CARGO_CONFIG)
     formatted = False
     try:  # optional: rustfmt for readable output
         import subprocess
@@ -1262,6 +1271,6 @@ def transpile(mod, outdir):
                                    capture_output=True).returncode == 0
     except OSError:
         pass
-    return {"ok": True, "crate": crate, "dir": outdir, "files": ["Cargo.toml", "src/lib.rs"],
+    return {"ok": True, "crate": crate, "dir": outdir, "files": ["Cargo.toml", "src/lib.rs", ".cargo/config.toml"],
             "functions": len(mod.fns), "types": len(mod.types), "tests": len(mod.tests),
             "formatted": formatted}

@@ -706,7 +706,7 @@ def _replay_fails(fn, mod, cex):
         args.append(v)
     old = signal.signal(signal.SIGALRM, A._alarm)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 2.0)  # a huge counterexample must not hang the replay
+        A.arm(2.0)  # a huge counterexample must not hang the replay
         try:
             it = A.Interp(mod)
             env = {p: v for (p, _), v in zip(fn.params, args)}
@@ -721,7 +721,7 @@ def _replay_fails(fn, mod, cex):
         except Exception:
             return False, None
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        A.disarm()
         signal.signal(signal.SIGALRM, old)
 
 

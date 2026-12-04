@@ -212,6 +212,7 @@ obligation is guarded too.
 | F23 | high | Also v0.81: the Rust tail-call loop pushed the `ensures` frame after evaluating the arguments. An argument that moves a parameter (`let __a0 = xs;`) made the push a use after move, so `binsearch_recursive.ax` did not compile (E0382). | The frame is pushed first. `cargo test` 4/4 with and without contracts, difftest 632 cases, 0 mismatches. |
 | F24 | medium | `axon_smt._gate` reported a counterexample replay that *timed out* (2 s alarm) as "did not fail on replay (spurious…)". Under load this flipped `bad_loop` and broke the R10 snapshot. | A distinct reason with "timeout" (volatile in R10, like solver timeouts). `_gate` on a 5.5M-iteration replay: v0.84 "spurious", v0.85 "timeout". |
 | F25 | medium | Found in v0.86 by the gate on a new example: the SMT encoded a typed empty list `[]` (core `(nil T)`) with the element sort, so z3 raised "Non-sequence … passed to Empty". Every function with `var xs: List<Int> = []` was `unbounded` with an `internal:` reason since v0.63. | `(nil T)` is `Empty(Seq(T))`. `prove_complete.axs` `nil_len` proved; `prove_soundness.axs` `nil_len_wrong` refuted (in `smt_coverage.json`). |
+| F26 | high | Found by the v0.88 full gate: the per-case timer raised `_Slow` from the signal handler. Python runs handlers late (after a long C operation such as freeing a 100,000-frame traceback), so the exception could land in an `except`/`finally` after the case had finished; difftest of `prove_soundness.axs` crashed. Pre-existing, made likely by deeper recursion. | The handler only sets a flag; the interpreter polls it per call, loop iteration and `forall`/`exists` step and raises inside the case (`arm`/`disarm`). |
 
 ---
 
@@ -756,7 +757,7 @@ renaming apart, rigid type parameters, fixpoint inference of Comparable — do n
 
 ---
 
-## P2-5 — Performance and limits — Status: part done (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place; v0.87: String mode in compiled Rust); open: deeper non-tail recursion
+## P2-5 — Performance and limits — Status: DONE (v0.81: self tail calls in both backends, `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place; v0.87: String mode in compiled Rust; v0.88: non-tail recursion up to 100,000 calls)
 
 **Why.**
 - The interpreter is slow: `tools/difftest.py examples/toolkit.axs 20` did not finish in 10 minutes
@@ -910,6 +911,7 @@ python3 tools/check_generic_bad.py              # negative generic-type suite + 
 | R8 — expected-failure tests | v0.73 | 12 `fails E_*` tests, 34/34 in the interpreter and `cargo test` |
 | P1-3 — modules: functions | v0.65 | imports, qualified names, module graphs in every command |
 | P1-4 part 1 — generic sum types | v0.66 | `Tree<T>`, `Result<T, E>`, `Box<T>` in checker/interpreter/hasher/Rust |
+| P2-5 — performance and limits | v0.81–v0.88 | self tail calls; in-place push/set/concat (`list_push` 12.14 → 4.08); Rust String mode (`str_append` 23.13 → 3.81); depth 3,000 → 100,000 (`deep_recursion.axs`, both backends) |
 | P3-7 — fluency for LLMs | v0.83–v0.84 | 0 `__N` in output (was 632; gate `no_generated_names`), warnings 116 → 8, `AXON_FOR_LLMS.md` 2,754 tokens; a fresh model with only the cheat sheet: 1078/1078 hidden cases, 3,842 impl. tokens, 11 runs (Rust 3,332 / 8) |
 | P2-6 — FFI in both backends | v0.82 | C externs via ctypes / `#[link]`; zlib `crc32` vs `checksum.crc32`: property test 300 + 300 cases, difftest 200 cases, 0 mismatches; `ffi_bad/` 7 cases |
 | P1-4 part 3 — explicit constraints | v0.80 | `T: Ord / Eq / Show`, `W_IMPLICIT_CONSTRAINT`, Rust bounds; `constraints.axs` 12/12 both backends, `constraint_bad/` 9 cases |
@@ -929,7 +931,4 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 
 **Not implemented yet** (pre-existing roadmap, none of them review findings):
 
-- **P2-5** (rest) — deeper non-tail recursion. Done in v0.81: self tail calls (both backends),
-  `_flat`, `bench/perf.py`; v0.86: interpreter push/set/concat in place (loops and fresh
-  temporaries); v0.87: String mode in compiled Rust.
 - Generated Rust identifiers still contain `__N` (P3-7 covers user-facing output only; v0.83).

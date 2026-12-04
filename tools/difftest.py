@@ -76,7 +76,7 @@ def main():
                     continue  # a requires that itself overflows rejects the input, like the property tester
                 if not ok_req: continue
                 try:
-                    signal.setitimer(signal.ITIMER_REAL, 2.0)  # a pathological case must not hang the sweep
+                    A.arm(2.0)  # a pathological case must not hang the sweep
                     out = ("ok", A.vshow(it.call(fn.name, args)))
                     ok_cases += 1
                 except A._Slow:
@@ -101,19 +101,19 @@ def main():
                     else:
                         continue
                 finally:
-                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    A.disarm()
                 cases.append((fn.name, args, out, ptypes))
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        A.disarm()
         signal.signal(signal.SIGALRM, old_alarm)
     with tempfile.TemporaryDirectory() as d:
         info = R.transpile(mod, d)
         os.makedirs(os.path.join(d, "src", "bin"))
         # The harness binary compiles hundreds of monomorphized case closures; at opt-level 3 that
         # takes minutes for large crates (sha256 timed out). The comparison needs no optimization.
-        os.makedirs(os.path.join(d, ".cargo"))
-        with open(os.path.join(d, ".cargo", "config.toml"), "w") as f:
-            f.write("[profile.release]\nopt-level = 0\n")
+        os.makedirs(os.path.join(d, ".cargo"), exist_ok=True)
+        with open(os.path.join(d, ".cargo", "config.toml"), "a") as f:
+            f.write("\n[profile.release]\nopt-level = 0\n")
         # Each call is isolated: a panic prints a marker line instead of ending the run.
         lines = [f"use {info['crate']}::*;", "use std::rc::Rc;",
                  "fn ax_diff_case(f: impl FnOnce() -> String + std::panic::UnwindSafe) {",
@@ -123,7 +123,11 @@ def main():
                  "            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default().replace('\\n', \" \")),",
                  "    }",
                  "}",
-                 "fn main() {", "    std::panic::set_hook(std::boxed::Box::new(|_| {}));"]
+                 # the cases run in a thread with a 1 GiB stack: the interpreter allows 100,000 nested
+                 # calls (ToDo P2-5), far deeper than the main thread's 8 MiB at opt-level 0
+                 "fn main() {", "    std::panic::set_hook(std::boxed::Box::new(|_| {}));",
+                 "    std::thread::Builder::new().stack_size(1 << 30).spawn(ax_diff_cases).unwrap().join().unwrap();",
+                 "}", "fn ax_diff_cases() {"]
         for name, args, _, ptypes in cases:
             rust = str(name)
             if "." in rust:

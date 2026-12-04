@@ -3,7 +3,7 @@
 content hasher, property tester and optional renderer. No dependencies."""
 import sys, json, hashlib, random, difflib, signal, time, functools, re, os
 
-sys.setrecursionlimit(50000)
+sys.setrecursionlimit(4000000)  # Interp.MAX_DEPTH calls of up to ~40 Python frames each (ToDo P2-5)
 
 
 class Sym(str): pass
@@ -2213,8 +2213,11 @@ class Checker:
 
 # ---------------------------------------------------------------- interpreter
 
+DEEP = 3000  # the depth limit until v0.87; a property-test case still this deep after 2 s is E_DEPTH
+
+
 class Interp:
-    MAX_DEPTH = 3000
+    MAX_DEPTH = 100000  # ToDo P2-5 (v0.88): was 3000
 
     def __init__(self, mod, out=sys.stdout):
         self.mod, self.depth, self.out, self.stack = mod, 0, out, []
@@ -2260,6 +2263,7 @@ class Interp:
             n, lo, hi = e[1][0], self.ev(e[1][1], env, path + "/1/1"), self.ev(e[1][2], env, path + "/1/2")
             want = h == "forall"
             for i in range(lo, hi):
+                if _FIRED[0]: raise _Slow()  # a huge range must not outlive the per-case time
                 if bool(self.ev(e[2], {**env, n: i}, path + "/2")) != want: return not want
             return want
         if h == "match":
@@ -2288,10 +2292,25 @@ class Interp:
             xs = self.ev(e[1], env, path + "/1")
             if h == "map": return [f(x) for x in xs]
             if h == "filter": return [x for x in xs if f(x)]
-            if h == "any": return any(f(x) for x in xs)
-            if h == "all": return all(f(x) for x in xs)
-            if h == "count": return sum(1 for x in xs if f(x))
-            if h == "position": return next((SOME(i) for i, x in enumerate(xs) if f(x)), NONE())
+            # plain loops: C builtins over generators (any, all, sum, next) would add a level of C
+            # recursion per call, and CPython limits that far below MAX_DEPTH (ToDo P2-5)
+            if h == "any":
+                for x in xs:
+                    if f(x): return True
+                return False
+            if h == "all":
+                for x in xs:
+                    if not f(x): return False
+                return True
+            if h == "count":
+                k = 0
+                for x in xs:
+                    if f(x): k += 1
+                return k
+            if h == "position":
+                for i, x in enumerate(xs):
+                    if f(x): return SOME(i)
+                return NONE()
             acc = self.ev(e[2], env, path + "/2")
             for x in xs: acc = f(acc, x)
             return acc
@@ -2496,6 +2515,7 @@ class Interp:
         names = [n for n, _, _, _ in lvars]
         prev, prev_snap, step = None, None, 0
         while True:
+            if _FIRED[0]: raise _Slow()
             for k, inv in enumerate(invs, 1):
                 if not self.ev(inv, env2, f"{path}/{ii}/{k}"):
                     raise AxError("E_INVARIANT", f"loop invariant violated: {src_of(inv)}", f"{path}/{ii}/{k}",
@@ -2639,6 +2659,7 @@ class Interp:
         # on the way out, innermost first, exactly as the recursive evaluation did.
         frames, tail_n = [], 0
         while True:
+            if _FIRED[0]: raise _Slow()  # the property tester's / difftest's per-case time is up
             env = {p: v for (p, _), v in zip(fn.params, args)}
             params = dict(env)
             for i, r in enumerate(fn.requires):
@@ -2650,15 +2671,12 @@ class Interp:
             self.depth += 1
             self.stack.append((name, params))
             if self.depth > self.MAX_DEPTH:
-                # Blame the function that dominates the stack, not the one that happened to hit the limit.
-                names = [n for n, _ in self.stack]
-                culprit = max(set(names), key=names.count)
-                recent = [{p: dshow(v) for p, v in a.items()} for n, a in self.stack if n == culprit][-3:]
-                raise AxError("E_DEPTH", f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep",
-                              f"fn:{culprit}", recent_calls=recent,
-                              fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
-                                  "something strictly decreases on every recursive call")
+                raise self.depth_error()
             try: res = self.ev_tail(fn.body, env, f"fn:{name}/body", name)
+            except _Slow as slow:  # the innermost call records how deep the case was (ToDo P2-5)
+                if not hasattr(slow, "deep"):
+                    slow.deep = self.depth_error(slow_secs=CASE_SECONDS).d if self.depth > DEEP else None
+                raise
             finally: self.depth -= 1; self.stack.pop()
             if not isinstance(res, _TailCall):
                 break
@@ -2676,6 +2694,20 @@ class Interp:
                                   f"fn:{name}/ensures[{i}]", args={p: dshow(v) for p, v in params.items()},
                                   result=dshow(res), fix="the function body is wrong, or the contract is")
         return res
+
+    def depth_error(self, slow_secs=None):
+        """E_DEPTH: blame the function that dominates the stack, not the one that happened to hit the
+        limit, with its last 3 argument sets."""
+        names = [n for n, _ in self.stack]
+        culprit = max(set(names), key=names.count)
+        recent = [{p: dshow(v) for p, v in a.items()} for n, a in self.stack if n == culprit][-3:]
+        msg = (f"call depth exceeded {self.MAX_DEPTH} in '{culprit}': non-terminating or too deep"
+               if slow_secs is None else
+               f"call depth was {self.depth} in '{culprit}' when the case ran out of time ({slow_secs} s): "
+               "non-terminating or too deep")
+        return AxError("E_DEPTH", msg, f"fn:{culprit}", recent_calls=recent,
+                       fix="if it terminates, rewrite the recursion as a (loop ...); otherwise check that "
+                           "something strictly decreases on every recursive call")
 
     def ev_tail(self, e, env, path, fname):
         """Evaluate `e` in tail position of `fname`'s body: through if/let/do/match, and a call of
@@ -2904,7 +2936,25 @@ CASE_SECONDS, FN_SECONDS = 2.0, 30.0
 class _Slow(Exception): pass
 
 
-def _alarm(signum, frame): raise _Slow()
+_FIRED = [False]
+
+
+def _alarm(signum, frame):
+    """The per-case timer only sets a flag; the interpreter polls it (Interp.call, Interp.loop) and
+    raises _Slow there, inside the case. Python runs a signal handler late, after a long C operation
+    such as freeing a 100,000-frame traceback, so raising here could land in whatever handler or
+    `finally` runs next (R.2 F26)."""
+    _FIRED[0] = True
+
+
+def arm(secs):
+    _FIRED[0] = False
+    signal.setitimer(signal.ITIMER_REAL, secs)
+
+
+def disarm():
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    _FIRED[0] = False
 
 
 def gen_param(name, t, fn, rnd):
@@ -2967,6 +3017,7 @@ def shrink_value(t, v):
 
 
 MAX_SHRINK = 500
+SHRINK_SECONDS = 10.0  # ToDo P2-5: an E_DEPTH candidate can take ~2 s now that the limit is 100,000
 
 
 def _shrink(mod, fn, args, code):
@@ -2982,31 +3033,48 @@ def _shrink(mod, fn, args, code):
         try:
             if not all(it.ev(r, env, "") for r in fn.requires): return None
         except (AxError, AxFail): return None
-        # re-arm the one-shot timer per candidate: a slow candidate must not hang the shrinker,
-        # and _Slow must NOT be swallowed here (it stops the whole property test, not one candidate)
-        signal.setitimer(signal.ITIMER_REAL, CASE_SECONDS)
+        # re-arm the one-shot timer per candidate: a slow candidate must not hang the shrinker; it
+        # ends the shrinking (ToDo P2-5: the counterexample found so far is kept)
+        arm(CASE_SECONDS)
         try:
             it.call(fn.name, cand); return None
         except AxFail: return None
         except AxError as e:
             return e.d if e.d.get("code") == code else None
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+            disarm()
 
-    if run(args) is None: return args, None
+    try:
+        best = run(args)
+    except _Slow:
+        return args, None
+    if best is None: return args, None
     cur, steps = list(args), 0
-    improved = True
-    while improved and steps < MAX_SHRINK:
-        improved = False
-        for i, t in enumerate(types):
-            for c in shrink_value(t, cur[i]):
-                steps += 1
-                cand = cur[:i] + [c] + cur[i + 1:]
-                if run(cand) is not None:
-                    cur, improved = cand, True
-                    break
-            if improved: break
-    return cur, run(cur)
+    improved, deadline = True, time.time() + SHRINK_SECONDS
+    try:
+        while improved and steps < MAX_SHRINK and time.time() < deadline:
+            improved = False
+            for i, t in enumerate(types):
+                for c in shrink_value(t, cur[i]):
+                    if time.time() >= deadline: break
+                    steps += 1
+                    cand = cur[:i] + [c] + cur[i + 1:]
+                    d = run(cand)
+                    if d is not None:
+                        cur, best, improved = cand, d, True
+                        break
+                if improved: break
+    except _Slow:
+        pass
+    return cur, best
+
+
+def run_test_expr(mod, e, name):
+    try:
+        return Interp(mod).ev(e, {}, f"test:{name}")
+    except RecursionError:  # Python's own limit (e.g. a value nested deeper than it can show)
+        raise AxError("E_DEPTH", "recursion too deep for the interpreter (Python's recursion limit)",
+                      f"test:{name}") from None
 
 
 def prop_test(mod, fn, n=300, seed=0, quiet=False):
@@ -3046,7 +3114,7 @@ def _prop_test(mod, fn, n, seed):
     try:
         return _prop_loop(mod, fn, n, rnd, start)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0); signal.signal(signal.SIGALRM, old)
+        disarm(); signal.signal(signal.SIGALRM, old)
 
 
 def _prop_loop(mod, fn, n, rnd, start):
@@ -3063,7 +3131,7 @@ def _prop_loop(mod, fn, n, rnd, start):
             if not all(it.ev(r, env, "") for r in fn.requires): rejected += 1; continue
         except (AxError, AxFail): rejected += 1; continue
         tried += 1
-        signal.setitimer(signal.ITIMER_REAL, CASE_SECONDS)
+        arm(CASE_SECONDS)
         try: it.call(fn.name, args)
         except AxFail: continue  # allowed: fn declares the fail effect (checker guarantees it)
         except AxError as err:
@@ -3071,7 +3139,10 @@ def _prop_loop(mod, fn, n, rnd, start):
             return {"fn": fn.name, "status": "counterexample",
                     "input": {p: dshow(v) for p, v in zip([n for n, _ in fn.params], shrunk)},
                     "minimal": shrunk != args, "error": sd or err.d}
-        except _Slow:
+        except _Slow as slow:
+            if getattr(slow, "deep", None):  # deeper than the old 3000-frame limit and still running
+                return {"fn": fn.name, "status": "counterexample",
+                        "input": {p: dshow(v) for p, v in env.items()}, "minimal": False, "error": slow.deep}
             msg = f"one case took more than {CASE_SECONDS} s (interpreter); property testing stopped"
             fix = "bound the inputs with (domain (param LO HI)), or check the algorithm's complexity"
             if it.tail_iters >= 10000:  # ToDo P2-5: tail calls no longer hit the depth limit
@@ -3090,7 +3161,7 @@ def _prop_loop(mod, fn, n, rnd, start):
             return {"fn": fn.name, "status": "counterexample", "input": {p: dshow(v) for p, v in env.items()},
                     "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}}
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+            disarm()
     res = {"fn": fn.name, "status": "passed", "cases": tried}
     ratio = rejected / max(1, tried + rejected)
     if ratio > WEAK_COVERAGE or tried < n:
@@ -3339,7 +3410,7 @@ def verify(mod, src_path, names=None):
                        "reason": f"calls '{culprit}', which has errors"})
             continue
         try:
-            ok = Interp(mod).ev(e, {}, f"test:{name}")
+            ok = run_test_expr(mod, e, name)
             if code is None:
                 entry = {"test": name, "status": "passed" if ok else "failed"}
                 if not ok:
@@ -4544,7 +4615,7 @@ def main(argv):
                 res["unit_tests"].append({"test": name, "status": "skipped",
                                           "reason": f"calls '{b}', which has errors (see errors)"}); continue
             try:
-                ok = Interp(mod).ev(e, {}, f"test:{name}")
+                ok = run_test_expr(mod, e, name)
                 if code is None:
                     entry = {"test": name, "status": "passed" if ok else "failed"}
                     if not ok: entry.update(explain_failure(mod, e, name))

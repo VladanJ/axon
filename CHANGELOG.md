@@ -4,6 +4,76 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.88: non-tail recursion up to 100,000 calls (ToDo P2-5 done); R.2 F26 (late alarms)
+
+- **`Interp.MAX_DEPTH` 3,000 → 100,000.** Python 3.12 runs pure-Python recursion without C
+  stack, so the limit is memory: about 3.5 KB per Axon call (357 MB peak at 100,000).
+  `sys.setrecursionlimit` is 4,000,000 (up to ~40 Python frames per call).
+  - **No C recursion per call:** `any`/`all`/`count`/`position` were C builtins over generators,
+    which add a level of C recursion each time. CPython limits that far below 100,000
+    (`via_any(10000)` raised `RecursionError`). They are now plain loops.
+  - **Unit tests:** Python's own `RecursionError` (only reachable with values nested deeper than
+    this) is reported as `E_DEPTH`, not `E_INTERNAL`.
+  - **Property tests keep finding runaway recursion.** Reaching depth 100,000 takes about 3 s,
+    longer than the 2 s per-case limit, so a runaway would have become a mere `W_SLOW`. Instead,
+    a case that runs out of time while its call stack is deeper than 3,000 (the old limit) is an
+    `E_DEPTH` counterexample: "call depth was N in 'f' when the case ran out of time (2.0 s)",
+    with the last 3 argument sets.
+    - It is not minimized (`"minimal": false`), because each attempt would take the full 2 s.
+    - A shrinking attempt that runs out of time now ends the shrinking and keeps the
+      counterexample found so far. Before, it turned the whole result into `W_SLOW`.
+    - Nothing v0.87 reported as `E_DEPTH` goes unreported: those cases were deeper than 3,000.
+    - **Shrinking has a 10 s budget** (`SHRINK_SECONDS`). A candidate can now recurse 100,000 deep
+      before failing (~1.5 s), and stepping toward the depth boundary one value at a time took
+      156 s for `prove_soundness.axs`'s mutual recursion `mutual_a`. With the budget it takes 11.7 s;
+      its counterexample is less shrunk than in v0.87. Ordinary counterexamples shrink in
+      milliseconds and are unchanged.
+  - **Compiled Rust:** `axon.py rust` writes `.cargo/config.toml` with `RUST_MIN_STACK = 1 GiB`
+    for `cargo test` threads (128 MiB measured enough for depth 100,000 in debug builds, including
+    closures). `tools/difftest.py` and `bench/perf.py` run in a thread with a 1 GiB stack.
+- **`examples/deep_recursion.axs`** (6 tests): `sum_to(60000)`, `build_up(30000)` (pushes onto the
+  recursive result, in place since v0.86), `via_any(30000)`, `via_fold(30000)` and `nest(40000)`.
+  - v0.88: 6/6 in `axon.py test` and in `cargo test`; difftest 300 cases, 0 mismatches.
+  - **Negative control (v0.87):** the 5 deep tests fail with `E_DEPTH`. Without the generated
+    `.cargo/config.toml`, `cargo test` aborts: `thread 'axon_tests::t_a' has overflowed its stack`.
+  - Runaway recursion is still caught: `runaway(n) = 1 + runaway(n + 1)` and an odd `down2(n - 2)`
+    are `E_DEPTH` counterexamples (v0.87: minimal inputs, 1.0 s; v0.88: 5.7 s for the file).
+- **R.2 F26 (high, found by the v0.88 full gate).** The per-case timer raised `_Slow` from the
+  signal handler. Python runs a handler late, after a long C operation such as freeing the
+  traceback of a 100,000-frame error, so the exception could land in an `except` or `finally`
+  block after the case had finished. difftest of `prove_soundness.axs` crashed with a traceback
+  in its `finally`. The race existed before, but cases rarely ran close to 2 s.
+  - Fix: the handler only sets a flag. The interpreter polls it once per call, per loop
+    iteration and per `forall`/`exists` step, and raises `_Slow` there, inside the case.
+  - `arm()`/`disarm()` clear the flag, in the property tester, the shrinker, difftest and the
+    counterexample replay.
+  - Checked: an endless `while` and a `forall` over 10^12 still give `W_SLOW` after 2 s.
+- **Docs:** SPEC §6 (`E_DEPTH` at 100,000, Rust stacks, `RecursionError`) and §6.1 (deep cases that
+  time out), AXON_FOR_LLMS.md, RUST_BACKEND.md ("Recursion depth").
+- **`bench/perf.py`** (Rust main in a 1 GiB-stack thread; `build_rec`/`build_push` capped at 100,000
+  instead of 2,900): `build_push` (`build_p(n - 1).push(n)`) from 20,000 to **80,000 deep**: ratio 4.54
+  in the interpreter (2.28 s at 80,000) and 3.73 in Rust. Non-tail recursion 99,000 deep: 2.59 s in
+  the interpreter. `build_rec` builds with `cons`, which copies the list in both backends (prepending
+  to an array is O(n)); it stays quadratic: 6.48 (interpreter) and 13.0 (Rust) for 2,000 → 8,000.
+  Building by `push` is the linear pattern. All loop patterns stay at ratio 3.3–4.3 (Rust
+  `list_push` 5.3 on sub-millisecond times).
+- **Gates (z3 5.4.1):**
+  - Full gate: difftest **65,647 cases, 0 mismatches**; `cargo test` 59/61 (the 2 expected-failure
+    files); `hang_guard` OK. Its one failure was the timeout of `axon.py test
+    examples/prove_soundness.axs` (over 600 s, `mutual_a` shrinking for 156 s), fixed by the shrink
+    budget.
+  - With the budget, the quick gate: **OK: all steps green in 564.6 s** (test 58/62). difftest and
+    `cargo test` do not run the shrinker.
+  - The full gate takes longer (deep cases now run instead of stopping at 3,000 frames):
+    `difftest examples/prove_soundness.axs 50` 341 s (v0.87: 105 s).
+- **G8:** `axon.py test` JSON over the 61 shared examples is identical to v0.87 except in
+  `prove_soundness.axs`:
+  - `depth_and_noterm`: the time-out `E_DEPTH`, not minimized;
+  - `mutual_a`/`mutual_b`: E_OVERFLOW inputs shrunk within the 10 s budget, so they depend on
+    machine speed;
+  - the usual `W_SLOW` iteration counts.
+- G5: hashes are unchanged (no checker/hasher change).
+
 ## v0.87: String mode in compiled Rust — linear string building (ToDo P2-5, part)
 
 - **String mode** (`axon_rust.py`: `str_friendly`, `emit_string`, `stringable`), like the Vec

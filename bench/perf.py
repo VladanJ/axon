@@ -77,13 +77,13 @@ fn tail_rec(n: Int) -> Int
 requires n >= 0 && n <= 100000000
 { count_down(n, 0) }
 
-// building a list recursively (not a tail call: limited by the interpreter's call depth)
+// building a list recursively with cons (not a tail call; each cons copies the list)
 fn build(n: Int) -> List<Int>
 requires n >= 0
 { if n == 0 { [] } else { cons(n, build(n - 1)) } }
 
 fn build_rec(n: Int) -> Int
-requires n >= 0 && n <= 2900
+requires n >= 0 && n <= 100000
 { build(n).len() }
 
 // building a list recursively by pushing onto the result of the recursive call
@@ -92,7 +92,7 @@ requires n >= 0
 { if n == 0 { [] } else { build_p(n - 1).push(n) } }
 
 fn build_push(n: Int) -> Int
-requires n >= 0 && n <= 2900
+requires n >= 0 && n <= 100000
 { build_p(n).len() }
 """
 
@@ -103,13 +103,18 @@ PATTERNS = [  # (function, n for the interpreter, n for Rust)
     ("cond_push", 20000, 200000),
     ("set_loop", 20000, 20000),
     ("tail_rec", 100000, 10000000),
-    ("build_rec", 500, 500),
-    ("build_push", 700, 700),
+    ("build_rec", 2000, 2000),
+    ("build_push", 20000, 20000),
 ]
-CAPPED = {"build_rec": 2900, "build_push": 2900}  # non-tail recursion: the interpreter's depth limit
+CAPPED = {"build_rec": 100000, "build_push": 100000}  # non-tail recursion: the interpreter's depth limit
 
 MAIN_RS = """use std::time::Instant;
 fn main() {
+    // deep non-tail recursion needs more than the main thread's 8 MiB
+    std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap().join().unwrap();
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().collect();
     let n: i64 = args[2].parse().unwrap();
     let t = Instant::now();
@@ -169,9 +174,11 @@ def main(argv):
                 row["rust"] = {"n": nr, "t_n": rt1, "t_4n": rt4,
                                "ratio": round(rt4 / rt1, 2) if rt1 and rt4 else None}
             rows.append(row)
-        # the ToDo's depth: one tail recursion of 10^6 in each backend
+        # the ToDo's depth: one tail recursion of 10^6 in each backend; non-tail recursion at the
+        # interpreter's limit of 10^5 nested calls (99,000 deep)
         t6, _ = interp_time(mod, "tail_rec", 1000000)
-        deep = {"interp_tail_rec_1e6_s": round(t6, 2)}
+        t5, _ = interp_time(mod, "build_push", 99000)
+        deep = {"interp_tail_rec_1e6_s": round(t6, 2), "interp_nontail_1e5_s": round(t5, 2)}
         if have_rust:
             out = subprocess.run([exe, "tail_rec", "1000000"], capture_output=True, text=True)
             deep["rust_tail_rec_1e6_s"] = float(out.stdout.split()[1]) if out.returncode == 0 else None

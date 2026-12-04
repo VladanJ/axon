@@ -83,6 +83,16 @@ So a list loop variable is represented as a **plain `Vec<T>`** inside the loop w
 
 It is unwrapped once on entry (`Rc::unwrap_or_clone`, free when uniquely owned) and wrapped once on exit (`Rc::new`, O(1)). Nested loops pass the `Vec` straight through. Otherwise it stays `Rc`, which is always correct. Examples from the adversarial test module: a `push` accumulator and an in-place `reverse` become `Vec`. Kept as `Rc` (correctly): a list passed to a function every iteration, a list compared with `=` in `until`, and a list both moved and borrowed in the same statement (which Rust would reject anyway).
 
+### Recursion depth (v0.88, ToDo P2-5)
+
+The interpreter allows 100,000 nested calls. Compiled code recurses on the native stack, which
+the test threads of `cargo test` (2 MiB by default) exhaust after a few thousand frames in debug
+builds. `axon.py rust` therefore also writes `.cargo/config.toml` with `RUST_MIN_STACK = 1 GiB`
+(a virtual reservation). 128 MiB measured enough for 100,000 frames of the recursive functions in
+`examples/deep_recursion.axs`, including closures passed to `any`/`fold`. `tools/difftest.py` runs its
+cases in a thread with a 1 GiB stack for the same reason. Code that calls deep recursion from its own
+threads must give them a large enough stack.
+
 ### String mode: appending to a Str loop variable (v0.87, ToDo P2-5)
 
 `Rc<str>` cannot grow, so `s = s + x` in a loop copied the whole string every time: building a

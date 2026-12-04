@@ -115,7 +115,7 @@ Every partial operation (index, divisor, `pop` of `[]`) has a checked preconditi
   `ensures result == xs.len() + ys.len()`. A contract is executable code; `result` is the return value.
 - Give every **recursive or partial** function a `requires` that bounds its inputs
   (`requires n >= 0 && n <= 1000`, `requires i < xs.len()`). The property tester only generates inputs
-  that satisfy it. Unbounded recursion fails with `E_DEPTH` at 3,000 frames; self calls in tail
+  that satisfy it. Unbounded recursion fails with `E_DEPTH` at 100,000 frames; self calls in tail
   position (`if n == 0 { acc } else { f(n - 1, acc + n) }`) run in constant stack.
 - `test name: expr` for examples, `test name fails CODE: expr` for expected errors (`E_OVERFLOW`,
   `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_DECREASES`, `fail`).
