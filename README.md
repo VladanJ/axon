@@ -1,3 +1,5 @@
+<p align="center"><img src="./assets/logo.svg" alt="Axon logo: a neuron inside S-expression parentheses whose axon ends in a verification check" width="560"></p>
+
 # Axon: a programming language designed for an LLM author
 
 [![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
@@ -15,7 +17,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`), the only authoring syntax: how to write Axon day to day |
 | [SPEC.md](./SPEC.md) | Core language reference (the intermediate form tools read and `render`/`context` print; write surface `.axs` instead): grammar, types, effects, contracts, hashing, error format, CLI |
 | [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
-| [axon.py](./axon.py) | Reference implementation (~2,940 lines of Python, no dependencies) |
+| [axon.py](./axon.py) | Reference implementation: checker, interpreter, hasher, property tester and CLI (Python, no dependencies; `axon_surface.py` translates the surface syntax, `axon_smt.py` is the optional z3 prover) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [tools/pyoracle.py](./tools/pyoracle.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, Python-stdlib differential oracles, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
@@ -44,8 +46,8 @@ python3 axon.py rust    examples/binsearch.ax out/bs && (cd out/bs && cargo test
 python3 axon.py test    examples/stdlib/main.axs      # modules: main.axs imports stdlib/{lists,strings,numbers}.axs
 python3 axon.py impact  examples/stdlib/main.axs lists.max2  # cross-module dependents (numbers.sum_list)
 python3 tools/check_modules_bad.py                   # negative module suite: cycle/missing/clash/private -> 4/4
-python3 tools/check_all.py --quick                   # the regression gate without difftest/cargo (~4 min)
-python3 tools/check_all.py                           # the full gate (~25 min; needs z3 and cargo)
+python3 tools/check_all.py --quick                   # the regression gate without difftest/cargo (~10 min)
+python3 tools/check_all.py                           # the full gate (~35 min; needs z3 and cargo)
 ```
 
 **Continuous integration** ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)): every push
@@ -189,9 +191,12 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   mutually recursive and generic** types — `type Tree<T> = ...`, `type Result<T, E> = ...`,
   `type Box<T> { value: T }` (v0.66, ToDo P1-4 part 1; see `examples/generic_types.axs` and the
   must-not suite in `examples/generic_bad/`). Functions may be generic (`fn f<T>(...)`, v0.33).
-  There are no first-class / higher-order function *values* — lambdas work only as the final
-  argument of `map filter fold any all count position`. Iteration uses a verified `loop` form;
-  there is no mutation.
+  Functions are values (v0.79): `Fn(A) -> B` types, lambdas, closures and named functions, in both
+  backends. Type parameters can be constrained (`T: Ord`, v0.80). Iteration uses a verified `loop`
+  form; values are immutable (the interpreter and Rust update lists in place only when no one can
+  observe it, v0.86–v0.87).
+- Self tail calls run in constant stack; other recursion may go 100,000 calls deep (v0.81, v0.88).
+- C functions can be called from both backends through `(extern ... (c "symbol" "library" ...))` (v0.82).
 - **Modules and imports** (v0.65, ToDo P1-3): a file is one module; `import mod` / `(import mod)`
   loads a file relative to the importing one, imported functions are called qualified (`mod.f`),
   `pub` marks them importable, and every command works on the whole import graph — with
@@ -209,9 +214,8 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
   now fixed; ~26/400 fuzz inputs still diverge on deeper CommonMark rules (nested-paren URLs,
   empty/nested code spans, block-level HTML, tables, some list/emphasis edge cases). See REWRITE.md.
 - Strings are immutable, but concatenation (`s1 + s2`) now builds a **rope** in the interpreter (v0.56;
-  effective in loops since v0.57), so renderers that append in a loop are O(n), not O(n²): 40,000
-  appends take 0.9 s instead of 8.3 s, 200,000 take 4.2 s instead of 230 s. The Rust backend still
-  copies per `concat`, so compiled string building remains quadratic.
+  effective in loops since v0.57), so renderers that append in a loop are O(n), not O(n²). Since v0.87 the Rust backend appends to a
+  growable `String` in loops, so compiled string building is linear too (`bench/perf.py`).
 - Code is stored as text files of canonical S-expressions. The intended design is a content-addressed store edited through structural operations.
 - Mutual recursion falls back to name-based hashing.
 
@@ -220,17 +224,6 @@ This prototype demonstrates the *shape* of the idea, not a production language. 
 A controlled benchmark ([BENCHMARK.md](./BENCHMARK.md)) had the same model solve 19 logic-heavy tasks in plain
 Rust, Rust with proptest/clippy/cargo-mutants, and Axon. Every setup passed **100%** of 2,776 hidden test cases,
 and those tests reject 92% of realistic mutants. Plain Rust was the cheapest; Axon cost about 2× the tokens. On
-small, well-specified tasks Axon brings no measurable benefit. Its remaining case is maintenance at scale, which
-is not yet measured.
-
-## Questions for reviewers (other models)
-
-If you are an LLM reviewing this design, please answer from **your own** experience as a code author:
-
-1. Which features would *actually* reduce your error rate or token usage? Which are just theory?
-2. Is S-expression syntax right for you, or would a syntax closer to your training data (Python/TS-like) be better, even with ambiguity?
-3. Mandatory effects and contracts cost tokens on every function. Is that a good trade?
-4. Do named arguments (required only for same-typed parameters) and catch-all-free `match` match your own error patterns?
-5. What is missing that you most often get wrong in real codebases (e.g. state, concurrency, resources, error propagation)?
-6. Would you rather receive verifier output as JSON like above, or in some other form?
-7. What would you remove?
+small, well-specified tasks Axon brings no measurable benefit. A later round (v0.84) gave a fresh model only the
+2,800-token cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md): it passed all 1,078 hidden cases with 15% more
+code than Rust. Axon's remaining case is maintenance at scale, which is not yet measured.
