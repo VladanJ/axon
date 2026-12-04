@@ -4,6 +4,25 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.89: module names reach the tools (pre-existing since v0.65)
+
+- **`module X` was ignored for files loaded by path.** `load_file` (every CLI command) takes the
+  `(module ...)` forms out before building the module, so every module was named `main`. That
+  name shows in `render` ("# module main"), `graph`, and the crate name of `axon.py rust` (always
+  `main`), for surface and core files alike. Only the Python API (`axon.load(src)`) kept the name.
+  - Fix: the root module gets its declared name.
+  - Without a `module` line, the file name is used, as SURFACE.md and AXON_FOR_LLMS.md already
+    said: `tail_calls.axs` is module and crate `tail_calls`.
+  - A crate name that would clash with Rust's own crates (`std`, `core`, `alloc`, `proc_macro`,
+    `test`) gets `_ax` appended (`module std` → crate `std_ax`, builds).
+- Every tool that builds a crate takes its name from `transpile` (difftest, harness, perf, the
+  gate), so nothing else depended on `main`. No example declares a Rust crate dependency that could
+  share its name.
+- **Full gate (local, z3 5.4.1): OK: all steps green in 2019.0 s.** Every example compiles under its
+  own crate name: `cargo test` 59/61 (the 2 expected-failure files), difftest 65,659 cases, 0
+  mismatches. Test outputs and hashes do not contain the module name.
+- SPEC §2 and SURFACE.md document the default.
+
 ## v0.88: non-tail recursion up to 100,000 calls (ToDo P2-5 done); R.2 F26 (late alarms)
 
 - **`Interp.MAX_DEPTH` 3,000 → 100,000.** Python 3.12 runs pure-Python recursion without C

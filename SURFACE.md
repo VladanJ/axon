@@ -27,7 +27,7 @@ test found: bsearch([1, 3, 5, 7], 5) == At(2)
 ## Items
 
 ```rust
-module name                                  // optional
+module name                                  // optional; default: the file name
 import lists                                 // a module: loads lists.axs/.ax next to this file
 import util.lists                            // dots become path separators: util/lists.axs
 type Shape = Circle(r: Int) | Rect(w: Int, h: Int) | Empty     // sum type

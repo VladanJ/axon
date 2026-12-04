@@ -1144,7 +1144,7 @@ def load_file(path):
             forms = axon_surface.translate(src)
         else:
             forms = parse(src)
-        modname, imports, rest = "main", [], []
+        modname, imports, rest = os.path.splitext(os.path.basename(p))[0], [], []  # default: the file name
         for f in forms:
             if isinstance(f, list) and f and f[0] == "module":
                 modname = str(f[1])
@@ -1231,6 +1231,7 @@ def load_file(path):
                                       "fns": sorted(e["fns"]), "types": sorted(e["types"])}
         forms += e["rewritten"]
     m = load_forms(forms, root["path"].endswith(".axs"))
+    m.name = root["modname"]  # load_forms never sees the (module ...) forms, which are stripped above
     m.modules = modules
     m.fn_mod = {fn: mod for mod, info in modules.items() for fn in info["fns"]}
     return m

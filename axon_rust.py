@@ -1251,6 +1251,8 @@ RUST_MIN_STACK = "1073741824"
 
 def transpile(mod, outdir):
     crate = ident(mod.name).lower().replace("__", "_").strip("_") or "axon_module"
+    if crate in ("std", "core", "alloc", "proc_macro", "test"):  # names that clash with Rust's own crates
+        crate += "_ax"
     deps = ""
     crates = {}
     for e in getattr(mod, "externs", {}).values():

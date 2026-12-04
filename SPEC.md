@@ -15,7 +15,7 @@
 ## 2. Top-level forms
 
 ```
-(module NAME)
+(module NAME)                           ; optional; default: the file name (v0.89). Names render, graph and the Rust crate
 (import NAME)                           ; a module: NAME(.sub)* resolved relative to this file, see §2.1
 (type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
 (fn NAME CLAUSE...)
