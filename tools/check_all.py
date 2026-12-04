@@ -9,7 +9,7 @@ Steps (full mode):
   1. `test`   every example (normalized JSON; output scanned for E_INTERNAL/Traceback)
   2. `prove`  every example (summary per file)
      `no_internal`: `check`/`render`/`rust` on every example — never E_INTERNAL (G12, R7)
-     `no_generated_names`: no `name__N` in `test`/`prove`/`check`/`render` output (ToDo P3-7)
+     `no_generated_names`: no `name__N` in `test`/`prove`/`check`/`render` output or generated Rust (P3-7)
      `api_transpile`: `axon_rust.transpile(axon.load(src))` emits every function (R.2 F20)
   3. `hash`   every example
   4. `tools/adversarial.py`  (no violations)
@@ -64,9 +64,10 @@ for p in sys.argv[1:]:
     if ck.errors: continue
     with tempfile.TemporaryDirectory() as d:
         R.transpile(mod, d); rs = open(d + "/src/lib.rs").read()
+    paths = R.rust_paths(mod)  # v0.90: functions keep their written names in Rust
     for f in mod.fns:
         n += 1
-        if not re.search(r"\bfn " + re.escape(R.ident(f)) + r"\b", rs): missing.append(p + ":" + f)
+        if not re.search(r"\bfn " + re.escape(paths[f].split("::")[-1]) + r"\b", rs): missing.append(p + ":" + f)
 print(json.dumps({"ok": not missing, "functions": n, "missing": missing[:10]}))
 """
 
@@ -352,9 +353,15 @@ def main(argv):
             run_scan(["python3", "axon.py", *cmd], f"{cmd[0]} {key(p)}")
         with tempfile.TemporaryDirectory() as d:
             run_scan(["python3", "axon.py", "rust", p, d], f"rust {key(p)}")
+            lib = os.path.join(d, "src", "lib.rs")
+            if os.path.exists(lib):  # ToDo P3-7 (v0.90): no translator names in the generated Rust
+                code = re.sub(r'"(?:\\.|[^"\\])*"', '""', open(lib).read())  # string literals are data
+                hits = sorted(set(re.findall(r"\b[A-Za-z_]\w*?__\d+\b", code)))
+                if hits:
+                    generated.append(f"rust {key(p)}: {', '.join(hits[:5])}")
     report["steps"]["no_internal"] = {"commands": 5 * len(examples()), "internal": internal}
     failures += [f"E_INTERNAL: {x}" for x in internal]
-    report["steps"]["no_generated_names"] = {"commands": 4 * len(examples()), "found": generated}
+    report["steps"]["no_generated_names"] = {"commands": 5 * len(examples()), "found": generated}
     failures += [f"generated name in output: {x}" for x in generated]
     # R.2 F20: `axon_rust.transpile` on a module from the Python API (`axon.load`, no module graph,
     # as benchmark/harness.py uses it) must emit every function, not only the tests.

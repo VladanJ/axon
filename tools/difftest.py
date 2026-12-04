@@ -128,13 +128,9 @@ def main():
                  "fn main() {", "    std::panic::set_hook(std::boxed::Box::new(|_| {}));",
                  "    std::thread::Builder::new().stack_size(1 << 30).spawn(ax_diff_cases).unwrap().join().unwrap();",
                  "}", "fn ax_diff_cases() {"]
+        paths = R.rust_paths(mod)  # v0.90: the crate uses the names as written (`max`, not `max__0`)
         for name, args, _, ptypes in cases:
-            rust = str(name)
-            if "." in rust:
-                m, _, f = rust.partition(".")
-                rust = f"{R.ident(m)}::{R.ident(f)}"
-            else:
-                rust = R.ident(rust)
+            rust = paths[name]
             tps = [tp for tp in getattr(mod.fns[name], "type_params", [])]
             rust += "::<" + ", ".join(R.rty("Int") for _ in tps) + ">" if tps else ""
             call = f"{rust}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"

@@ -9,7 +9,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 - Contracts, loop invariants and measures -> checks active in debug builds / `cargo test`,
   or always with `--features contracts`.
 """
-import os
+import os, re
 from axon import (Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, ctors_of, U64, is_lambda, lam_names)
@@ -376,6 +376,7 @@ overflow-checks = true
 
 
 def ident(n):
+    n = _RN.get(n, n)  # ToDo P3-7: a translator name (`best__1`, `max__0`) as the author wrote it
     s = "".join(c if c.isalnum() or c == "_" else "_" for c in str(n))
     if not s or s[0].isdigit(): s = "_" + s
     return s + "_" if s in RUST_KW else s
@@ -524,6 +525,159 @@ def str_friendly(name, e):
             return True
         return e[1] != name and not uses(name, e[2]) and str_friendly(name, e[3])  # an unrelated let
     return False
+
+
+# ---- ToDo P3-7 (v0.90): Rust identifiers without the surface translator's `__N` suffixes --------
+# The translator renames each reassignment of a variable (`best` -> `best__1`) and a user function
+# that collides with a builtin (`max` -> `max__0`). In Rust the versions become plain shadowing
+# (`let best = best + 1;`) wherever that cannot change which binding a name refers to; otherwise a
+# version is `best_1`. The analysis mirrors the scopes the emitter produces, including the hidden
+# references: loop variables are reassigned at the end of each iteration, and parameters at every
+# tail self call.
+
+_GEN = re.compile(r"^(.+?)__(\d+)$")
+_RN = {}  # core name -> Rust name, consulted by ident(): the functions, plus the current fn's locals
+
+
+def undecorate(text):
+    """Translator names in a message or comment, shown as written (`best__1` -> `best`)."""
+    return re.sub(r"\b([A-Za-z_]\w*?)__\d+\b", r"\1", text)
+
+
+def _binders(e, out):
+    """(name, scope expressions, sibling group id) for every binder in e, in the emitter's scopes."""
+    if not isinstance(e, list) or not e: return
+    h = e[0]
+    if h == "let" and len(e) == 4 and isinstance(e[1], Sym):
+        _binders(e[2], out)
+        out.append((e[1], [e[3]], None))
+        _binders(e[3], out)
+    elif h == "loop":
+        lvars, cl = loop_parts(e, "")
+        withs = cl.get("with", (0, []))[1]
+        nexts = cl["next"][1]
+        clauses = [x for k, (_, items) in cl.items() if k not in ("vars", "with") for x in items]
+        clauses += [wx for _, wx in withs]
+        names = [n for n, _, _, _ in lvars]
+        wnames = [Sym("$with")] + [wn for wn, _ in withs]  # bound inside the loop variables' scope
+        for k, (n, _, init, _) in enumerate(lvars):
+            _binders(init, out)
+            out.append((n, [init2 for _, _, init2, _ in lvars[k + 1:]] + clauses + [wnames], None))
+        for k, (wn, wx) in enumerate(withs):
+            _binders(wx, out)
+            # the loop variables are assigned after the with bindings, in the same block
+            out.append((wn, [wx2 for _, wx2 in withs[k + 1:]] + list(nexts) + [Sym(n) for n in names]
+                        + [[Sym("$with")] + [w2 for w2, _ in withs[k + 1:]]], None))
+        for x in clauses:
+            if not any(x is wx for _, wx in withs): _binders(x, out)
+    elif h == "match":
+        _binders(e[1], out)
+        for i, c in enumerate(e[2:]):
+            _, pat, body = c
+            for b in pat[1:]:
+                if isinstance(b, Sym) and b != "_": out.append((b, [body], ("match", id(c))))
+            _binders(body, out)
+    elif is_lambda(e):
+        for n in lam_names(e):
+            out.append((n, [e[2]], ("lambda", id(e))))
+        _binders(e[2], out)
+    elif h in ("forall", "exists"):
+        _binders(e[1][1], out); _binders(e[1][2], out)
+        out.append((e[1][0], [e[2]], None))
+        _binders(e[2], out)
+    elif h == "with-resource":
+        _binders(e[2], out)
+        out.append((e[1], [e[3], e[4]], None))
+        _binders(e[3], out); _binders(e[4], out)
+    elif h == "$with":  # with names a loop declares, as seen from inside its scope
+        for n in e[1:]: out.append((n, [], None))
+    else:
+        for x in e[1:] if isinstance(h, Sym) else e: _binders(x, out)
+
+
+def _sym_occ(e, out):
+    if isinstance(e, Sym): out.add(e)
+    elif isinstance(e, list):
+        for x in e: _sym_occ(x, out)
+    return out
+
+
+def rust_locals(params, exprs, forbidden, fn_names):
+    """Rust names for the locals of one function (or test): {core name: Rust name}."""
+    binders = [(p, list(exprs), ("params",)) for p in params]
+    for x in exprs: _binders(x, binders)
+    info = []
+    for name, scope, group in binders:
+        inner = []
+        for x in scope: _binders(x, inner)
+        free = set()
+        for x in scope: _sym_occ(x, free)
+        free -= {n for n, _, _ in inner}
+        free.discard(name)
+        info.append((name, free, group))
+    R = {}
+    for name, _, _ in info:
+        m = _GEN.match(str(name))
+        if m and m.group(1) not in forbidden and not m.group(1).startswith("ax_"):
+            R[name] = m.group(1)
+
+    def rn(n): return R.get(n, _RN.get(n, str(n)))
+    changed = True
+    while changed:
+        changed = False
+        for name, free, _ in info:  # shadowing must not hide a binding that is still referenced
+            if name in R and any(rn(c) == R[name] for c in free):
+                del R[name]; changed = True
+        seen = {}
+        for name, _, group in info:  # names bound together (a pattern, parameters) must differ
+            if group is None: continue
+            key = (group, rn(name))
+            if key in seen and seen[key] != name and name in R:
+                del R[name]; changed = True
+            seen.setdefault(key, name)
+    taken = {rn(n) for n, _, _ in info} | {str(n) for n, _, _ in info} | set(fn_names) | set(_RN.values())
+    for name, _, _ in info:  # a version that cannot shadow: `best_1`, if that name is unused
+        m = _GEN.match(str(name))
+        if m and name not in R:
+            alt = f"{m.group(1)}_{m.group(2)}"
+            if alt not in taken and not alt.startswith("ax_"):
+                R[name] = alt; taken.add(alt)
+    return R
+
+
+def fn_renames(mod):
+    """Rust names for user functions the translator renamed (`max` -> `max__0`): the written name,
+    unless a local anywhere in the module has that name (it would shadow the function in Rust)."""
+    locals_ = set()
+    for fn in mod.fns.values():
+        found = [(p, None, None) for p, _ in fn.params]
+        for x in [fn.body, *fn.requires, *fn.ensures]: _binders(x, found)
+        locals_ |= {str(n) for n, _, _ in found}
+    for _, e, _ in mod.tests:
+        found = []
+        _binders(e, found)
+        locals_ |= {str(n) for n, _, _ in found}
+    bases = {re.sub(r"__\d+$", "", n) for n in locals_}
+    names = {fn.name.partition(".")[2] or fn.name for fn in mod.fns.values()}
+    out = {}
+    for n in names:
+        m = _GEN.match(n)
+        if m and m.group(1) not in bases and m.group(1) not in names and not m.group(1).startswith("ax_") \
+                and sum(1 for k in names if _GEN.match(k) and _GEN.match(k).group(1) == m.group(1)) == 1:
+            out[n] = m.group(1)
+    return out
+
+
+def rust_paths(mod):
+    """{user function: its Rust path in the crate `transpile` writes} — the translator's renames
+    undone (v0.90) and a module prefix as a Rust module. For tools that call into a generated crate."""
+    rn = fn_renames(mod)
+    out = {}
+    for name in mod.fns:
+        m, _, f = str(name).rpartition(".")
+        loc = ident(rn.get(f, f))
+        out[name] = f"{ident(m)}::{loc}" if m else loc
+    return out
 
 
 class RustGen:
@@ -962,7 +1116,7 @@ class RustGen:
         lines.append("loop {")
         for inv in cl.get("invariant", (0, []))[1]:
             lines.append(f"ax_check!({self.emit(inv, env2, set())[0]}, "
-                         f"{rstr('loop invariant violated: ' + show(inv))});")
+                         f"{rstr(undecorate('loop invariant violated: ' + show(inv)))});")
         until, _ = self.emit(cl["until"][1][0], env2, set())
         res_e = cl["result"][1][0]
         emit_res = self.emit_vec if want_vec else self.emit
@@ -972,7 +1126,7 @@ class RustGen:
         m = self.fresh("m")
         lines.append(f"if ax_contracts() {{ let {m}: i64 = {self.emit(dec, env2, set())[0]}; "
                      f"if {m} < 0 || {prev}.map_or(false, |p| {m} >= p) {{ "
-                     f"panic!(\"loop measure {show(dec)} did not decrease: {{:?}} -> {{}}\", {prev}, {m}); }} "
+                     f"panic!(\"loop measure {undecorate(show(dec))} did not decrease: {{:?}} -> {{}}\", {prev}, {m}); }} "
                      f"{prev} = Some({m}); }}")
         # The with bindings and next values are separate statements, evaluated in order. A
         # variable may be moved in the last statement that mentions it, if it occurs there
@@ -1071,6 +1225,15 @@ class RustGen:
                 + ", ".join(arms) + " } }\n}\n")
 
     def emit_fn(self, fn):
+        loc = self._locals([p for p, _ in fn.params], [fn.body, *fn.requires, *fn.ensures],
+                           tail=bool(tail_self_calls(fn.body, fn.name)))
+        _RN.update(loc)
+        try:
+            return self._emit_fn(fn)
+        finally:
+            for k in loc: _RN.pop(k, None)
+
+    def _emit_fn(self, fn):
         self.tparams = getattr(fn, "type_params", []) or []
         self.cur_fn = fn.name  # ToDo R7: for the checker's recorded `?`-let resolutions
         env = dict(fn.params)
@@ -1096,9 +1259,9 @@ class RustGen:
         if self.tail_ids:
             sig = sig.replace("(" + ", ".join(f"{ident(p)}: {rty(t)}" for p, t in fn.params) + ")",
                               "(" + ", ".join(f"mut {ident(p)}: {rty(t)}" for p, t in fn.params) + ")", 1)
-        out += [f"/// Axon: `{fn.name}` {self.hs.h(fn.name)} [{effs}]", sig + " {"]
+        out += [f"/// Axon: `{undecorate(str(fn.name))}` {self.hs.h(fn.name)} [{effs}]", sig + " {"]
         reqs = [f"ax_check!({self.emit(r, env, set())[0]}, "
-                f"{rstr(f'precondition of {fn.name} violated (caller is to blame): ' + show(r))});"
+                f"{rstr(undecorate(f'precondition of {fn.name} violated (caller is to blame): ' + show(r)))});"
                 for r in fn.requires]
         body, _ = self.emit(fn.body, env, mv)
         if self.tail_ids:
@@ -1110,7 +1273,7 @@ class RustGen:
             if fn.ensures:
                 env_r = {**env, "result": fn.ret}
                 checks = " ".join(f"ax_check!({self.emit(r, env_r, set())[0]}, "
-                                  f"{rstr(f'postcondition of {fn.name} violated: ' + show(r))});"
+                                  f"{rstr(undecorate(f'postcondition of {fn.name} violated: ' + show(r)))});"
                                   for r in fn.ensures)
                 binds = " ".join(f"let {ident(p)} = __q.{i};" for i, (p, _) in enumerate(fn.params))
                 out.append(f"    {{ let result: {ret} = __res.clone(); {checks} }}")
@@ -1127,7 +1290,7 @@ class RustGen:
             env_r = {**env, "result": fn.ret}
             for r in fn.ensures:
                 out.append(f"    ax_check!({self.emit(r, env_r, set())[0]}, "
-                           f"{rstr(f'postcondition of {fn.name} violated: ' + show(r))});")
+                           f"{rstr(undecorate(f'postcondition of {fn.name} violated: ' + show(r)))});")
             out.append("    AxResult::Ok(result)" if failing else "    result")
         else:
             out.append(f"    AxResult::Ok({body})" if failing else f"    {body}")
@@ -1203,25 +1366,43 @@ class RustGen:
         self.cur_fail_type, self.cur_fn = None, None
         out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
         for name, e, code in self.mod.tests:
-            err = self.test_err(e)
-            if code == "fail":  # ToDo R8: a `fails fail` test asserts the function returned AxFail
-                out += ["    #[test]", f"    fn t_{ident(name)}() {{",
-                        f"        assert!({self.emit(e, {}, set())[0]}.is_err(), "
-                        + f"{rstr('axon test ' + name + ' failed')});",
-                        "    }"]
-            elif code:  # ToDo R8: expected-failure -> should_panic on the code's message substring
-                out += ["    #[test]",
-                        f"    #[should_panic(expected = {rstr(FAILS_RUST[code])})]",
-                        f"    fn t_{ident(name)}() {{",
-                        f"        {self.emit(e, {}, set())[0]};",
-                        "    }"]
-            else:
-                out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",
-                        f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
-                        "        AxResult::Ok(())", "    }"]
+            loc = self._locals([], [e])  # ToDo P3-7: Rust names of the test's locals
+            _RN.update(loc)
+            try:
+                err = self.test_err(e)
+                if code == "fail":  # ToDo R8: a `fails fail` test asserts the function returned AxFail
+                    out += ["    #[test]", f"    fn t_{ident(name)}() {{",
+                            f"        assert!({self.emit(e, {}, set())[0]}.is_err(), "
+                            + f"{rstr('axon test ' + name + ' failed')});",
+                            "    }"]
+                elif code:  # ToDo R8: expected-failure -> should_panic on the code's message substring
+                    out += ["    #[test]",
+                            f"    #[should_panic(expected = {rstr(FAILS_RUST[code])})]",
+                            f"    fn t_{ident(name)}() {{",
+                            f"        {self.emit(e, {}, set())[0]};",
+                            "    }"]
+                else:
+                    out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",
+                            f"        assert!({self.emit(e, {}, set())[0]}, {rstr('axon test ' + name + ' failed')});",
+                            "        AxResult::Ok(())", "    }"]
+            finally:
+                for k in loc: _RN.pop(k, None)
         return "\n".join(out + ["}"]) + "\n"
 
     def crate(self):
+        _RN.clear()
+        _RN.update(fn_renames(self.mod))
+        try:
+            return self._crate()
+        finally:
+            _RN.clear()
+
+    def _locals(self, params, exprs, tail=False):
+        fn_names = {_RN.get(n, n) for n in (fn.name.partition(".")[2] or fn.name for fn in self.mod.fns.values())}
+        forbidden = {"result"} | ({str(p) for p in params} if tail else set())
+        return rust_locals(params, exprs, forbidden, fn_names)
+
+    def _crate(self):
         parts = [PRELUDE.format(module=self.mod.name),
                  "use std::result::Result as AxResult;  // a user type named Result must not shadow Rust's"]
         fn_mod = getattr(self.mod, "fn_mod", {})

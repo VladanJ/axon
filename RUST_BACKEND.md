@@ -52,6 +52,20 @@ Axon's semantics map onto **safe** Rust without any `unsafe` and without a singl
 
 Identifiers are mangled (`is-sorted` → `is_sorted`, Rust keywords get a trailing `_`). The output is formatted with `rustfmt` when available.
 
+### Names (v0.90, ToDo P3-7)
+
+The surface translator gives each reassignment of a variable a new core name (`best` → `best__1`)
+and renames a user function that collides with a builtin (`max` → `max__0`). The generated Rust
+uses the names as written. A version is plain Rust shadowing (`let best = best + 1;`,
+`let mut out: String = String::from(&*out);`) wherever that cannot change which binding a name
+refers to. Otherwise it becomes `best_1`. That happens when the new binding would hide another
+variable still referenced in its scope, including the emitter's hidden references: loop variables
+are reassigned at the end of each iteration, and parameters at each tail self call. A renamed
+function keeps its written name unless a local somewhere in the module has that name. Contract
+messages and the `/// Axon:` doc comments show the written names too. The gate checks that no
+generated crate contains a `name__N` identifier. Over the examples, 177 versions are shadowing,
+22 are `x_N`, and 10 functions got their names back.
+
 ### Contracts: debug by default, optional in release
 
 `ax_check!` is active when `cfg!(any(debug_assertions, feature = "contracts"))`. So contracts run in `cargo test` and debug builds, and compile to nothing in `cargo build --release`, unless you build with `--features contracts`. Loop measures follow the same rule. Builtin preconditions (`get` bounds, zero divisor, `range` of a negative number) are **always** checked, because they protect memory safety and correctness, not just the spec.

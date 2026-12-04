@@ -4,8 +4,9 @@ This file is a work order for an LLM implementer. It comes from five code review
 (see `CHANGELOG.md` v0.51, v0.57, v0.58 for what the first three found and fixed; section **R**
 lists the findings of the fourth, all done by v0.75; section **R.1** lists the findings of the fifth,
 mostly fixed by the reviewer in v0.76, and the tasks R12–R17, done in v0.78 together with the
-findings F15–F19 of section **R.2**). The review sections are done, and so are P1-4, P2-6 and P3-7
-(v0.79–v0.84); what remains is the rest of **P2-5** (see the status summary at the end). Each task has:
+findings F15–F19 of section **R.2**). The review sections are done, and so are P1-4, P2-5, P2-6 and
+P3-7 (v0.79–v0.90): nothing in this work order remains open (see the status summary at the end).
+Each task has:
 
 - **Why** — the concrete problem, with evidence from this repository.
 - **What** — the required behaviour (design freedom is allowed where noted).
@@ -811,7 +812,7 @@ registered Python reference implementation. Contracts on an extern are checked a
 
 ---
 
-## P3-7 — Fluency for LLMs — Status: DONE (v0.83: no `__N` in output with the gate step `no_generated_names`, targeted `W_NAMED_REQUIRED` 109 → 1, `AXON_FOR_LLMS.md`, surface the only authoring syntax; v0.84: the benchmark from the cheat sheet alone, 1078/1078 hidden cases, BENCHMARK.md round 2d)
+## P3-7 — Fluency for LLMs — Status: DONE (v0.83: no `__N` in output with the gate step `no_generated_names`, targeted `W_NAMED_REQUIRED` 109 → 1, `AXON_FOR_LLMS.md`, surface the only authoring syntax; v0.84: the benchmark from the cheat sheet alone, 1078/1078 hidden cases, BENCHMARK.md round 2d; v0.90: no `__N` in generated Rust either)
 
 **Why.**
 - An LLM knows Python and Rust from billions of examples, but Axon only from `SPEC.md`, read again
@@ -930,6 +931,12 @@ contract-mutation audit (`prove_mutants.py`), counterexample replay, `adversaria
 (section R.2) are done in v0.78; F20–F21 (found by the P3-7 benchmark) in v0.84; F22–F24 (found by CI) in v0.85. CI (`.github/workflows/ci.yml`) runs the quick gate on z3 4.9.0,
 4.13.4, 5.4.1 and without z3, the full gate, and a nightly fuzzer.
 
-**Not implemented yet** (pre-existing roadmap, none of them review findings):
-
-- Generated Rust identifiers still contain `__N` (P3-7 covers user-facing output only; v0.83).
+**Not implemented yet:** nothing from this work order. Every task (R1–R17, P0-1 to P3-7) and every
+finding (F1–F27) is done; the status lines above give the version and the evidence. Remaining known
+limits, documented where they apply:
+- `cons` copies the list (an array), so building a list by `cons` in recursion is quadratic in both
+  backends; building by `push` is linear (CHANGELOG v0.88).
+- A property-test counterexample that ran out of time deep in recursion is not minimized, and
+  shrinking stops after 10 s (SPEC §6.1).
+- Compiled code recurses on the native stack: `cargo test` threads get 1 GiB, other threads need
+  enough stack for deep recursion (RUST_BACKEND.md).

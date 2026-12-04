@@ -158,7 +158,7 @@ def score_task(lang, ws, t, cases, work):
             return {"status": "signature_mismatch"}
         info = R.transpile(mod, os.path.join(work, "sol"))
         deps = f'[dependencies]\nsol = {{ path = "sol", package = "{info["crate"]}" }}\n'
-        prelude, call = J_PRELUDE + "use sol::*;\n", R.ident(axname)
+        prelude, call = J_PRELUDE + "use sol::*;\n", R.rust_paths(mod)[axname]
         lit = lit_axon
     else:
         src = os.path.join(ws, "solutions", name, "src", "lib.rs")

@@ -4,6 +4,42 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.90: generated Rust uses the names as written — no `__N` (ToDo P3-7, last item)
+
+- The surface translator names each reassignment (`best` → `best__1`) and renames a user function
+  that collides with a builtin (`max` → `max__0`). Since v0.83 no tool output showed those names,
+  but the generated Rust did: 117 identifiers in 10 examples' crates.
+- **Locals** (`rust_locals`, `_binders`): a version becomes plain Rust shadowing
+  (`let best = best + 1;`, `let mut out: String = String::from(&*out);`) unless the new binding
+  would hide another variable that is still referenced in its scope.
+  - The scopes mirror what the emitter produces, including its hidden references: loop variables
+    are reassigned at the end of every iteration, after the `with` bindings, and parameters at
+    every tail self call.
+  - Names bound together (a pattern's binders, a lambda's parameters) must differ.
+  - A version that cannot shadow is `best_1` if that name is unused in the function. Over all
+    examples: **177 versions shadow, 22 are `x_N`, none keeps `__N`.**
+  - The emitter's move and borrow analysis still runs on the unique core names. Only `ident()`
+    output changes, so ownership decisions are unchanged.
+- **Functions** (`fn_renames`): `max__0` is emitted as `max` unless a local anywhere in the module
+  has that name; 10 functions over the examples.
+- Contract messages (`precondition of f violated …`, loop invariant and measure messages) and the
+  `/// Axon:` doc comments show the written names (`undecorate`).
+- **Gate:** `no_generated_names` also scans every generated `lib.rs` (string literals excluded),
+  5 × 63 outputs.
+  - **Negative control:** with the v0.89 backend it finds 117 identifiers in 10 files; with v0.90,
+    0.
+  - Every example compiles and passes `cargo test`.
+- **Tools that call into a generated crate** use `axon_rust.rust_paths(mod)` for function paths:
+  difftest, `benchmark/harness.py`, and the gate's `api_transpile` check. The first full gate of
+  this version caught them still calling `max__0`: compile errors in difftest for `huffman.axs` and
+  `stdlib/*`, not mismatches. Harness check: the committed round-2d solutions score 153/153
+  (`roman_strict`) and 160/160 (`csv_fields`).
+- RUST_BACKEND.md gains a Names section.
+- **Full gate (local, z3 5.4.1): OK: all steps green in 1973.1 s.** difftest 65,647 cases, 0
+  mismatches; `cargo test` 59/61 (the 2 expected-failure files); `api_transpile` 663 functions;
+  `no_generated_names` 310 outputs, 0 found.
+- G5/G8: the interpreter, checker and hasher are unchanged in this version.
+
 ## v0.89: module names reach the tools (pre-existing since v0.65)
 
 - **`module X` was ignored for files loaded by path.** `load_file` (every CLI command) takes the
