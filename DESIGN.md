@@ -2,6 +2,10 @@
 
 The design starts from one question: **what actually makes an LLM slow or wrong when it writes code?** Not "what would look elegant". Each section below names a failure mode and the language feature that addresses it.
 
+For the *external* sources that independently reach the same conclusions, see
+[SYNTHESIS.md](./SYNTHESIS.md) — the LLM-programming literature's findings mapped to these
+features — and [INFLUENCES.md](./INFLUENCES.md) for the PL literature each feature came from.
+
 Rule: human readability has zero weight. Human views are generated (`render`) when needed.
 
 ---
