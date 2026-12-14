@@ -10,7 +10,7 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 
 | Borrowed | In Axon |
 |---|---|
-| S-expressions as the only syntax | All code is `(head args...)`: no precedence, no indentation rules, unambiguous parsing |
+| S-expressions as the canonical (intermediate) form | All code is `(head args...)` under the hood: no precedence, no indentation rules, unambiguous parsing; the surface syntax (v0.8, below) compiles to it |
 | Code is data | The program is a tree, so diagnostics address nodes by path (`fn:clamp/body/3/2`) |
 | Prefix operators | `(+ a b)`, `(<= lo hi)`: the structure is always explicit |
 | Kebab-case identifiers | `sum-from`, `is-sorted` |
@@ -45,7 +45,7 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 | Loop `invariant` | `(invariant ...)` in `loop`, checked every iteration |
 | `decreases` termination measures | Mandatory `(decreases M)` in every loop; `E_DECREASES` when it fails to shrink |
 | Pure, first-order specification functions | Helpers like `is-sorted` and `is-permutation` used inside contracts |
-| Static proof with an SMT solver (Z3) *(planned)* | A `verify` command to replace testing with proofs |
+| Static proof with an SMT solver (Z3) | `axon.py prove` proves contracts over unbounded inputs (obligations, induction, modular calls since v0.70); `verify` re-proves only what changed |
 
 ## SPARK / Ada
 
@@ -69,16 +69,18 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 |---|---|
 | Purity by default; effects visible in types | Pure unless declared; contracts and tests may not do I/O |
 | **QuickCheck**: property-based testing from types | `axon.py test` generates typed inputs for every function, filtered by `requires` |
-| Exhaustive pattern matching *(planned)* | ADTs with mandatory full coverage |
+| Exhaustive pattern matching | ADTs with mandatory full coverage (`E_NONEXHAUSTIVE`; see the ML family row) |
 
-**Not taken:** laziness (hard to predict), typeclasses and implicit resolution (hidden behavior), point-free style (too dense to reason about reliably).
+**Not taken:** laziness (hard to predict), implicit resolution (hidden behavior), point-free style
+(too dense to reason about reliably). The v0.80 constraints (`T: Ord`, `T: Eq + Show`) are the
+explicit slice of typeclasses: declared at each type parameter, enforced at every call site.
 
 ## F\* and Lean
 
 | Borrowed | In Axon |
 |---|---|
 | Specifications and code in one language | Contracts are ordinary Axon expressions |
-| Termination by well-founded measure (Lean's `termination_by`, F\*'s `decreases`) | Loop measures; `decreases` for recursive functions *(planned)* |
+| Termination by well-founded measure (Lean's `termination_by`, F\*'s `decreases`) | Mandatory loop measures; recursion terminates by automatic structural decrease in `prove` |
 | Effects and verification combined (F\*) | Effects are checked together with contracts |
 
 ## Rust
@@ -90,6 +92,7 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 | Diagnostics that suggest the fix ("help: ...") | The `fix` field in every diagnostic, where computable |
 | Machine-readable compiler output (`--error-format=json`) | All Axon tool output is JSON |
 | Explicit over implicit: no implicit numeric conversions | Same |
+| FFI into existing code | `extern (rust "path")` compiles to a direct call; `extern (c ...)` (v0.82) links a C library in compiled code and runs in the interpreter via `ctypes` (see Python) |
 
 **Since v0.3 Rust is also Axon's compilation target** (see RUST_BACKEND.md): `Result` + `?` for `fail`, `#[derive]`d enums for sum types, `Rc::make_mut` for in-place updates of uniquely owned values, `overflow-checks = true` in release, Cargo features to keep contracts in release, and `cargo test` for Axon tests.
 
@@ -121,9 +124,14 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 
 | Borrowed | In Axon |
 |---|---|
-| Arbitrary-precision integers | `Int` is unbounded, so the `(lo+hi)/2` overflow bug cannot occur |
+| `ctypes` for foreign calls | An `extern` C function (`(c "symbol" "library" ...)`, v0.82) runs in both backends: the interpreter calls it through `ctypes`, compiled Rust links the library and its contracts are checked at the boundary |
 | Floor division and modulo semantics | `div` and `mod` |
 | Readable block syntax | The `render` command's human-readable view looks Python-like |
+
+**Not taken (anymore):** arbitrary-precision `Int`. Axon started unbounded, then v0.64 made `Int`
+a checked 64-bit integer in *both* backends so the interpreter and compiled Rust mean exactly the
+same thing: the `(lo+hi)/2` overflow now raises `E_OVERFLOW` with Rust's exact panic text, and
+`prove` treats "fits in i64" as a proof obligation.
 
 ## WebAssembly (text format)
 
@@ -148,9 +156,13 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 | Redundant-case detection | `E_REDUNDANT_CASE` |
 | `_` to ignore a field | `(case (Node l _ r) ...)` |
 | Capitalized constructors (OCaml/Haskell) | Constructors and types must be capitalized |
-| Option/Result instead of sentinels (Rust `Option`, OCaml `option`) | `bsearch` returns `Found` instead of `-1` |
+| `Option`/`Result` instead of sentinels (Rust `Option`, OCaml `option`) | `bsearch` returns `Found` instead of `-1` |
+| First-class function values | `Fn(T, U) -> R` (v0.79): lambdas as values, calls through a value, `Rc<dyn Fn(...)>` in Rust |
 
-**Not taken (deliberately stricter):** the wildcard/default case `| _ -> ...`. ML and Rust allow it, and it silently absorbs newly added constructors. Axon has no catch-all, so adding a constructor breaks every `match` until it is handled. Also not taken (yet): type parameters.
+**Not taken (deliberately stricter):** the wildcard/default case `| _ -> ...`. ML and Rust allow
+it, and it silently absorbs newly added constructors. Axon has no catch-all, so adding a
+constructor breaks every `match` until it is handled — even with generics (v0.66). Type parameters
+were added later rather than not taken.
 
 ## Named arguments: Smalltalk, Objective-C, Swift, Ada, OCaml labels, Python keyword arguments
 
@@ -210,7 +222,7 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 | Source | Problem | Axon's answer |
 |---|---|---|
 | C | Undefined behavior (out-of-bounds reads return plausible garbage) | Every partial operation has a checked precondition (`get`, `div`, `mod`, `range`) |
-| C / Java | Fixed-width integer overflow (the famous `bsearch` bug) | Unbounded `Int` |
+| C / Java | Fixed-width integer overflow (the famous `bsearch` bug) | Checked 64-bit: overflowing arithmetic raises `E_OVERFLOW` with Rust's exact panic text, and `prove` treats "fits in i64" as a proof obligation — the bug becomes a loud error instead of silent corruption |
 | C / C++ | Preprocessor macros | No macros |
 | C++ | Overloading and implicit conversions | One meaning per name |
 | JavaScript / Python | Truthiness (`if xs:`) | `if` requires an actual `Bool` |
@@ -222,4 +234,4 @@ Below, each language lists what was borrowed, how Axon uses it, and what was del
 
 ## The one idea that is (mostly) Axon's own
 
-**Making the LLM the explicit design target.** Every borrowed feature was kept only if it helps an LLM: it saves context, removes ambiguity, makes errors actionable, or lets the tools check the work. This is why diagnostics carry AST paths, minimal counterexamples, previous and current loop state, and are truncated to save tokens. These were tuned from what confused me during the case studies, not from what humans find pleasant to read.
+**Making the LLM the explicit design target.** Every borrowed feature was kept only if it helps an LLM: it saves context, removes ambiguity, makes errors actionable, or lets the tools check the work. This is why diagnostics carry AST paths, minimal counterexamples, previous and current loop state, and are truncated to save tokens. These were tuned from what confused me during the case studies, not from what humans find pleasant to read. The criterion is now measured, not just asserted: BENCHMARK.md round 2d grades models writing Axon from a 3,000-token cheat sheet against Rust with verification tools.

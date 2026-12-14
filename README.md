@@ -11,11 +11,11 @@
 The loop in 30 seconds: an LLM writes a first function with a slightly wrong precondition,
 `prove` refutes it with the failing obligation and its line (`E_REQUIRES`, "recursive call
 sum_to: requires"), one `sed` fixes the precondition, `prove` says `proved` over **all** inputs,
-300 property tests + the unit test pass, `run` prints 55. (Recorded with
-`asciinema rec demo.cast -c "bash demo.sh"` and converted with `agg demo.cast demo.gif`;
-`bash demo.sh` replays it in any terminal.)
+300 property tests + the unit test pass, `run` prints 55. (Recorded with asciinema, rendered with agg.)
 
 Axon is a small working prototype of a language designed for an LLM, not a human, as the primary writer and maintainer of code. It was designed by an AI (Claude Opus 5.5, DeepSeek v4-Pro) with one rule: **ignore human readability and make every decision that makes the LLM's job easier.** Human views can be generated on demand (`axon.py render`).
+
+Axon has almost no original ideas, and it is proud of that. **[INFLUENCES.md](./INFLUENCES.md) is the influence audit:** every borrowed idea and its source (Eiffel's contracts, Dafny's SMT proofs, Koka's effects, Unison's content hashing, Rust's errors, ...), and everything deliberately rejected (macros, laziness, catch-all `match` arms, implicit conversions, ...). The value is in the selection.
 
 > **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
 
@@ -27,7 +27,7 @@ Axon is a small working prototype of a language designed for an LLM, not a human
 | [DESIGN.md](./DESIGN.md) | Rationale: what makes LLMs inefficient, and how each feature addresses it |
 | [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`), the only authoring syntax: how to write Axon day to day |
 | [SPEC.md](./SPEC.md) | Core language reference (the intermediate form tools read and `render`/`context` print; write surface `.axs` instead): grammar, types, effects, contracts, hashing, error format, CLI |
-| [INFLUENCES.md](./INFLUENCES.md) | Languages that inspired Axon, what was borrowed from each, and what was rejected |
+| [INFLUENCES.md](./INFLUENCES.md) | **The influence audit**: ~20 languages, what was borrowed from each, and what was deliberately rejected — nothing in Axon is original |
 | [axon.py](./axon.py) | Reference implementation: checker, interpreter, hasher, property tester and CLI (Python, no dependencies; `axon_surface.py` translates the surface syntax, `axon_smt.py` is the optional z3 prover) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [tools/pyoracle.py](./tools/pyoracle.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, Python-stdlib differential oracles, benchmark |
