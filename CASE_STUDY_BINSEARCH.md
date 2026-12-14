@@ -12,9 +12,9 @@ Binary search was chosen because it is *the* textbook example of code that looks
 |---|---|---|
 | Inclusive `hi` with `hi = n` → reads `a[n]` (plus `(lo+hi)/2` overflow) | **Silently returns `5`** for a key that is not in the array (undefined behavior, no diagnostic) | `axon.py test` finds the minimal counterexample `xs=(list -3), key=-2` → `E_REQUIRES: precondition of builtin 'get' violated`, with the exact AST path of the failing `get` |
 | `lo = mid` instead of `mid + 1` | Hangs forever | **Loop version:** `E_DECREASES: loop measure (- hi lo) did not decrease (1 -> 1)` at **iteration 2**, with `state` = `previous_state` = `{lo: 0, hi: 1}`. *Recursive version:* `E_DEPTH` after 3,000 calls |
-| Overflow of `lo + hi` | Real bug in C/Java | Doesn't exist: `Int` is arbitrary precision |
+| Overflow of `lo + hi` | Real bug in C/Java | Cannot stay silent: `Int` is a checked 64-bit integer in both backends (v0.64), so `lo + hi` raises `E_OVERFLOW` with Rust's exact panic text, and `prove` treats "fits in i64" as a proof obligation |
 
-The overflow row is partly a *language-level* fix, not a verification win. Unbounded integers have a runtime cost that C doesn't pay.
+The overflow row is partly a *language-level* fix, not a verification win. Checked 64-bit arithmetic has no extra runtime cost in compiled Rust (release keeps the checks) — the bsearch midpoint in Axon uses `(lo + (hi - lo) / 2)`, the overflow-safe idiom.
 
 ### The correct port
 
