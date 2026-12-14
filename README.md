@@ -4,6 +4,17 @@
 
 [![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
 
+<p align="center">
+  <img src="./demo.gif" width="759" alt="30-second Axon demo: write a contract, prove it refuted with the failing obligation, fix it, prove it, test it, run it">
+</p>
+
+The loop in 30 seconds: an LLM writes a first function with a slightly wrong precondition,
+`prove` refutes it with the failing obligation and its line (`E_REQUIRES`, "recursive call
+sum_to: requires"), one `sed` fixes the precondition, `prove` says `proved` over **all** inputs,
+300 property tests + the unit test pass, `run` prints 55. (Recorded with
+`asciinema rec demo.cast -c "bash demo.sh"` and converted with `agg demo.cast demo.gif`;
+`bash demo.sh` replays it in any terminal.)
+
 Axon is a small working prototype of a language designed for an LLM, not a human, as the primary writer and maintainer of code. It was designed by an AI (Claude Opus 5.5, DeepSeek v4-Pro) with one rule: **ignore human readability and make every decision that makes the LLM's job easier.** Human views can be generated on demand (`axon.py render`).
 
 > **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
