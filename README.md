@@ -2,6 +2,8 @@
 
 # Axon: a programming language designed for an LLM author
 
+*All the features LLMs like, none of the features that trouble them.*
+
 [![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
 
 <p align="center">
@@ -13,9 +15,26 @@ The loop in 30 seconds: an LLM writes a first function with a slightly wrong pre
 sum_to: requires"), one `sed` fixes the precondition, `prove` says `proved` over **all** inputs,
 300 property tests + the unit test pass, `run` prints 55. (Recorded with asciinema, rendered with agg.)
 
-Axon is a small working prototype of a language designed for an LLM, not a human, as the primary writer and maintainer of code. It was designed by an AI (Claude Opus 5.5, DeepSeek v4-Pro) with one rule: **ignore human readability and make every decision that makes the LLM's job easier.** Human views can be generated on demand (`axon.py render`).
+Axon is a small working prototype: a human idea, designed by an AI (Claude Opus 5.5, DeepSeek
+v4-Pro), guided by one of its main design principles: every decision is judged by "does this make
+an LLM author more efficient or more correct?" Human readability has zero weight — except that it
+sneaks back in indirectly, because LLMs are trained on human-readable code, so the surface syntax
+looks like what they have seen. Human views are generated on demand (`axon.py render`).
 
-Axon has almost no original ideas, and it is proud of that. **[INFLUENCES.md](./INFLUENCES.md) is the influence audit:** every borrowed idea and its source (Eiffel's contracts, Dafny's SMT proofs, Koka's effects, Unison's content hashing, Rust's errors, ...), and everything deliberately rejected (macros, laziness, catch-all `match` arms, implicit conversions, ...). Every feature has a second parent: **[SYNTHESIS.md](./SYNTHESIS.md) maps the findings of the LLM-programming literature** (feedback loops, execution feedback, locality, machine-readable output, ...) to the features that implement them. The value is in the selection.
+**Why now:** the time of human-driven development is ending — the vast majority of code will soon
+be written by LLMs. They use human-designed languages today only because those are what they were
+trained on, and the existing codebases they extend are written in them. There is no strict reason
+to stick to them anymore: completely new languages, designed LLM-first, can be developed. Axon is
+a test of that claim.
+
+Axon has almost no original ideas, and it is proud of that. **[INFLUENCES.md](./INFLUENCES.md) is
+the influence audit:** every borrowed idea and its source (Eiffel's contracts, Dafny's SMT proofs,
+Koka's effects, Unison's content hashing, Rust's errors, ...), and everything deliberately rejected
+(macros, laziness, catch-all `match` arms, implicit conversions, ...). Every feature has a second
+parent: **[SYNTHESIS.md](./SYNTHESIS.md) maps the findings of the LLM-programming literature**
+(feedback loops, execution feedback, locality, machine-readable output, ...) to the features that
+implement them. The value is in the selection. For human readers, those two documents — not the
+syntax itself — are the recommended reads.
 
 > **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
 
@@ -30,7 +49,7 @@ Axon has almost no original ideas, and it is proud of that. **[INFLUENCES.md](./
 | [INFLUENCES.md](./INFLUENCES.md) | **The influence audit**: ~20 languages, what was borrowed from each, and what was deliberately rejected — nothing in Axon is original |
 | [SYNTHESIS.md](./SYNTHESIS.md) | **The synthesis**: the LLM-programming literature's findings, each mapped to the Axon feature that implements it, with the in-repo proof |
 | [axon.py](./axon.py) | Reference implementation: checker, interpreter, hasher, property tester and CLI (Python, no dependencies; `axon_surface.py` translates the surface syntax, `axon_smt.py` is the optional z3 prover) |
-| [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C |
+| [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C. Axon compiles to Rust deliberately — to ride on cargo's tooling and the crate ecosystem — while the ambition is an ecosystem of its own; that choice has shaped the language (e.g. checked 64-bit `Int`, so both backends mean exactly the same thing) |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [tools/pyoracle.py](./tools/pyoracle.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, Python-stdlib differential oracles, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
