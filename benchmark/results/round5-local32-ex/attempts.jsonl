@@ -1,0 +1,13 @@
+{"task": "date_add", "attempt": 0, "prompt_eval": 4375, "eval": 981, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "date_add", "attempt": 1, "prompt_eval": 4438, "eval": 738, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "date_add", "attempt": 2, "prompt_eval": 4499, "eval": 947, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "date_add", "attempt": 3, "prompt_eval": 4560, "eval": 1023, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "date_add", "attempt": 4, "prompt_eval": 4621, "eval": 750, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "csv_fields", "attempt": 0, "prompt_eval": 4293, "eval": 472, "check_ok": true, "n_errors": 0, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "semver_cmp", "attempt": 0, "prompt_eval": 4471, "eval": 956, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "semver_cmp", "attempt": 1, "prompt_eval": 4536, "eval": 999, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "semver_cmp", "attempt": 2, "prompt_eval": 4601, "eval": 1055, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "semver_cmp", "attempt": 3, "prompt_eval": 4663, "eval": 4096, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "semver_cmp", "attempt": 4, "prompt_eval": 4725, "eval": 3841, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "glob_match", "attempt": 0, "prompt_eval": 4341, "eval": 1341, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}
+{"task": "glob_match", "attempt": 1, "prompt_eval": null, "eval": null, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:32b-instruct-q4_K_M"}

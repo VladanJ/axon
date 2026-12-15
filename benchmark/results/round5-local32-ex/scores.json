@@ -1,0 +1,89 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 1",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 122,
+   "total": 160,
+   "failures": [
+    {
+     "args": [
+      ","
+     ],
+     "expected": [
+      "",
+      ""
+     ],
+     "got": "[\"\"]"
+    },
+    {
+     "args": [
+      ",,"
+     ],
+     "expected": [
+      "",
+      "",
+      ""
+     ],
+     "got": "[]"
+    },
+    {
+     "args": [
+      "\"a"
+     ],
+     "expected": [],
+     "got": "[\"a\"]"
+    },
+    {
+     "args": [
+      "a\""
+     ],
+     "expected": [],
+     "got": "[\"a\\\"\"]"
+    },
+    {
+     "args": [
+      "\"a\"b"
+     ],
+     "expected": [],
+     "got": "[\"a\",\"b\"]"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found '('",
+    "path": "line:20",
+    "line": 20
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "unterminated string",
+    "path": "line:92",
+    "line": 92
+   }
+  },
+  "fifo_profit": {
+   "status": "missing"
+  },
+  "roman_strict": {
+   "status": "missing"
+  },
+  "wrap_text": {
+   "status": "missing"
+  }
+ }
+}

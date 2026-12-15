@@ -1,0 +1,42 @@
+{
+  "model": "qwen/qwen-2.5-72b-instruct",
+  "provider": "openrouter",
+  "seconds": 1730,
+  "tasks": {
+    "date_add": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "csv_fields": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "semver_cmp": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "glob_match": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "fifo_profit": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "roman_strict": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "wrap_text": {
+      "attempts": 4,
+      "check_ok": true,
+      "errors": 0
+    }
+  }
+}

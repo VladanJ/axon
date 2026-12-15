@@ -1,0 +1,114 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 1",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 143,
+   "total": 160,
+   "failures": [
+    {
+     "args": [
+      ","
+     ],
+     "expected": [
+      "",
+      ""
+     ],
+     "got": "[\"\"]"
+    },
+    {
+     "args": [
+      ",,"
+     ],
+     "expected": [
+      "",
+      "",
+      ""
+     ],
+     "got": "[\"\",\"\"]"
+    },
+    {
+     "args": [
+      "\"a,b\","
+     ],
+     "expected": [
+      "a,b",
+      ""
+     ],
+     "got": "[\"a,b\"]"
+    },
+    {
+     "args": [
+      " b,"
+     ],
+     "expected": [
+      " b",
+      ""
+     ],
+     "got": "[\" b\"]"
+    },
+    {
+     "args": [
+      "bbéa,a,"
+     ],
+     "expected": [
+      "bbéa",
+      "a",
+      ""
+     ],
+     "got": "[\"bbéa\",\"a\"]"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found 'fn'",
+    "path": "line:4",
+    "line": 4
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found 'fn'",
+    "path": "line:4",
+    "line": 4
+   }
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:16",
+    "line": 16
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found '->'",
+    "path": "line:4",
+    "line": 4
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 144,
+   "total": 144,
+   "failures": []
+  }
+ }
+}

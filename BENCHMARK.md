@@ -265,7 +265,7 @@ checker-feedback passes, no self-driven tool loop) through OpenRouter (`benchmar
 |---|---|---|---|
 | 3c | Qwen2.5-**Coder**-14B (local) | **4/7** | 154/160, 127/144, 117/143, 35/162 |
 | 4 | Qwen3-**Coder**-30B-A3B (local) | 3/7 | **144/144**, 134/167, 56/160 |
-| 5 | Qwen2.5-**Coder**-32B (local, dense) | in progress | — |
+| 5 | Qwen2.5-**Coder**-32B (local, dense) | 1/7 + crash* | 122/160 (`csv_fields`) |
 | 6 | Qwen2.5-72B-Instruct (API) | **0/7** | — |
 | 7 | Llama-3.3-70B-Instruct (API) | 3/7 | **144/144**, 140/167, 107/153 |
 | 8 | DeepSeek-V3 (API, frontier) | 2/7 | **144/144**, 55/160 |
@@ -281,11 +281,21 @@ checker-feedback passes, no self-driven tool loop) through OpenRouter (`benchmar
   ranges, `format!`. The surface parser reports one syntax error at a time, so five shots rarely
   converge.
 - **Action taken:** [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md) now carries a "Rust habits that are
-  errors in Axon" section listing exactly those six idioms (added after round 8). Round 9 will
-  test whether it fixes the sweep.
+  errors in Axon" section listing exactly those six idioms (added after round 8). Round 9 tests it.
+- **Round 9 (the cheat-sheet fix):** re-running the two API models with the fixed sheet —
+  DeepSeek-V3's `csv_fields` jumped **55 → 143/160** and `wrap_text` reached 144/144 on attempt 1
+  (was 4); Qwen2.5-72B went **0/7 → 1/7** (`wrap_text` 87/144). The fix improves the quality of
+  what compiles, but not the compile rate: the bottleneck is now the parser reporting one syntax
+  error per run — every additional Rust-ism costs a whole round trip.
 - Raw data: [results/round6-or-72b-ex/](./benchmark/results/round6-or-72b-ex),
   [results/round7-or-llama70-ex/](./benchmark/results/round7-or-llama70-ex),
-  [results/round8-or-dsv3-ex/](./benchmark/results/round8-or-dsv3-ex).
+  [results/round8-or-dsv3-ex/](./benchmark/results/round8-or-dsv3-ex),
+  [results/round9-or-72b-newsheet/](./benchmark/results/round9-or-72b-newsheet),
+  [results/round9-or-dsv3-newsheet/](./benchmark/results/round9-or-dsv3-newsheet),
+  [results/round5-local32-ex/](./benchmark/results/round5-local32-ex).
+
+\* Round 5 crashed after 13 attempts (ollama server 500 — 32B dense + 8k context on 32 GB RAM);
+the partial data is kept as-is.
 
 ## Conclusions
 

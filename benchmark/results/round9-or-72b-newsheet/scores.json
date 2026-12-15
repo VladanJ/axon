@@ -1,0 +1,124 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 1",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "csv_fields": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "unterminated string",
+    "path": "line:102",
+    "line": 102
+   }
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:26",
+    "line": 26
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'end'",
+    "path": "line:49",
+    "line": 49
+   }
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found '('",
+    "path": "line:5",
+    "line": 5
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:5",
+    "line": 5
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 87,
+   "total": 144,
+   "failures": [
+    {
+     "args": [
+      "ab",
+      1
+     ],
+     "expected": [
+      "a",
+      "b"
+     ],
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "abcdef",
+      3
+     ],
+     "expected": [
+      "abc",
+      "def"
+     ],
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "abcdefg",
+      3
+     ],
+     "expected": [
+      "abc",
+      "def",
+      "g"
+     ],
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "a bcdefg h",
+      3
+     ],
+     "expected": [
+      "a",
+      "bcd",
+      "efg",
+      "h"
+     ],
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "aaaa bb",
+      2
+     ],
+     "expected": [
+      "aa",
+      "aa",
+      "bb"
+     ],
+     "got": "PANIC"
+    }
+   ]
+  }
+ }
+}
