@@ -66,11 +66,16 @@ def main():
     ap.add_argument("--temp", type=float, default=0.2)
     ap.add_argument("--num-ctx", type=int, default=8192)
     ap.add_argument("--num-predict", type=int, default=4096)
+    ap.add_argument("--example", default=None, help="path to one worked .axs example appended to every prompt")
     ap.add_argument("--score", action="store_true", help="run the harness after the round")
     ap.add_argument("--dry-run", action="store_true", help="build prompts and workspaces, no API calls")
     a = ap.parse_args()
 
     cheat = open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read()
+    example = ""
+    if a.example:
+        example = (f"\n\nHere is one complete, working Axon example file to imitate:\n\n"
+                   f"```\n{open(os.path.abspath(a.example)).read()}\n```")
     ws = os.path.abspath(a.workspace)
     sols = os.path.join(ws, "solutions")
     os.makedirs(sols, exist_ok=True)
@@ -82,7 +87,7 @@ def main():
         name = t["name"]
         spec = SW.render(t, "axon-llm")
         prompt = (f"You are writing Axon code. Here is the complete Axon cheat sheet:\n\n{cheat}\n\n"
-                  f"{spec}\nRespond with ONLY the contents of the file, no explanation, no code fence.")
+                  f"{spec}{example}\nRespond with ONLY the contents of the file, no explanation, no code fence.")
         os.makedirs(os.path.join(ws, "prompts"), exist_ok=True)
         open(os.path.join(ws, "prompts", name + ".txt"), "w").write(prompt)
         if a.dry_run:

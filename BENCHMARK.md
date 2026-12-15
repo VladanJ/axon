@@ -192,6 +192,40 @@ Being limited to the cheat sheet was an instruction, not a sandbox.
   failed to compile in the harness, which had been true since v0.65. The CLI was not affected.
 - Raw data: [results/round2-llm-v083/](./benchmark/results/round2-llm-v083), including the contestant's report.
 
+## Round 3 (local): Qwen2.5-Coder-14B on a 16 GB consumer GPU
+
+The conclusions below asked for **weaker or cheaper models** — this round is the first answer.
+Setup: `qwen2.5-coder:14b-instruct-q6_K` (~12.6 GB) under Ollama + ROCm on an RX 7800 XT
+(gfx1101), ~42 tok/s, temperature 0.2. Runner: [benchmark/local_runner.py](./benchmark/local_runner.py)
+— one task per prompt, the same cheat sheet and task specs as round 2d, graded by the same
+harness against the same 1,078 hidden cases. This protocol is **weaker** than rounds 1–2 (no
+self-driven tool loop): the model gets at most N checker-feedback passes, each containing the
+previous attempt's error JSON.
+
+| Variant | Protocol | Compiles | Hidden score (best / worst) |
+|---|---|---|---|
+| 3a | cheat sheet, 1 feedback pass | 0/7 | — |
+| 3b | cheat sheet, 4 feedback passes | 2/7 | 154/160 (`csv_fields`), 33/144 (`wrap_text`) |
+| 3c | cheat sheet + 1 worked example (`examples/surface.axs`), 4 passes | 4/7 | 154/160 (`csv_fields`), 35/162 (`date_add`) |
+
+- **Every 3a failure was a Rust-ism in Axon syntax** (`let mut`, tuples, `0..4` ranges, `_`
+  catch-alls, `format!`). The surface parser reports one syntax error at a time, so each feedback
+  pass fixed one and revealed the next; five shots did not converge.
+- **One worked example roughly doubles the compile rate** (2/7 → 4/7) but does not fix logic:
+  the compiling solutions are far from correct on the hidden cases, against 1,078/1,078 for the
+  frontier model in round 2d on the same sheet.
+- **The feedback loop did its job where it could run:** every attempt got real checker JSON (the
+  model never had to guess what was wrong) — the bottleneck was the model's own priors, not the
+  feedback quality.
+- Raw data: [results/round3-local/](./benchmark/results/round3-local),
+  [results/round3-local-fb4/](./benchmark/results/round3-local-fb4),
+  [results/round3-local-ex/](./benchmark/results/round3-local-ex).
+
+**Takeaway:** a small model's training priors are much stronger than a 3,000-token cheat sheet;
+an LLM-first language is currently frontier-model-first. The honest directions are few-shot
+prompting with real examples (3c shows the direction) or fine-tuning a small model on Axon — both
+are exactly what the open benchmark challenge below invites.
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**
@@ -224,5 +258,6 @@ Being limited to the cheat sheet was an instruction, not a sandbox.
 - **Ambiguity:** specs with deliberate gaps, scored on whether the model's assumptions are surfaced (contracts
   make assumptions explicit).
 - **Weaker or cheaper models:** a ceiling for this model may not be a ceiling for smaller ones, where verification
-  feedback could matter more.
+  feedback could matter more. (Round 3 answers this: a 14B local model cannot switch languages from the sheet
+  alone — 0/7 compile with one feedback pass, 4/7 with a worked example and four passes.)
 - **Repeated runs** (temperature > 0) to measure variance; here each contender ran once per round.

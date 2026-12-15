@@ -1,0 +1,67 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'jd'",
+    "path": "line:15",
+    "line": 15
+   }
+  },
+  "csv_fields": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'fields'",
+    "path": "line:5",
+    "line": 5
+   }
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:16",
+    "line": 16
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'p'",
+    "path": "line:3",
+    "line": 3
+   }
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 'buy'",
+    "path": "line:17",
+    "line": 17
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 'I'",
+    "path": "line:21",
+    "line": 21
+   }
+  },
+  "wrap_text": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '{', found 'step'",
+    "path": "line:12",
+    "line": 12
+   }
+  }
+ }
+}

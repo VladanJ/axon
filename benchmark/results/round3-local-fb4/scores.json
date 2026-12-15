@@ -1,0 +1,153 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ']', found '..'",
+    "path": "line:3",
+    "line": 3
+   }
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 154,
+   "total": 160,
+   "failures": [
+    {
+     "args": [
+      "\"a\"b"
+     ],
+     "expected": [],
+     "got": "[\"ab\"]"
+    },
+    {
+     "args": [
+      "\"a\" "
+     ],
+     "expected": [],
+     "got": "[\"a \"]"
+    },
+    {
+     "args": [
+      " \"a\""
+     ],
+     "expected": [],
+     "got": "[\" a\"]"
+    },
+    {
+     "args": [
+      "a,\"b\"c,d"
+     ],
+     "expected": [],
+     "got": "[\"a\",\"bc\",\"d\"]"
+    },
+    {
+     "args": [
+      "\",\",\"b,a \"x\"\""
+     ],
+     "expected": [],
+     "got": "[\",\",\"b,a x\"]"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:14",
+    "line": 14
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'p'",
+    "path": "line:3",
+    "line": 3
+   }
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found '('",
+    "path": "line:2",
+    "line": 2
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found '{'",
+    "path": "line:2",
+    "line": 2
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 33,
+   "total": 144,
+   "failures": [
+    {
+     "args": [
+      "abcdefg",
+      3
+     ],
+     "expected": [
+      "abc",
+      "def",
+      "g"
+     ],
+     "got": "[\"abc\",\"defg\"]"
+    },
+    {
+     "args": [
+      "x  y",
+      3
+     ],
+     "expected": [
+      "x y"
+     ],
+     "got": "[\"x \",\"y\"]"
+    },
+    {
+     "args": [
+      "acbéc ",
+      7
+     ],
+     "expected": [
+      "acbéc"
+     ],
+     "got": "[\"acbéc \"]"
+    },
+    {
+     "args": [
+      "baca aébéb  bb ",
+      5
+     ],
+     "expected": [
+      "baca",
+      "aébéb",
+      "bb"
+     ],
+     "got": "[\"baca\",\"aébéb\",\"bb \"]"
+    },
+    {
+     "args": [
+      "bbabb  é ab acbacé  a  cca ",
+      12
+     ],
+     "expected": [
+      "bbabb é ab",
+      "acbacé a cca"
+     ],
+     "got": "[\"bbabb  é ab\",\"acbacé  a \",\"cca \"]"
+    }
+   ]
+  }
+ }
+}

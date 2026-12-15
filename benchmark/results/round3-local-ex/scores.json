@@ -1,0 +1,295 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "ok",
+   "passed": 35,
+   "total": 162,
+   "failures": [
+    {
+     "args": [
+      "2024-02-28",
+      1
+     ],
+     "expected": "2024-02-29",
+     "got": "\"\""
+    },
+    {
+     "args": [
+      "2024-02-29",
+      1
+     ],
+     "expected": "2024-03-01",
+     "got": "\"\""
+    },
+    {
+     "args": [
+      "2000-02-29",
+      365
+     ],
+     "expected": "2001-02-28",
+     "got": "\"\""
+    },
+    {
+     "args": [
+      "2100-02-28",
+      1
+     ],
+     "expected": "2100-03-01",
+     "got": "\"\""
+    },
+    {
+     "args": [
+      "0001-01-01",
+      0
+     ],
+     "expected": "0001-01-01",
+     "got": "\"\""
+    }
+   ]
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 154,
+   "total": 160,
+   "failures": [
+    {
+     "args": [
+      "\"a\"b"
+     ],
+     "expected": [],
+     "got": "[\"ab\"]"
+    },
+    {
+     "args": [
+      "\"a\" "
+     ],
+     "expected": [],
+     "got": "[\"a \"]"
+    },
+    {
+     "args": [
+      " \"a\""
+     ],
+     "expected": [],
+     "got": "[\" a\"]"
+    },
+    {
+     "args": [
+      "a,\"b\"c,d"
+     ],
+     "expected": [],
+     "got": "[\"a\",\"bc\",\"d\"]"
+    },
+    {
+     "args": [
+      "\",\",\"b,a \"x\"\""
+     ],
+     "expected": [],
+     "got": "[\",\",\"b,a x\"]"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:16",
+    "line": 16
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '=', found 'p'",
+    "path": "line:4",
+    "line": 4
+   }
+  },
+  "fifo_profit": {
+   "status": "ok",
+   "passed": 117,
+   "total": 143,
+   "failures": [
+    {
+     "args": [
+      [
+       "Buy 1 1"
+      ]
+     ],
+     "expected": [
+      0,
+      0,
+      1
+     ],
+     "got": "[0,0,0]"
+    },
+    {
+     "args": [
+      [
+       "sell 4 20",
+       "hold 1 1",
+       "sell 14 16"
+      ]
+     ],
+     "expected": [
+      0,
+      0,
+      3
+     ],
+     "got": "[0,0,2]"
+    },
+    {
+     "args": [
+      [
+       "BUY 15 45",
+       "sell 16 44",
+       "sell 12 10",
+       "buy 2 17",
+       "buy 1 11",
+       "buy 14 10",
+       "buy 10 4",
+       "sell 17 3 ",
+       "sell 5 12"
+      ]
+     ],
+     "expected": [
+      -5,
+      22,
+      4
+     ],
+     "got": "[-5,22,3]"
+    },
+    {
+     "args": [
+      [
+       "buy 17 25",
+       "sell 13 28",
+       "buy 18 50",
+       "buy 8 47",
+       "sell 9 27",
+       "BUY 9 19",
+       "buy 9 49",
+       "sell 8 31"
+      ]
+     ],
+     "expected": [
+      -220,
+      22,
+      1
+     ],
+     "got": "[-220,22,0]"
+    },
+    {
+     "args": [
+      [
+       "buy 1 1",
+       "buy 15 47",
+       "hold 1 1",
+       "sell 7 48",
+       "buy 18 13"
+      ]
+     ],
+     "expected": [
+      53,
+      27,
+      1
+     ],
+     "got": "[53,27,0]"
+    }
+   ]
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found '{'",
+    "path": "line:7",
+    "line": 7
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 127,
+   "total": 144,
+   "failures": [
+    {
+     "args": [
+      "bababécc cb cbccébbéé ébb éa bc éécaaababba écbébaébaé  ",
+      8
+     ],
+     "expected": [
+      "bababécc",
+      "cb",
+      "cbccébbé",
+      "é ébb éa",
+      "bc",
+      "éécaaaba",
+      "bba",
+      "écbébaéb",
+      "aé"
+     ],
+     "got": "[\"bababécc\",\"cb\",\"cbccébbé\",\"é\",\"ébb éa\",\"bc\",\"éécaaaba\",\"bba\",\"écbébaéb\",\"aé\"]"
+    },
+    {
+     "args": [
+      "c  acaécébbé bé  baca béé  bbébac écc ",
+      5
+     ],
+     "expected": [
+      "c",
+      "acaéc",
+      "ébbé",
+      "bé",
+      "baca",
+      "béé",
+      "bbéba",
+      "c écc"
+     ],
+     "got": "[\"c\",\"acaéc\",\"ébbé\",\"bé\",\"baca\",\"béé\",\"bbéba\",\"c\",\"écc\"]"
+    },
+    {
+     "args": [
+      " écbécc ééc acaééa  a  ca  cbccébéccbb  b  ab ",
+      8
+     ],
+     "expected": [
+      "écbécc",
+      "ééc",
+      "acaééa a",
+      "ca",
+      "cbccébéc",
+      "cbb b ab"
+     ],
+     "got": "[\"écbécc\",\"ééc\",\"acaééa a\",\"ca\",\"cbccébéc\",\"cbb\",\"b ab\"]"
+    },
+    {
+     "args": [
+      " ccbabéabbcab bc  abb ",
+      9
+     ],
+     "expected": [
+      "ccbabéabb",
+      "cab bc",
+      "abb"
+     ],
+     "got": "[\"ccbabéabb\",\"cab\",\"bc abb\"]"
+    },
+    {
+     "args": [
+      " ab  éabcéabaéécé ab  bbcbb ",
+      10
+     ],
+     "expected": [
+      "ab",
+      "éabcéabaéé",
+      "cé ab",
+      "bbcbb"
+     ],
+     "got": "[\"ab\",\"éabcéabaéé\",\"cé\",\"ab bbcbb\"]"
+    }
+   ]
+  }
+ }
+}

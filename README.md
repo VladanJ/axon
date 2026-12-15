@@ -263,6 +263,9 @@ test cases) in plain Rust, in Rust with proptest/clippy/cargo-mutants, and in Ax
   7 tasks. Plain Rust still needed the fewest tool runs (8, against 11–14).
 - **Learnability:** a fresh model given only the 2,412-token cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md)
   (no other docs, no examples) passed all 1,078 hidden cases of round 2 (v0.83, "round 2d").
+- **Small local models:** a 14B model on a 16 GB consumer GPU could not get from the cheat sheet alone to
+  working Axon — 0/7 compile with one checker-feedback pass, 4/7 with a worked example and four passes (round 3
+  in [BENCHMARK.md](./BENCHMARK.md); raw data in `benchmark/results/round3-local*`).
 - **What it does not show:** on small, well-specified tasks the model made essentially no bugs in any setup, so
   verification had nothing to catch; Axon brings no measurable benefit there. Its remaining case is maintenance
   at scale (large codebases, refactoring, evolving specs), which is not yet measured.

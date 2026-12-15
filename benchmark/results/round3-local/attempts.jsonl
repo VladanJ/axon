@@ -1,0 +1,14 @@
+{"task": "date_add", "attempt": 0, "prompt_eval": 3261, "eval": 848, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "date_add", "attempt": 1, "prompt_eval": 3321, "eval": 945, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "csv_fields", "attempt": 0, "prompt_eval": 3179, "eval": 249, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "csv_fields", "attempt": 1, "prompt_eval": 3239, "eval": 299, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "semver_cmp", "attempt": 0, "prompt_eval": 3357, "eval": 815, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "semver_cmp", "attempt": 1, "prompt_eval": 3417, "eval": 697, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "glob_match", "attempt": 0, "prompt_eval": 3227, "eval": 846, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "glob_match", "attempt": 1, "prompt_eval": 3289, "eval": 502, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "fifo_profit", "attempt": 0, "prompt_eval": 3248, "eval": 614, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "fifo_profit", "attempt": 1, "prompt_eval": 3311, "eval": 590, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "roman_strict", "attempt": 0, "prompt_eval": 3179, "eval": 691, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "roman_strict", "attempt": 1, "prompt_eval": 3242, "eval": 439, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "wrap_text", "attempt": 0, "prompt_eval": 3273, "eval": 333, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}
+{"task": "wrap_text", "attempt": 1, "prompt_eval": 3333, "eval": 283, "check_ok": false, "n_errors": 1, "model": "qwen2.5-coder:14b-instruct-q6_K"}

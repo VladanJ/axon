@@ -1,0 +1,41 @@
+{
+  "model": "qwen2.5-coder:14b-instruct-q6_K",
+  "seconds": 431,
+  "tasks": {
+    "date_add": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "csv_fields": {
+      "attempts": 1,
+      "check_ok": true,
+      "errors": 0
+    },
+    "semver_cmp": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "glob_match": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "fifo_profit": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "roman_strict": {
+      "attempts": 5,
+      "check_ok": false,
+      "errors": 1
+    },
+    "wrap_text": {
+      "attempts": 3,
+      "check_ok": true,
+      "errors": 0
+    }
+  }
+}
