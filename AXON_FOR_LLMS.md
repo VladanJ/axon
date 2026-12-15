@@ -85,6 +85,15 @@ No shadowing: a second `let x` in scope is an error; use `var` and assign. Opera
 strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str). Method style: `x.f(a)` is `f(x, a)`.
 Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 
+**Rust habits that are errors in Axon** (the 6 most common syntax errors, from the benchmark):
+- `let mut` — no. Reassignable bindings: `var y: List<Int> = []` then `y = y.push(3)`.
+- Tuples `(Int, Str)` — no tuple types or values; declare a record type.
+- `match` on Int literals (`2 => ...`, `1 | 3 => ...`) — `match` is only for sum types and Bool;
+  use `if/else` chains for integers.
+- `_` in a `match` — forbidden; every constructor must be listed (else `E_NONEXHAUSTIVE`).
+- `s[0..4]` — no range indexing; use `s.slice(0, 4)`. (`0..n` is valid only as a `for` range.)
+- `format!("{:04}", x)` — no format strings; build strings with `+` and `show(x)`.
+
 Lambdas and function values: `|x| x + 1`, `|acc, x| acc + x`, `|x: Int| x * 2`. A lambda without
 annotations must appear where a function type is expected (the list functions below, a parameter
 `f: Fn(Int) -> Int`, `let g: Fn(Int) -> Int = |x| ...`, a return type). Pure named functions are

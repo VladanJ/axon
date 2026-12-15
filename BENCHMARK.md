@@ -254,6 +254,39 @@ rest CPU-resident, and generation ran at **48.8 tok/s — faster than the 14B de
 real but moveable — and the verification loop works identically for both (every attempt again got
 real checker JSON). The remaining gap to frontier models is model capacity, not tooling.
 
+## Rounds 5–8: a model sweep under the fixed weak protocol
+
+Rounds 6–8 used the **same weak protocol** (cheat sheet + one worked example, at most 4
+checker-feedback passes, no self-driven tool loop) through OpenRouter (`benchmark/local_runner.py`
+--provider openrouter), to separate model capacity from protocol. Round 5 is the local 32B dense
+(running on the same rig, 3.6 tok/s). All rounds: temperature 0.2, same 1,078 hidden cases.
+
+| Round | Model | Compiles | Hidden scores (best first) |
+|---|---|---|---|
+| 3c | Qwen2.5-**Coder**-14B (local) | **4/7** | 154/160, 127/144, 117/143, 35/162 |
+| 4 | Qwen3-**Coder**-30B-A3B (local) | 3/7 | **144/144**, 134/167, 56/160 |
+| 5 | Qwen2.5-**Coder**-32B (local, dense) | in progress | — |
+| 6 | Qwen2.5-72B-Instruct (API) | **0/7** | — |
+| 7 | Llama-3.3-70B-Instruct (API) | 3/7 | **144/144**, 140/167, 107/153 |
+| 8 | DeepSeek-V3 (API, frontier) | 2/7 | **144/144**, 55/160 |
+
+- **The protocol dominates the model.** DeepSeek-V3 — a frontier model — gets 2/7 under the weak
+  protocol, while the same class of model got **7/7 (1,078/1,078)** in round 2d under the agent
+  loop (self-driven edit → check → test → prove). The agent loop is the decisive factor, not
+  model size.
+- **The coder fine-tune beats scale within a family.** Qwen2.5-Coder-14B compiles 4/7; the
+  5× larger Qwen2.5-72B-Instruct generalist compiles 0/7.
+- **The failure mode is uniform.** Every model, every task, failed the same way: Rust idioms
+  leaking into Axon — `match` on Int literals, tuples, `_` catch-alls, `let mut`, `s[0..4]`
+  ranges, `format!`. The surface parser reports one syntax error at a time, so five shots rarely
+  converge.
+- **Action taken:** [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md) now carries a "Rust habits that are
+  errors in Axon" section listing exactly those six idioms (added after round 8). Round 9 will
+  test whether it fixes the sweep.
+- Raw data: [results/round6-or-72b-ex/](./benchmark/results/round6-or-72b-ex),
+  [results/round7-or-llama70-ex/](./benchmark/results/round7-or-llama70-ex),
+  [results/round8-or-dsv3-ex/](./benchmark/results/round8-or-dsv3-ex).
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**
