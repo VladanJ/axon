@@ -34,6 +34,27 @@ def ollama(url, model, prompt, temp, num_ctx, num_predict):
     return json.loads(r.read())
 
 
+def openrouter_call(model, prompt, temp, num_predict, api_key, retries=3):
+    """OpenAI-compatible chat completion via OpenRouter; retries on 429."""
+    req = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
+                      "temperature": temp, "max_tokens": num_predict}).encode()
+    for attempt in range(retries):
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions", req,
+                {"Content-Type": "application/json",
+                 "Authorization": "Bearer " + api_key}), timeout=600)
+            j = json.loads(r.read())
+            return {"response": j["choices"][0]["message"]["content"],
+                    "eval_count": j.get("usage", {}).get("completion_tokens"),
+                    "prompt_eval_count": j.get("usage", {}).get("prompt_tokens")}
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == retries - 1:
+                raise
+            time.sleep(10 * (attempt + 1))
+    raise RuntimeError("openrouter: too many 429s")
+
+
 def extract_code(text):
     """The first fenced block if present, otherwise the whole response."""
     if "```" in text:
@@ -61,6 +82,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
     ap.add_argument("--url", default="http://localhost:11434")
+    ap.add_argument("--provider", choices=["ollama", "openrouter"], default="ollama")
+    ap.add_argument("--api-key-file", default=os.environ.get("OPENROUTER_API_KEY") or
+                    os.path.expanduser("~/.openrouter.key"),
+                    help="OpenRouter key file (default: $OPENROUTER_API_KEY or ~/.openrouter.key)")
     ap.add_argument("--workspace", default="/tmp/axon-local-round")
     ap.add_argument("--feedback", type=int, default=1, help="extra passes with the checker's errors")
     ap.add_argument("--temp", type=float, default=0.2)
@@ -94,7 +119,11 @@ def main():
             continue
         path = os.path.join(sols, name + ".axs")
         for attempt in range(a.feedback + 1):
-            r = ollama(a.url, a.model, prompt, a.temp, a.num_ctx, a.num_predict)
+            if a.provider == "openrouter":
+                key = open(a.api_key_file).read().strip()
+                r = openrouter_call(a.model, prompt, a.temp, a.num_predict, key)
+            else:
+                r = ollama(a.url, a.model, prompt, a.temp, a.num_ctx, a.num_predict)
             code = extract_code(r.get("response", ""))
             open(path, "w").write(code + "\n")
             ok, errors = check(path)
@@ -102,7 +131,7 @@ def main():
                                        "prompt_eval": r.get("prompt_eval_count"),
                                        "eval": r.get("eval_count"),
                                        "check_ok": ok, "n_errors": len(errors),
-                                       "model": a.model}) + "\n")
+                                       "model": a.model, "provider": a.provider}) + "\n")
             attempts.flush()
             print(f"{name}: attempt {attempt}: check_ok={ok} errors={len(errors)}", flush=True)
             if ok:
@@ -114,7 +143,7 @@ def main():
         round_summary[name] = {"attempts": attempt + 1, "check_ok": ok, "errors": len(errors)}
 
     if not a.dry_run:
-        json.dump({"model": a.model, "seconds": round(time.time() - started),
+        json.dump({"model": a.model, "provider": a.provider, "seconds": round(time.time() - started),
                    "tasks": round_summary},
                   open(os.path.join(ws, "round.json"), "w"), indent=2)
         print(json.dumps(round_summary, indent=2))

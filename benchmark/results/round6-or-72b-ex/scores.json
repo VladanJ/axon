@@ -1,0 +1,67 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 1",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "csv_fields": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "unterminated string",
+    "path": "line:74",
+    "line": 74
+   }
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "unterminated string",
+    "path": "line:165",
+    "line": 165
+   }
+  },
+  "glob_match": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "unterminated string",
+    "path": "line:235",
+    "line": 235
+   }
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found '('",
+    "path": "line:5",
+    "line": 5
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found '{'",
+    "path": "line:4",
+    "line": 4
+   }
+  },
+  "wrap_text": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected '{', found 'step'",
+    "path": "line:15",
+    "line": 15
+   }
+  }
+ }
+}

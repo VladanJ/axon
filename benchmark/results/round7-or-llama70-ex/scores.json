@@ -1,0 +1,136 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected an expression, found '+'",
+    "path": "line:29",
+    "line": 29
+   }
+  },
+  "csv_fields": {
+   "status": "compile_error",
+   "detail": [
+    {
+     "code": "E_UNBOUND",
+     "message": "unknown function 'replace'",
+     "path": "fn:csv_fields/body/3/3/4/1/2/3/5/1/3/3/2"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 48",
+    "path": "line:121",
+    "line": 121
+   }
+  },
+  "glob_match": {
+   "status": "ok",
+   "passed": 140,
+   "total": 167,
+   "failures": [
+    {
+     "args": [
+      "[!]]",
+      "a"
+     ],
+     "expected": true,
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "[!]]",
+      "]"
+     ],
+     "expected": false,
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "[]-]",
+      "-"
+     ],
+     "expected": true,
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "[\\]",
+      "\\"
+     ],
+     "expected": true,
+     "got": "false"
+    },
+    {
+     "args": [
+      "[]",
+      "]"
+     ],
+     "expected": false,
+     "got": "PANIC"
+    }
+   ]
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "continue outside a loop",
+    "path": "line:18",
+    "line": 18
+   }
+  },
+  "roman_strict": {
+   "status": "ok",
+   "passed": 107,
+   "total": 153,
+   "failures": [
+    {
+     "args": [
+      "IIII"
+     ],
+     "expected": [],
+     "got": "[4]"
+    },
+    {
+     "args": [
+      "VX"
+     ],
+     "expected": [],
+     "got": "[15]"
+    },
+    {
+     "args": [
+      "IC"
+     ],
+     "expected": [],
+     "got": "[101]"
+    },
+    {
+     "args": [
+      "IL"
+     ],
+     "expected": [],
+     "got": "[51]"
+    },
+    {
+     "args": [
+      "XM"
+     ],
+     "expected": [],
+     "got": "[1010]"
+    }
+   ]
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 144,
+   "total": 144,
+   "failures": []
+  }
+ }
+}
