@@ -6,6 +6,12 @@
 
 [![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
 
+Axon is a small working prototype: a human idea, designed by an AI (Claude Opus 5.5, DeepSeek
+v4-Pro), guided by one of its main design principles: every decision is judged by "does this make
+an LLM author more efficient or more correct?" Human readability has zero weight — except that it
+sneaks back in indirectly, because LLMs are trained on human-readable code, so the surface syntax
+looks like what they have seen. Human views are generated on demand (`axon.py render`).
+
 <p align="center">
   <img src="./demo.gif" width="759" alt="30-second Axon demo: write a contract, prove it refuted with the failing obligation, fix it, prove it, test it, run it">
 </p>
@@ -14,12 +20,6 @@ The loop in 30 seconds: an LLM writes a first function with a slightly wrong pre
 `prove` refutes it with the failing obligation and its line (`E_REQUIRES`, "recursive call
 sum_to: requires"), one `sed` fixes the precondition, `prove` says `proved` over **all** inputs,
 300 property tests + the unit test pass, `run` prints 55. (Recorded with asciinema, rendered with agg.)
-
-Axon is a small working prototype: a human idea, designed by an AI (Claude Opus 5.5, DeepSeek
-v4-Pro), guided by one of its main design principles: every decision is judged by "does this make
-an LLM author more efficient or more correct?" Human readability has zero weight — except that it
-sneaks back in indirectly, because LLMs are trained on human-readable code, so the surface syntax
-looks like what they have seen. Human views are generated on demand (`axon.py render`).
 
 **Why now:** the time of human-driven development is ending — the vast majority of code will soon
 be written by LLMs. They use human-designed languages today only because those are what they were
