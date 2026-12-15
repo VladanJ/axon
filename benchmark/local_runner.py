@@ -71,7 +71,7 @@ def main():
     a = ap.parse_args()
 
     cheat = open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read()
-    ws = os.path.join(a.workspace)
+    ws = os.path.abspath(a.workspace)
     sols = os.path.join(ws, "solutions")
     os.makedirs(sols, exist_ok=True)
     attempts = open(os.path.join(ws, "attempts.jsonl"), "a")
