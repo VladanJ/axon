@@ -226,6 +226,34 @@ an LLM-first language is currently frontier-model-first. The honest directions a
 prompting with real examples (3c shows the direction) or fine-tuning a small model on Axon — both
 are exactly what the open benchmark challenge below invites.
 
+## Round 4 (local, larger + CPU offload): Qwen3-Coder-30B-A3B
+
+Same protocol as 3c (cheat sheet + one worked example, 4 feedback passes), same hardware.
+`qwen3-coder:30b` is a 30B-parameter MoE with 3B active (Q4_K_M, ~17 GB): ~15 GB in VRAM, the
+rest CPU-resident, and generation ran at **48.8 tok/s — faster than the 14B dense model** (42).
+
+| Task | 14B (round 3c) | 30B-A3B (round 4) |
+|---|---|---|
+| date_add | 35/162 | compile_error |
+| csv_fields | **154/160** | 56/160 |
+| semver_cmp | compile_error | compile_error |
+| glob_match | compile_error | **134/167** |
+| fifo_profit | **117/143** | compile_error |
+| roman_strict | compile_error | compile_error |
+| wrap_text | 127/144 | **144/144** |
+
+- **First fully-correct task by a local model** (`wrap_text` 144/144), and `glob_match` compiles
+  where the 14B never did.
+- **Not uniformly better:** the 14B beat the 30B on `csv_fields` (154 vs 56) and `fifo_profit`
+  (117 vs compile error). Scale helps some tasks and doesn't help others; variance across one run
+  is real (temperature 0.2).
+- Both remain far from the frontier model's 7/7 (1,078/1,078) on the same sheet.
+- Raw data: [results/round4-local30-ex/](./benchmark/results/round4-local30-ex).
+
+**Takeaway (updated):** a larger local model closes part of the gap — the small-model ceiling is
+real but moveable — and the verification loop works identically for both (every attempt again got
+real checker JSON). The remaining gap to frontier models is model capacity, not tooling.
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**

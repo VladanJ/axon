@@ -1,0 +1,149 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 1",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 56,
+   "total": 160,
+   "failures": [
+    {
+     "args": [
+      ","
+     ],
+     "expected": [
+      "",
+      ""
+     ],
+     "got": "[\"\"]"
+    },
+    {
+     "args": [
+      ",,"
+     ],
+     "expected": [
+      "",
+      "",
+      ""
+     ],
+     "got": "[\"\",\"\"]"
+    },
+    {
+     "args": [
+      "\"\""
+     ],
+     "expected": [
+      ""
+     ],
+     "got": "[]"
+    },
+    {
+     "args": [
+      "\"\",\"\""
+     ],
+     "expected": [
+      "",
+      ""
+     ],
+     "got": "[]"
+    },
+    {
+     "args": [
+      "\"a\"\"b\""
+     ],
+     "expected": [
+      "a\"b"
+     ],
+     "got": "[]"
+    }
+   ]
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected ')', found ','",
+    "path": "line:24",
+    "line": 24
+   }
+  },
+  "glob_match": {
+   "status": "ok",
+   "passed": 134,
+   "total": 167,
+   "failures": [
+    {
+     "args": [
+      "a*b*c",
+      "abbbc"
+     ],
+     "expected": true,
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "a*b",
+      "acb"
+     ],
+     "expected": true,
+     "got": "PANIC"
+    },
+    {
+     "args": [
+      "[a-]",
+      "-"
+     ],
+     "expected": true,
+     "got": "false"
+    },
+    {
+     "args": [
+      "[-a]",
+      "-"
+     ],
+     "expected": true,
+     "got": "false"
+    },
+    {
+     "args": [
+      "[!]]",
+      "a"
+     ],
+     "expected": true,
+     "got": "false"
+    }
+   ]
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found '{'",
+    "path": "line:3",
+    "line": 3
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "expected id, found 'I'",
+    "path": "line:9",
+    "line": 9
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 144,
+   "total": 144,
+   "failures": []
+  }
+ }
+}
