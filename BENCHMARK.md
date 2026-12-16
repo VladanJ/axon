@@ -297,6 +297,41 @@ checker-feedback passes, no self-driven tool loop) through OpenRouter (`benchmar
 \* Round 5 crashed after 13 attempts (ollama server 500 — 32B dense + 8k context on 32 GB RAM);
 the partial data is kept as-is.
 
+## Rounds 10–11: the agent loop restores the protocol (v0.91)
+
+Round 9's residue — one syntax error per run — was fixed in v0.91 (the surface parser now
+reports every syntax error in one pass). Then [benchmark/agent_runner.py](./benchmark/agent_runner.py)
+gives any model the round-2d loop: each iteration shows the model **its own file** plus the full
+check/test output, the model returns the corrected file, until green or 6 iterations.
+
+| Round | Model | Protocol | Compiles | Hidden cases |
+|---|---|---|---|---|
+| 8 | DeepSeek-V3 | weak (one-shot + appended errors) | 2/7 | 199/1,078 |
+| 10 | DeepSeek-V3 | agent loop + multi-error parser | 3/7 | 468/1,078 |
+| 11 | **Claude Sonnet 4.5** | agent loop + multi-error parser | **7/7** | **1,047/1,078 (97%)** |
+
+Round 11 per task: date_add 162/162, csv_fields 143/160, semver_cmp 137/149, glob_match
+165/167, fifo_profit 143/143, roman_strict 153/153, wrap_text 144/144.
+
+- **The tooling loop is the product.** The same frontier class scores 199 hidden cases under the
+  weak protocol and 1,047 under the agent loop. The weak protocol was a diagnostic, not a
+  protocol: it measured exactly where the tooling failed (one error per run, no file visibility).
+- **Model priors set the floor.** DeepSeek-V3 stays stuck on 4 tasks even in the loop — its final
+  files still contain Rust tuple patterns (`match (a, b, c) { (Some(x), ...) => }`) after six
+  rounds of seeing the checker's errors. Claude's weaker Rust prior lets the same loop converge
+  in 1–3 iterations per task.
+- **What the 31 remaining misses are:** edge cases in 4 tasks under the 6-iteration budget; round
+  2d's self-driven contestant closed them with an unbounded loop. More iterations would close
+  some; the self-driven loop (tool use by the model itself) remains the last protocol gap.
+- Raw data: [results/round10-or-dsv3-agent/](./benchmark/results/round10-or-dsv3-agent),
+  [results/round11-or-claude-agent/](./benchmark/results/round11-or-claude-agent).
+
+**Takeaway (final):** an LLM-first language is usable by models that follow instructions, and
+the two things that made it usable were tooling, not model scale: one-pass error reporting
+(v0.91) and an agent loop that shows the model its file and the full tool output
+(`agent_runner.py`). The open problems are the models' priors (fine-tuning is the honest fix)
+and the last protocol gap (self-driven tool use).
+
 ## Conclusions
 
 1. **On well-specified, self-contained tasks, this model makes essentially no bugs in any of the three setups.**

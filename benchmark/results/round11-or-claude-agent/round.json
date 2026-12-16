@@ -1,0 +1,35 @@
+{
+  "model": "anthropic/claude-sonnet-4.5",
+  "provider": "openrouter",
+  "seconds": 97,
+  "tasks": {
+    "date_add": {
+      "check_ok": true,
+      "iterations": 3
+    },
+    "csv_fields": {
+      "check_ok": true,
+      "iterations": 1
+    },
+    "semver_cmp": {
+      "check_ok": true,
+      "iterations": 1
+    },
+    "glob_match": {
+      "check_ok": true,
+      "iterations": 2
+    },
+    "fifo_profit": {
+      "check_ok": true,
+      "iterations": 2
+    },
+    "roman_strict": {
+      "check_ok": true,
+      "iterations": 1
+    },
+    "wrap_text": {
+      "check_ok": true,
+      "iterations": 1
+    }
+  }
+}

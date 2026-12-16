@@ -1,0 +1,11 @@
+{"task": "date_add", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1403, "check_ok": false}
+{"task": "date_add", "iteration": 1, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1444, "check_ok": false}
+{"task": "date_add", "iteration": 2, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1462, "check_ok": true}
+{"task": "csv_fields", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 588, "check_ok": true}
+{"task": "semver_cmp", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 2012, "check_ok": true}
+{"task": "glob_match", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1427, "check_ok": false}
+{"task": "glob_match", "iteration": 1, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1398, "check_ok": true}
+{"task": "fifo_profit", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 783, "check_ok": false}
+{"task": "fifo_profit", "iteration": 1, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 812, "check_ok": true}
+{"task": "roman_strict", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 1491, "check_ok": true}
+{"task": "wrap_text", "iteration": 0, "provider": "openrouter", "model": "anthropic/claude-sonnet-4.5", "eval": 437, "check_ok": true}
