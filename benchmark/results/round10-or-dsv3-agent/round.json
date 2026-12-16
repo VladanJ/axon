@@ -1,0 +1,35 @@
+{
+  "model": "deepseek/deepseek-chat",
+  "provider": "openrouter",
+  "seconds": 758,
+  "tasks": {
+    "date_add": {
+      "check_ok": false,
+      "iterations": 6
+    },
+    "csv_fields": {
+      "check_ok": true,
+      "iterations": 1
+    },
+    "semver_cmp": {
+      "check_ok": false,
+      "iterations": 6
+    },
+    "glob_match": {
+      "check_ok": true,
+      "iterations": 1
+    },
+    "fifo_profit": {
+      "check_ok": false,
+      "iterations": 6
+    },
+    "roman_strict": {
+      "check_ok": false,
+      "iterations": 6
+    },
+    "wrap_text": {
+      "check_ok": true,
+      "iterations": 1
+    }
+  }
+}

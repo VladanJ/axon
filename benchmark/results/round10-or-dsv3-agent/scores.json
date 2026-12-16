@@ -1,0 +1,175 @@
+{
+ "axon-local": {
+  "date_add": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "5 syntax errors:\nline 10: expected ')', found ','\nline 15: expected fn, type, test or module, found 'let'\nline 32: expected id, found 2\nline 32: expected fn, type, test or module, found 'else'\nline 52: expected id, found '('",
+    "path": "line:10",
+    "line": 10,
+    "syntax_errors": [
+     {
+      "code": "E_SYNTAX",
+      "message": "expected ')', found ','",
+      "path": "line:10",
+      "line": 10
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected fn, type, test or module, found 'let'",
+      "path": "line:15",
+      "line": 15
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected id, found 2",
+      "path": "line:32",
+      "line": 32
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected fn, type, test or module, found 'else'",
+      "path": "line:32",
+      "line": 32
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected id, found '('",
+      "path": "line:52",
+      "line": 52
+     }
+    ]
+   }
+  },
+  "csv_fields": {
+   "status": "ok",
+   "passed": 160,
+   "total": 160,
+   "failures": []
+  },
+  "semver_cmp": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "3 syntax errors:\nline 4: expected an expression, found 'fn'\nline 31: expected ')', found ','\nline 58: expected fn, type, test or module, found 'let'",
+    "path": "line:4",
+    "line": 4,
+    "syntax_errors": [
+     {
+      "code": "E_SYNTAX",
+      "message": "expected an expression, found 'fn'",
+      "path": "line:4",
+      "line": 4
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected ')', found ','",
+      "path": "line:31",
+      "line": 31
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected fn, type, test or module, found 'let'",
+      "path": "line:58",
+      "line": 58
+     }
+    ]
+   }
+  },
+  "glob_match": {
+   "status": "ok",
+   "passed": 164,
+   "total": 167,
+   "failures": [
+    {
+     "args": [
+      "[a-]",
+      "-"
+     ],
+     "expected": true,
+     "got": "false"
+    },
+    {
+     "args": [
+      "[!]]",
+      "]"
+     ],
+     "expected": false,
+     "got": "true"
+    },
+    {
+     "args": [
+      "[]a]é*-",
+      "]é-"
+     ],
+     "expected": true,
+     "got": "false"
+    }
+   ]
+  },
+  "fifo_profit": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "4 syntax errors:\nline 13: expected ')', found ','\nline 16: expected an expression, found ','\nline 45: expected an expression, found ','\nline 48: expected fn, type, test or module, found '}'",
+    "path": "line:13",
+    "line": 13,
+    "syntax_errors": [
+     {
+      "code": "E_SYNTAX",
+      "message": "expected ')', found ','",
+      "path": "line:13",
+      "line": 13
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected an expression, found ','",
+      "path": "line:16",
+      "line": 16
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected an expression, found ','",
+      "path": "line:45",
+      "line": 45
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected fn, type, test or module, found '}'",
+      "path": "line:48",
+      "line": 48
+     }
+    ]
+   }
+  },
+  "roman_strict": {
+   "status": "compile_error",
+   "detail": {
+    "code": "E_SYNTAX",
+    "message": "2 syntax errors:\nline 6: expected id, found 'I'\nline 17: expected fn, type, test or module, found 'let'",
+    "path": "line:6",
+    "line": 6,
+    "syntax_errors": [
+     {
+      "code": "E_SYNTAX",
+      "message": "expected id, found 'I'",
+      "path": "line:6",
+      "line": 6
+     },
+     {
+      "code": "E_SYNTAX",
+      "message": "expected fn, type, test or module, found 'let'",
+      "path": "line:17",
+      "line": 17
+     }
+    ]
+   }
+  },
+  "wrap_text": {
+   "status": "ok",
+   "passed": 144,
+   "total": 144,
+   "failures": []
+  }
+ }
+}
