@@ -330,6 +330,12 @@ def main(argv):
     report["steps"]["generic_bad"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("generic_bad: must-not cases or the type-rename hash test failed")
+    # benchmark rounds 3-9 (v0.91): the surface parser reports every syntax error in one pass —
+    # the feedback loop gets one round trip per iteration, not one per error.
+    rc, j = run(["python3", "tools/check_multi_syntax.py"])
+    report["steps"]["multi_syntax"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append("multi_syntax: one-pass syntax-error reporting failed")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

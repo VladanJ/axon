@@ -4,6 +4,27 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.91: the surface parser reports every syntax error in one pass
+
+The benchmark sweep (rounds 3–9, BENCHMARK.md) measured the feedback loop with real models: even
+a frontier model compiles only 2/7 tasks under one-shot + checker feedback, because the surface
+parser reported **one syntax error per run** — and every model leaks several Rust idioms per file
+(`match` on Int literals, tuples, `_`, `let mut`, `s[0..4]`, `format!`). Each additional error
+cost a whole round trip, and models rotate idioms faster than they fix them.
+
+- **The parser now recovers and reports everything in one pass**: `err()` records into `ERRS`;
+  statement-level recovery in `block()` skips to the next statement, item-level recovery in
+  `program()` skips to the next top-level item, and `translate()` raises one `E_SYNTAX` whose
+  message lists every collected error with its line and fix (plus a `syntax_errors` list).
+  A signature error still skips that item's body — recovery descends no deeper than needed.
+- **The message format:** `"3 syntax errors:\nline 3: ...  (fix: ...)\nline 8: ..."` — one round
+  trip per iteration instead of one per error.
+- **Regression:** the new gate step `multi_syntax` (`tools/check_multi_syntax.py`) pins the
+  behavior: a file with three planted Rust-isms must report them all in one message. Negative
+  control: on v0.90 the same file reports only the first (`line 3`), missing `line 8`.
+- **Gate:** full quick gate green (adds the `multi_syntax` step); modules_bad 8/8 and
+  generic_bad 18/18 unchanged — no existing example or suite result changed.
+
 ## v0.90: generated Rust uses the names as written — no `__N` (ToDo P3-7, last item)
 
 - The surface translator names each reassignment (`best` → `best__1`) and renames a user function

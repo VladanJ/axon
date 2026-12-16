@@ -31,11 +31,13 @@ def encloses(a, b):
         b = PARENT.get(b)
     return False
 ITEM_LINES = {}  # "fn:NAME" / "test:NAME" / "type:NAME" -> line
+ERRS = []  # every parse error raised in the current translate(), for one-pass multi-error reporting
 
 
 def err(msg, line, fix=None, code="E_SYNTAX"):
     e = AxError(code, msg, f"line:{line}", fix=fix)
     e.d["line"] = line
+    ERRS.append(e)
     return e
 
 
@@ -183,7 +185,20 @@ class Parser:
         items = []
         self.nl()
         while self.peek()[0] != "EOF":
-            items.append(self.item()); self.nl()
+            try:
+                items.append(self.item()); self.nl()
+            except AxError:
+                # skip to the next top-level item, so every item gets a chance to report its error
+                while True:
+                    if self.peek()[0] == "EOF": return items
+                    if self.peek()[0] == "NL" or self.at(";"):
+                        nxt = self.peek(1)
+                        if nxt[0] == "EOF" or (nxt[0] in ("OP", "KW") and nxt[1] in
+                                               ("module", "type", "fn", "test")) \
+                                or (nxt[0] == "ID" and nxt[1] in ("import", "pub")):
+                            self.p += 1
+                            break
+                    self.p += 1
         return items
 
     def item(self):
@@ -335,7 +350,17 @@ class Parser:
         for d in decls: self.decl(*d)
         stmts = []
         while not self.at("}"):
-            stmts.append(self.stmt()); self.end_stmt()
+            if self.peek()[0] == "EOF":
+                raise err("expected '}', found end of file", self.line())
+            try:
+                stmts.append(self.stmt()); self.end_stmt()
+            except AxError:
+                # skip to the next statement, so every statement gets a chance to report its error
+                while self.peek()[0] not in ("NL", "EOF") and not self.at("}") and not self.at(";"):
+                    self.p += 1
+                if self.peek()[0] == "EOF" or self.at("}"):
+                    break
+                self.nl()
         self.eat("}")
         self.close_scope()
         return stmts
@@ -1080,7 +1105,16 @@ def translate(src):
     """Surface source -> list of core top-level forms."""
     Translator.cv_n = 0
     LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
+    ERRS.clear()
     items = Parser(src).program()
+    if ERRS:  # one-pass reporting: every recovered parse error in a single message
+        msg = f"{len(ERRS)} syntax errors:\n" + "\n".join(
+            f"line {e.d.get('line', '?')}: {e.d['message']}"
+            + (f"  (fix: {e.d['fix']})" if e.d.get("fix") else "") for e in ERRS)
+        e = AxError("E_SYNTAX", msg, f"line:{ERRS[0].d.get('line', 1)}")
+        e.d["line"] = ERRS[0].d.get("line", 1)
+        e.d["syntax_errors"] = [x.d for x in ERRS]
+        raise e
     for it in items:
         # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)
         if it[0] in ("fn", "test", "type"):
