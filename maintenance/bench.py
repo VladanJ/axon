@@ -189,9 +189,25 @@ Tools for @RUN:
 """ + "\n".join(f"- {k}: {v}" for k, v in ts.items()) + "\n\nWrite @DONE alone, when you are finished and have seen the results of your last actions." + guide
 
 
+GLUED = re.compile(r"(?<=[^\s`*\"'(@])@(?=(?:READ|EDIT|WRITE)[ \t]+[\w./-]+\.(?:axs|rs)\b|RUN[ \t]+[a-z]+|(?:TRY|DONE)[ \t]*$)", re.M)
+NATIVE = re.compile(r"[ \t]*<tool_call>[ \t]*@?(?=(?:READ|RUN|TRY|EDIT|WRITE|DONE)\b)")
+
+
+def tidy(text):
+    """Every action at the start of a line. Models forget the line break ("Let me read it.@READ app.axs") or fall into the
+    format of their own tools ("<tool_call>READ app.axs"); until v0.99 such an action was dropped without a word."""
+    return GLUED.sub("\n@", NATIVE.sub("\n@", text.replace("</tool_call>", "\n")))
+
+
+TIDY = [("Let me read it.@READ app.axs", ["READ app.axs"]), ("<tool_call>READ a.axs<tool_call>READ b.axs", ["READ a.axs", "READ b.axs"]),
+        ("@READ main.rs@READ lib.rs", ["READ main.rs", "READ lib.rs"]), (">>>>@RUN check", ["RUN check"]), ("Then@TRY\nreport stock", ["TRY"]),
+        ("- `@RUN check`: OK\n- **`@RUN diff`**: none\nI ran @RUN check before.", []), ("<tool_call>RUN check</tool_call>", ["RUN check"]),
+        ("mail a@b.axs\n@DONE", ["DONE"])]
+
+
 def do_actions(lang, ws, text, tools, log):
     marks = list(ACTION.finditer(text)); out, done, seen = [], False, set()
-    if not marks: return "No action found. Write actions such as @READ, @EDIT, @RUN or @DONE.", False
+    if not marks: log["no action"] += 1; return "No action found. Write actions such as @READ, @EDIT, @RUN or @DONE, each at the start of a line.", False
     for i, m in enumerate(marks[:ACTIONS]):
         kind, arg = m.group(1), m.group(2).strip()
         body = text[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(text)].strip("\n")
@@ -213,7 +229,7 @@ def do_actions(lang, ws, text, tools, log):
             else: open(path, "w").write(s.replace(e.group(1), e.group(2))); res = "edited"
         elif kind == "WRITE":
             if not os.path.basename(arg).endswith((".axs", ".rs")): res = f"not a source file: {arg}"
-            else: open(path, "w").write(re.sub(r"\A```\w*\n|\n```\s*\Z", "", body) + "\n"); res = "written"
+            else: open(path, "w").write(re.sub(r"\A```\w*\n|\n```\s*\Z|\n>>>>\s*\Z", "", body) + "\n"); res = "written"
         else: done = len(marks) == 1; res = "" if done else "write @DONE alone, after you have seen these results"
         out.append(f"## {kind} {arg}\n{res}")
     if len(marks) > ACTIONS: out.append(f"Only the first {ACTIONS} of your {len(marks)} actions were carried out."); log["too many actions"] += 1
@@ -303,6 +319,7 @@ def attempt(job, a):
         except Exception as e:  # noqa: BLE001 — recorded as such, not as a failed attempt
             err = f"{type(e).__name__}: {e}"; break
         for k in ("prompt_tokens", "completion_tokens"): usage[k] += u.get(k) or 0
+        text = tidy(text)
         if u.get("cut"):  # the token limit ended the reply: its last action may be incomplete, so it is not carried out
             log["cut off"] += 1; marks = list(ACTION.finditer(text)); text = text[:marks[-1].start()] if marks else ""
         res, done = do_actions(lang, ws, text, tools, log) if text.strip() or not u.get("cut") else ("", False)
@@ -375,6 +392,9 @@ def cmd_selftest(a):
     if not shutil.which("cargo"): a.langs = "axon"  # said in the summary
     jobs = [(l, t) for t in a.tasks.split(",") for l in a.langs.split(",")]
     with cf.ProcessPoolExecutor(a.jobs) as ex: bad = [b for r in ex.map(self_job, jobs) for b in r]
+    for text, want in TIDY:
+        got = [" ".join(x for x in m.groups() if x) for m in ACTION.finditer(tidy(text))]
+        if got != want: bad.append(f"actions in {text!r}: {got}")
     print(json.dumps({"summary": f"FAIL: {len(bad)} problems" if bad else
                       f"OK: {len(jobs)} pairs ({a.langs}) of program and request: the unchanged program matches the reference and fails the request, the gold patch passes",
                       "ok": not bad, "problems": bad}, indent=1, ensure_ascii=False))

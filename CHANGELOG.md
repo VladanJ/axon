@@ -4,6 +4,18 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.100: random values of recursive types end; the benchmark understands how models really write actions
+
+- **Fixed: `check`, `test`, `verify` and `diff` never finished** if a parameter had a type like `type Tree { value: Int, children: List<Tree> }`, a syntax tree
+  of two types, or a state that keeps its past states. Every constructor contains the type again, so the random value grew without end. Lists
+  of such types now get shorter with depth and are empty in the end; the values of all other types are the same as before. A model lost 300 s and its
+  design to this in the `undo` request. New gate step `gen` (`tools/check_gen.py`, 23 checks).
+- **A type without any value** (`type T { t: T }`) also hung; functions that take one are now `skipped` with the reason.
+- **Fixed: a generic type used above its declaration** was refused ("type 'Pair' takes 0 type argument(s), got 2"). The order of types does not matter now.
+- **The benchmark dropped actions without a word** when a model forgot the line break (`Let me read it.@READ app.axs`) or wrote its own tool format
+  (`<tool_call>READ app.axs`). That happened 131 times to one model in Axon and at most a few times in Rust, so it distorted the comparison. Both are accepted now,
+  and replies without an action are counted.
+
 ## v0.99: two old module bugs; ten harder change requests
 
 - **Fixed, a wrong-result bug:** named arguments in a call into another module (`m.f(b: 1, a: 2)`, `m.P(y: 1, x: 2)`) were read **by position**, and

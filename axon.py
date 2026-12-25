@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Axon prototype: parser, type/effect checker, interpreter with contracts,
 content hasher, property tester and optional renderer. No dependencies."""
-import sys, json, hashlib, random, difflib, signal, time, functools, re, os
+import difflib, functools, hashlib, json, math, os, random, re, signal, sys, time
 
 sys.setrecursionlimit(4000000)  # Interp.MAX_DEPTH calls of up to ~40 Python frames each (ToDo P2-5)
 
@@ -958,7 +958,9 @@ def load_types(forms):
             raise AxError("E_FORM", "(type Name (Ctor (field Type)...)...) with a capitalized Name and "
                           "at least one constructor", f"form[{i}]")
         if f[1] in TYPES or f[1] in BASE: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
-        TYPES[str(f[1])] = {}; TARITY[str(f[1])] = []  # params filled in the second pass (types may be mutually recursive)
+        TYPES[str(f[1])] = {}; TARITY[str(f[1])] = []  # constructors: second pass (types may be mutually recursive)
+        if isinstance(f[2], list) and f[2] and f[2][0] == "type-params":  # known before any use, also above the declaration (v0.100)
+            TARITY[str(f[1])] = [str(x) for x in f[2][1:]]
     for i, f in decls:
         tn, j = str(f[1]), 2
         tps = []
@@ -3152,6 +3154,68 @@ class Hasher:
 
 # ---------------------------------------------------------------- property testing
 
+SHAPES = {}  # type -> what `shape` found out, for as long as the declarations stay the same
+
+
+def shape(t):
+    """How values of the type `t` end (v0.100): (reaches a type that contains itself, reaches one of which every constructor
+    contains it again, {constructor: number of levels of its smallest value}). List and Option can always be empty.
+    A constructor without any finite value has math.inf levels."""
+    if t in SHAPES and SHAPES[t][0] is TYPES.get(t[1]): return SHAPES[t][1]
+
+    def adts(x):  # the declared types directly inside a type
+        if not isinstance(x, tuple): return []
+        if x[0] == "Adt": return [x]
+        return [a for y in x[1:] for a in adts(y)]
+    fields, todo = {}, [t]
+    while todo and len(fields) < 500:  # a type may contain itself with ever larger type arguments
+        x = todo.pop()
+        if x in fields: continue
+        sub = dict(zip(TARITY.get(x[1], []), x[2]))
+        fields[x] = {c: [subst(sub, ft) for _, ft in fs] for c, fs in TYPES[x[1]].items()}
+        todo += [a for fs in fields[x].values() for f in fs for a in adts(f)]
+    inside = {x: {a for fs in cs.values() for f in fs for a in adts(f)} for x, cs in fields.items()}
+
+    def reachable(x):
+        seen, todo = set(), list(inside.get(x, ()))
+        while todo:
+            y = todo.pop()
+            if y not in seen: seen.add(y); todo += inside.get(y, ())
+        return seen
+    cyclic = [x for x in fields if x in reachable(x)]
+    if len(fields) >= 500: cyclic = cyclic or [t]
+    endless = [x for x in cyclic if all(any(x[1] == a[1] for f in fs for a in adts(f)) for fs in fields[x].values())]
+    levels = {x: math.inf for x in fields}
+
+    def height(f): return levels.get(f, 0) if isinstance(f, tuple) and f[0] == "Adt" else 0
+    changed = True
+    while changed:
+        changed = False
+        for x, cs in fields.items():
+            n = min((1 + max(map(height, fs), default=0) for fs in cs.values()), default=math.inf)
+            if n < levels[x]: levels[x] = n; changed = True
+    res = bool(cyclic), bool(endless), {c: 1 + max(map(height, fs), default=0) for c, fs in fields[t].items()}
+    SHAPES[t] = TYPES[t[1]], res
+    return res
+
+
+def no_value(t):
+    """Whether the type has no finite value at all, such as `type T { t: T }`."""
+    return isinstance(t, tuple) and t[0] == "Adt" and min(shape(t)[2].values(), default=math.inf) == math.inf
+
+
+LENGTHS, FEWER, FEW = [0, 1, 2, 3, 5, 8], [0, 1, 2, 3], [0, 0, 0, 1, 1, 2]
+
+
+def lengths(t, depth):
+    """The lengths to choose from for a random List of `t`: shorter ones, and in the end only 0, where values of `t` would grow without end."""
+    while isinstance(t, tuple) and t[0] in ("List", "Option"): t = t[1]
+    if not isinstance(t, tuple) or t[0] != "Adt": return LENGTHS
+    cyclic, endless, levels = shape(t)
+    if min(levels.values(), default=math.inf) == math.inf or depth > 6 and cyclic: return [0]
+    return LENGTHS if not endless or depth < 1 else FEWER if depth < 3 else FEW
+
+
 def gen(t, rnd, depth=0):
     if t == "File": return None  # io functions are skipped by property testing
     if t == "Int":
@@ -3168,8 +3232,9 @@ def gen(t, rnd, depth=0):
                            "\u2028", "-12", "007",
                            "".join(rnd.choice("xyz -1") for _ in range(rnd.randint(1, 6)))])
     if t == "Unit": return None
-    if t[0] == "Option": return SOME(gen(t[1], rnd, depth + 1)) if rnd.random() < 0.7 else NONE()
+    if t[0] == "Option": return SOME(gen(t[1], rnd, depth + 1)) if rnd.random() < 0.7 and lengths(t[1], depth) != [0] else NONE()
     if t[0] == "Adt":
+        if no_value(t): raise AxError("E_TYPE", f"no value of type {tstr(t)} can be built: each one needs another one first", f"type:{t[1]}")
         ctors = TYPES[t[1]]
         tps = TARITY.get(t[1], [])
         sub = dict(zip(tps, t[2]))  # v0.66: substitute the type arguments into the field types
@@ -3177,11 +3242,13 @@ def gen(t, rnd, depth=0):
         if depth > 3:  # bound recursive types: prefer constructors that don't mention the type itself
             flat = [c for c in names if not any(t[1] in tstr(ft) for _, ft in ctors[c])]
             names = flat or names
+            if depth > 6 and shape(t)[0]:  # types that contain each other: the shortest way to an end
+                levels = shape(t)[2]; least = min(levels.values()); names = [c for c in ctors if levels[c] == least]
         c = rnd.choice(names)
         return Con(c, [gen(subst(sub, ft), rnd, depth + 1) for _, ft in ctors[c]])
     if t[0] == "Fn":
         raise AxError("E_FORM", "no random generator for function values", "")
-    return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice([0, 1, 2, 3, 5, 8]))]
+    return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice(lengths(t[1], depth)))]
 
 
 WEAK_COVERAGE = 0.9
@@ -3413,6 +3480,8 @@ def _prop_test(mod, fn, n, seed):
         return {"fn": fn.name, "status": "skipped", "reason": "performs io/ffi"}
     if any(has_fn(t) for _, t in fn.params):  # ToDo P1-4 part 2: no generator for function values
         return {"fn": fn.name, "status": "skipped", "reason": "takes a function: tested through its callers"}
+    empty = next((t for _, t in fn.params if no_value(t)), None)
+    if empty: return {"fn": fn.name, "status": "skipped", "reason": f"no value of type {tstr(empty)} can be built: each one needs another one first"}
     rnd, tried, rejected, start = random.Random(seed), 0, 0, time.time()
     old = signal.signal(signal.SIGALRM, _alarm)
     try:
