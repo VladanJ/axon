@@ -1,9 +1,11 @@
 # The maintenance benchmark
 
 [BENCHMARK.md](../BENCHMARK.md) ended with: Axon doesn't help with small new functions, and its remaining case is
-**changing code the model did not write**. This benchmark measures that. So far there is only a
-[trial](results/2026-12-25-trial/README.md) with 40 attempts. It showed that the setup works and that the requests it used are too easy; it says nothing about
-Axon against Rust.
+**changing code the model did not write**. This benchmark measures that. Results so far, with two cheap models:
+
+- [2026-12-26](results/2026-12-26-hard/README.md): 120 attempts at the 10 harder requests, 118 solved. No difference between languages or tools in what gets solved. Axon
+  uses about twice the input tokens; its extra tools make attempts longer and did not help. The runs did expose several bugs in Axon.
+- [2026-12-25](results/2026-12-25-trial/README.md): a trial with 40 attempts at 5 of the easier requests.
 
 - **The program:** a warehouse with a text command line (products, stock per location, customers, coupons, orders, reports), written
   twice with the same modules: [axon/](axon/) (about 670 lines, 9 modules) and [rust/](rust/) (about 850 lines, ordinary Rust without
@@ -28,6 +30,7 @@ python3 maintenance/bench.py run MODEL --out DIR --repeat 3 --spend             
 python3 maintenance/bench.py run qwen2.5-coder:14b --provider ollama --jobs 1 --out DIR  # a local model
 python3 maintenance/bench.py run google/gemma-4-12b-qat --provider lmstudio --context 32000 --max-tokens 6000 --jobs 1 --out DIR   # LM Studio
 python3 maintenance/bench.py report DIR
+python3 maintenance/effort.py DIR                                                        # turns, tokens and time, compared in pairs
 ```
 
 With `--repeat 3` a model gets 360 attempts, 90 per condition. The report gives a 95% interval (Wilson) for each. With 90 attempts it is up to

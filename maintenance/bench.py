@@ -324,6 +324,8 @@ def attempt(job, a):
             log["cut off"] += 1; marks = list(ACTION.finditer(text)); text = text[:marks[-1].start()] if marks else ""
         res, done = do_actions(lang, ws, text, tools, log) if text.strip() or not u.get("cut") else ("", False)
         if u.get("cut"): res += f"\n\nYour reply was cut off at {a.max_tokens} tokens, thinking included; its last action was not carried out. Act in smaller steps."
+        marks = list(ACTION.finditer(text))
+        if len(marks) > ACTIONS: text = text[:marks[ACTIONS].start()]  # the rest was not carried out, and could fill a small context window
         messages += [{"role": "assistant", "content": text}, {"role": "user", "content": res}]
         if done: break
     r = {"lang": lang, "tools": tools, "task": task, "repeat": rep, "model": a.model, "provider": a.provider, "turns": turn + 1, "done": done,

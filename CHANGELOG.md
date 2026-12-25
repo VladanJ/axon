@@ -4,6 +4,15 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.102: the maintenance benchmark with harder requests: no difference in what is solved, Axon costs more
+
+- **120 attempts, 2 cheap models, the 10 harder requests** ([results](./maintenance/results/2026-12-26-hard/README.md)): 118 solved, one failure in each language. The requests are still too
+  easy to tell the conditions apart by success.
+- **Effort can be compared, and it speaks against Axon here:** without extra tools about as many turns as Rust (1.13 times, interval 0.95 to 1.34) but 1.9 times the input tokens.
+  With `diff`, `context`, `impact` and `evidence` Axon attempts take 1.34 times the turns of those without, and nothing gets better. The behavioural diff never led to an edit.
+- **The first run of the same attempts** was worth more for what it broke: the bugs fixed in v0.99 and v0.100. Without those fixes Axon took 1.68 times the turns of Rust.
+- `maintenance/effort.py` compares turns, tokens and time in pairs. Of a reply with too many actions only the ones carried out are kept.
+
 ## v0.101: cutting a program into modules changes nothing; hashes of mutual recursion
 
 The two module bugs of v0.99 were found by accident, so this version looks for more on purpose. `tools/check_split.py` cuts every single-file example into
