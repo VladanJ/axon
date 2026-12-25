@@ -2,7 +2,7 @@
 """The maintenance benchmark: an agent changes an existing program that it did not write; hidden tests decide.
 
   bench.py selftest [--jobs N] [--lang axon,rust] [--tasks a,b]   check the benchmark itself (no model)
-  bench.py run MODEL --out DIR [--provider openrouter|ollama|scripted] [--langs axon,rust] [--tools off,on]
+  bench.py run MODEL --out DIR [--provider openrouter|ollama|lmstudio|scripted] [--langs axon,rust] [--tools off,on]
                [--tasks a,b] [--repeat N] [--jobs N] [--turns N] [--spend]
   bench.py report DIR
 
@@ -19,6 +19,7 @@ import tasks as T  # noqa: E402
 
 SRC = {"axon": "", "rust": "src"}  # where the source files are in a workspace
 LIMIT = 8000  # characters of tool output that an agent sees
+ACTIONS = 30  # actions carried out per reply: small models can repeat one endlessly
 
 
 # ------------------------------------------------------------------ running a program
@@ -189,11 +190,13 @@ Tools for @RUN:
 
 
 def do_actions(lang, ws, text, tools, log):
-    marks = list(ACTION.finditer(text)); out, done = [], False
+    marks = list(ACTION.finditer(text)); out, done, seen = [], False, set()
     if not marks: return "No action found. Write actions such as @READ, @EDIT, @RUN or @DONE.", False
-    for i, m in enumerate(marks):
+    for i, m in enumerate(marks[:ACTIONS]):
         kind, arg = m.group(1), m.group(2).strip()
         body = text[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(text)].strip("\n")
+        if kind == "READ" and arg in seen: log["repeated read"] += 1; continue  # shown above, and not edited since
+        seen = seen | {arg} if kind == "READ" else seen - {arg}
         log[kind.lower() if kind != "RUN" else "run " + arg.split(" ")[0]] += 1
         path = os.path.join(ws, SRC[lang], os.path.basename(arg))
         if kind in ("READ", "EDIT") and (not arg or not os.path.isfile(path)): res = f"no such file: {arg}"
@@ -213,6 +216,7 @@ def do_actions(lang, ws, text, tools, log):
             else: open(path, "w").write(re.sub(r"\A```\w*\n|\n```\s*\Z", "", body) + "\n"); res = "written"
         else: done = len(marks) == 1; res = "" if done else "write @DONE alone, after you have seen these results"
         out.append(f"## {kind} {arg}\n{res}")
+    if len(marks) > ACTIONS: out.append(f"Only the first {ACTIONS} of your {len(marks)} actions were carried out."); log["too many actions"] += 1
     return "\n\n".join(out), done
 
 
@@ -236,6 +240,36 @@ def ollama(model, messages, a):
                    {"Content-Type": "application/json"}), timeout=1800).read())
     return r["message"]["content"], {"prompt_tokens": r.get("prompt_eval_count", 0), "completion_tokens": r.get("eval_count", 0),
                                      "cut": r.get("done_reason") == "length"}
+
+
+def lmstudio(model, messages, a):
+    """LM Studio's local server. It listens on Windows only, so from WSL the request goes through Windows' curl.exe."""
+    url = a.url or "http://localhost:1234/v1/chat/completions"
+    body = json.dumps({"model": model, "messages": messages, "temperature": a.temp, "max_tokens": a.max_tokens}).encode()
+    curl = "/mnt/c/Windows/System32/curl.exe"
+    if os.path.exists(curl):
+        p = subprocess.run([curl, "-sS", "-m", "1800", "-H", "Content-Type: application/json", "--data-binary", "@-", url], input=body, capture_output=True)
+        raw = p.stdout
+        if p.returncode: raise RuntimeError(p.stderr.decode(errors="replace").strip()[:300])
+    else: raw = urllib.request.urlopen(urllib.request.Request(url, body, {"Content-Type": "application/json"}), timeout=1800).read()
+    r = json.loads(raw)
+    if "choices" not in r: raise RuntimeError(json.dumps(r.get("error", r))[:300])
+    c = r["choices"][0]
+    return c["message"].get("content") or "", dict(r.get("usage", {}), cut=c.get("finish_reason") == "length")
+
+
+GONE = "[This result was removed to save space. Repeat the action if you need it.]"
+
+
+def fit(messages, a, log):
+    """For a model with a small context window (--context): forget the oldest results first. About 3 characters are a token."""
+    room = 3 * (a.context - a.max_tokens)
+    for m in messages[3:-1]:
+        if sum(len(x["content"]) for x in messages) <= room: return
+        if m["role"] == "user" and len(m["content"]) > len(GONE): m["content"] = GONE; log["forgotten"] += 1
+
+
+CALL = {"openrouter": openrouter, "ollama": ollama, "lmstudio": lmstudio}
 
 
 def scripted(lang, task, tools):
@@ -264,7 +298,8 @@ def attempt(job, a):
     play = scripted(lang, task, tools) if a.provider == "scripted" else None
     for turn in range(a.turns):
         try:
-            text, u = (next(play), {}) if play else (openrouter if a.provider == "openrouter" else ollama)(a.model, messages, a)
+            if a.context: fit(messages, a, log)
+            text, u = (next(play), {}) if play else CALL[a.provider](a.model, messages, a)
         except Exception as e:  # noqa: BLE001 — recorded as such, not as a failed attempt
             err = f"{type(e).__name__}: {e}"; break
         for k in ("prompt_tokens", "completion_tokens"): usage[k] += u.get(k) or 0
@@ -359,8 +394,9 @@ if __name__ == "__main__":
         p.add_argument("--tasks", default=",".join(T.TASKS)); p.add_argument("--jobs", type=int, default=6)
         p.add_argument("--repeat", type=int, default=1); p.add_argument("--turns", type=int, default=25)
         p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=32000)  # thinking counts: 8000 left some models no room to answer
-        p.add_argument("--provider", choices=["openrouter", "ollama", "scripted"], default="openrouter")
-        p.add_argument("--spend", action="store_true")
+        p.add_argument("--provider", choices=[*CALL, "scripted"], default="openrouter")
+        p.add_argument("--spend", action="store_true"); p.add_argument("--url", help="lmstudio: another address")
+        p.add_argument("--context", type=int, default=0, help="the context window in tokens, if it is small")
     a = ap.parse_args()
     if getattr(a, "out", None): a.out = os.path.abspath(a.out)
     sys.exit({"selftest": cmd_selftest, "run": cmd_run, "report": cmd_report}[a.cmd](a))

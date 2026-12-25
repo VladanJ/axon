@@ -1386,11 +1386,12 @@ def load_file(path):
         return entry
 
     root = go(path, None, [])
-    order, stack = [], [root]
+    order, stack, placed = [], [root], set()
     while stack:
         e = stack.pop(0)
-        order.append(e)
-        stack[0:0] = [x for x in e["imports"].values() if x not in order]
+        if e["path"] in placed: continue  # a module that several others import is loaded once (v0.99)
+        placed.add(e["path"]); order.append(e)
+        stack[0:0] = e["imports"].values()
     forms, modules = [], {}
     for e in order:
         modules[e["prefix"] or ""] = {"name": e["modname"], "path": e["path"], "src": e["src"],
@@ -3680,6 +3681,17 @@ def verdict(ok, errors, unit_tests, props):
     return "OK" if ok else "FAIL" if bad else "INCOMPLETE"
 
 
+def reaches_broken(mod, broken, start):
+    """The first of the functions `start`, or of those they call, directly or not, that has errors (or None)."""
+    seen, todo = set(), list(start)
+    while todo:
+        f = todo.pop()
+        if f in broken: return f
+        if f in seen: continue
+        seen.add(f); todo += [n for k, n in fn_refs(mod.fns[f]) if k == "fn" and n in mod.fns]
+    return None
+
+
 def verify(mod, src_path, names=None):
     """Hash-keyed incremental verification. Content hashing embeds callee hashes, so the set
     of functions whose hash changed since the last verify is exactly the edited functions plus
@@ -3709,7 +3721,7 @@ def verify(mod, src_path, names=None):
     changed_set, reached_by = set(changed), {}
     calls, callers = call_graph(mod)
     called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
-    broken = set(mod.fns) - good
+    broken, stuck = set(mod.fns) - good, set()
     warnings = list(ck.warnings)
     # Property tests: only the changed functions (same skip rule as `test`).
     props = []
@@ -3720,6 +3732,11 @@ def verify(mod, src_path, names=None):
         if n in called and not f.requires and not f.ensures:
             props.append({"fn": n, "status": "skipped",
                           "reason": "helper without contracts: tested through its callers"})
+            continue
+        culprit = reaches_broken(mod, broken, [n])
+        if culprit:  # running it would only show the same error again, as a crash (v0.99)
+            stuck.add(n)
+            props.append({"fn": n, "status": "skipped", "reason": f"calls '{culprit}', which has errors"})
             continue
         p = prop_test(mod, f)
         if "warning" in p:
@@ -3734,15 +3751,7 @@ def verify(mod, src_path, names=None):
         reached_by[name] = callees
         if not (callees & changed_set) and (names or base_tests.get(name) == cur_tests[name]):
             continue  # (a new or edited test runs even when no function changed)
-        culprit = None
-        seen, todo = set(), list(callees)
-        while todo and culprit is None:
-            f = todo.pop()
-            if f in broken:
-                culprit = f
-            elif f not in seen:
-                seen.add(f)
-                todo += [m for k, m in fn_refs(mod.fns[f]) if k == "fn" and m in mod.fns]
+        culprit = reaches_broken(mod, broken, callees)
         if culprit:
             ut.append({"test": name, "status": "skipped",
                        "reason": f"calls '{culprit}', which has errors"})
@@ -3753,7 +3762,7 @@ def verify(mod, src_path, names=None):
           and all(p["status"] != "counterexample" for p in props))
     # What must be verified again next time: whatever failed, and whatever this run did not look at.
     bad_tests = {t["test"] for t in ut if t["status"] != "passed"}
-    suspect = {p["fn"] for p in props if p["status"] in ("counterexample", "incomplete")} | broken
+    suspect = {p["fn"] for p in props if p["status"] in ("counterexample", "incomplete")} | broken | stuck
     suspect |= {n for n, g in gaps(mod).items() if "hole" in g}
     suspect |= {f for t in bad_tests for f in reached_by.get(t, ())}
     ran = {t["test"] for t in ut}
@@ -4969,17 +4978,9 @@ def main(argv):
         bad_test_paths = {e.get("path") for e in ck.errors}
         broken = set(mod.fns) - good
 
-        def reaches_broken(e):
-            seen, todo = set(), [n for k, n in refs(e, set()) if k == "fn" and n in mod.fns]
-            while todo:
-                f = todo.pop()
-                if f in broken: return f
-                if f in seen: continue
-                seen.add(f); todo += [n for k, n in fn_refs(mod.fns[f]) if k == "fn" and n in mod.fns]
-            return None
         for name, e, code in mod.tests:
             if f"test:{name}" in bad_test_paths: continue
-            b = reaches_broken(e)
+            b = reaches_broken(mod, broken, [n for k, n in refs(e, set()) if k == "fn" and n in mod.fns])
             if b:
                 res["unit_tests"].append({"test": name, "status": "skipped",
                                           "reason": f"calls '{b}', which has errors (see errors)"}); continue
@@ -4994,6 +4995,9 @@ def main(argv):
                                           "reason": "helper without contracts: tested through its callers"})
                 continue
             if n in good:
+                b = reaches_broken(mod, broken, [n])
+                if b:  # running it would only show the same error again, as a crash (v0.99)
+                    res["properties"].append({"fn": n, "status": "skipped", "reason": f"calls '{b}', which has errors (see errors)"}); continue
                 p = prop_test(mod, mod.fns[n])
                 if "warning" in p: res["warnings"].append(p.pop("warning"))
                 res["properties"].append(p)

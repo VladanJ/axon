@@ -431,3 +431,507 @@ pub fn cancel(''')],
 
 pub fn units_ordered''')],
 }
+
+# ---------------------------------------------------------------- the harder requests
+
+A_PLACED = ("orders.axs", "let placed = rebuild(o,", "let placed = rebuild(lock(s, o),")
+A_CANCEL = ("orders.axs", "rebuild(o, status: model.Cancelled", "rebuild(lock(s, o), status: model.Cancelled")
+def a_lock(field, now):
+    return ("orders.axs", "fn replace(", f'''// The order as it leaves the draft state: later changes do not concern it.
+fn lock(s: model.State, o: model.Order) -> model.Order {{
+    if o.status != model.Draft {{ return o }}
+    model.Order(id: o.id, customer: o.customer, {field}: {now}, status: o.status, lines: o.lines, coupon: o.coupon,
+        picks: o.picks, returns: o.returns)
+}}
+
+fn replace(''')
+A_ADD_PRICE = "price: s.products[p].price))"
+
+AXON.update({
+"tax-change": [("model.axs", "type State {", "type Rates { standard: Int, reduced: Int, exempt: Int }\n\ntype State {\n    rates: Rates,"),
+    ("model.axs", "State(products: [],", "State(rates: Rates(standard: 20, reduced: 10, exempt: 0), products: [],"),
+    ("model.axs", "State(products: s", "State(rates: s.rates, products: s"), ("model.axs", "State(products: products", "State(rates: s.rates, products: products"),
+    ("model.axs", "pub fn status_name", '''pub fn with_rates(s: State, rates: Rates) -> State {
+    State(rates: rates, products: s.products, locations: s.locations, bins: s.bins, customers: s.customers, coupons: s.coupons, orders: s.orders)
+}
+
+pub fn status_name'''),
+    ("model.axs", "id: Str, customer: Str, status", "id: Str, customer: Str, rates: Rates, status"),
+    ("orders.axs", A_KEEP, "customer: o.customer, rates: o.rates, status:"), ("orders.axs", A_NEW, "customer: customer, rates: s.rates, status:"),
+    a_lock("rates", "s.rates"), A_PLACED, A_CANCEL,
+    ("pricing.axs", '''pub fn tax_percent(c: model.Category) -> Int
+ensures result >= 0 && result <= 100
+{ match c { model.Standard => 20, model.Reduced => 10, model.Exempt => 0 } }''', '''pub fn tax_percent(r: model.Rates, c: model.Category) -> Int
+{ match c { model.Standard => r.standard, model.Reduced => r.reduced, model.Exempt => r.exempt } }'''),
+    ("pricing.axs", "tax_percent(s.products[i].category)", "tax_percent(if o.status == model.Draft { s.rates } else { o.rates }, s.products[i].category)"),
+    ("pricing.axs", "    s.products.all(", "    [s.rates, o.rates].all(|r| [r.standard, r.reduced, r.exempt].all(|p| p >= 0 && p <= 90)) && s.products.all("),
+    ("catalog.axs", "pub fn add_customer", '''pub fn set_tax(s: model.State, category: Str, percent: Str) -> model.Outcome {
+    match model.parse_category(category) {
+        None => model.Refused("bad category " + category),
+        Some(c) => match money.parse_within(percent, lo: 0, hi: 90) {
+            None => model.Refused("bad percent " + percent),
+            Some(p) => {
+                let r = s.rates
+                let rates = match c {
+                    model.Standard => model.Rates(standard: p, reduced: r.reduced, exempt: r.exempt),
+                    model.Reduced => model.Rates(standard: r.standard, reduced: p, exempt: r.exempt),
+                    model.Exempt => model.Rates(standard: r.standard, reduced: r.reduced, exempt: p)
+                }
+                model.Done(model.with_rates(s, rates), ["ok tax " + category + " " + show(p)])
+            }
+        }
+    }
+}
+
+pub fn add_customer'''), acmd("tax", "n != 2", "tax CATEGORY PERCENT", "catalog.set_tax(s, category: w[1], percent: w[2])")],
+"tier-change": [("model.axs", "id: Str, customer: Str, status", "id: Str, customer: Str, tier: Tier, status"),
+    ("orders.axs", A_KEEP, "customer: o.customer, tier: o.tier, status:"), ("orders.axs", A_NEW, "customer: customer, tier: lookup.tier_of(s, customer), status:"),
+    a_lock("tier", "lookup.tier_of(s, o.customer)"), A_PLACED, A_CANCEL,
+    ("pricing.axs", "tier_percent(lookup.tier_of(s, o.customer))", "tier_percent(order_tier(s, o))"),
+    ("pricing.axs", "// Quantities and prices", '''// The tier that applies: a draft follows the customer.
+pub fn order_tier(s: model.State, o: model.Order) -> model.Tier {
+    if o.status == model.Draft { lookup.tier_of(s, o.customer) } else { o.tier }
+}
+
+// Quantities and prices'''), ("reports.axs", "lookup.tier_of(s, o.customer)", "pricing.order_tier(s, o)"),
+    ("catalog.axs", "pub fn add_coupon", '''pub fn set_tier(s: model.State, id: Str, tier: Str) -> model.Outcome {
+    match lookup.customer(s, id) {
+        None => model.Refused("unknown customer " + id),
+        Some(i) => match model.parse_tier(tier) {
+            None => model.Refused("bad tier " + tier),
+            Some(t) => model.Done(model.with_customers(s, s.customers.set(i, model.Customer(id: id, tier: t, name: s.customers[i].name))),
+                ["ok tier " + id + " " + tier])
+        }
+    }
+}
+
+pub fn add_coupon'''), acmd("tier", "n != 2", "tier CUSTOMER TIER", "catalog.set_tier(s, id: w[1], tier: w[2])")],
+"rename": [("orders.axs", "pub fn units_ordered", '''fn renamed(o: model.Order, sku: Str, new: Str) -> model.Order {
+    model.Order(id: o.id, customer: o.customer, status: o.status, coupon: o.coupon,
+        lines: o.lines.map(|l| if l.sku == sku { model.Line(sku: new, qty: l.qty, price: l.price) } else { l }),
+        picks: o.picks.map(|p| if p.sku == sku { model.Pick(sku: new, location: p.location, qty: p.qty) } else { p }),
+        returns: o.returns.map(|r| if r.sku == sku { model.Return(sku: new, qty: r.qty) } else { r }))
+}
+
+pub fn rename(s: model.State, sku: Str, new: Str) -> model.Outcome {
+    match lookup.product(s, sku) {
+        None => model.Refused("unknown product " + sku),
+        Some(i) => {
+            if is_some(lookup.product(s, new)) { return model.Refused("duplicate product " + new) }
+            let p = s.products[i]
+            let a = model.with_products(s, s.products.set(i, model.Product(sku: new, price: p.price, category: p.category, name: p.name)))
+            let b = model.with_bins(a, s.bins.map(|b| if b.sku == sku {
+                model.Bin(sku: new, location: b.location, on_hand: b.on_hand, reserved: b.reserved) } else { b }))
+            model.Done(model.with_orders(b, s.orders.map(|o| renamed(o, sku, new))), ["ok rename " + sku + " " + new])
+        }
+    }
+}
+
+pub fn units_ordered'''), acmd("rename", "n != 2", "rename SKU NEW", "orders.rename(s, sku: w[1], new: w[2])")],
+"undo": [("app.axs", "    var out: List<Str> = []\n    for line in lines {\n        match execute", '''    var past: List<model.State> = []
+    var out: List<Str> = []
+    for line in lines {
+        if words(line) == ["undo"] {
+            if past.len() == 0 { out.push("error: nothing to undo") }
+            else { s = past.last(); past = past.pop(); out.push("ok undo") }
+            continue
+        }
+        match execute'''), ("app.axs", "=> { s = next;", '=> { if printed[0].starts_with("ok ") { past.push(s) } s = next;'),
+    ("app.axs", ACMD, '    else if cmd == "undo" { usage("undo") }\n' + ACMD)],
+"close": [("orders.axs", "pub fn units_ordered", '''pub fn close_location(s: model.State, name: Str) -> model.Outcome {
+    if !s.locations.contains(name) { return model.Refused("unknown location " + name) }
+    if s.locations.len() == 1 { return model.Refused("last location " + name) }
+    let open = s.locations.filter(|l| l != name)
+    let to = open[0]
+    var bins = s.bins.filter(|b| b.location != name)
+    for b in s.bins { if b.location == name { bins = stock.adjust(bins, sku: b.sku, location: to, hand: b.on_hand, held: b.reserved) } }
+    let orders = s.orders.map(|o| rebuild(o, status: o.status, lines: o.lines, picks: o.picks.map(|p|
+        if p.location == name { model.Pick(sku: p.sku, location: to, qty: p.qty) } else { p })))
+    model.Done(model.with_orders(model.with_bins(model.with_locations(s, open), bins), orders), ["ok close " + name])
+}
+
+pub fn units_ordered'''), acmd("close", "n != 1", "close LOCATION", "orders.close_location(s, w[1])")],
+"origin": [("orders.axs", "let bins = stock.adjust(s.bins, sku: sku, location: s.locations[0], hand: n, held: 0)",
+            "let bins = stock.put_back(s.bins, o.picks.filter(|p| p.sku == sku), before: units_returned(o, sku), qty: n)"),
+    ("stock.axs", "fn two_bins", '''// Return units to where they were picked; the first `before` units are back already.
+pub fn put_back(bins: List<model.Bin>, picks: List<model.Pick>, before: Int, qty: Int) -> List<model.Bin> {
+    var all = bins
+    var skip = before
+    var left = qty
+    for p in picks {
+        let here = min(max(0, p.qty - skip), left)
+        skip = max(0, skip - p.qty)
+        left = left - here
+        if here > 0 { all = adjust(all, sku: p.sku, location: p.location, hand: here, held: 0) }
+    }
+    all
+}
+
+fn two_bins''')],
+"split": [("orders.axs", "pub fn units_ordered", '''pub fn split(s: model.State, id: Str, new: Str, sku: Str) -> model.Outcome {
+''' + A_ORDER + '''            if o.status != model.Placed { return wrong_status(o) }
+            if is_some(lookup.order(s, new)) { return model.Refused("duplicate order " + new) }
+            let stay = o.lines.filter(|l| l.sku != sku)
+            if stay.len() == o.lines.len() { return model.Refused(sku + " is not in order " + id) }
+            if stay.len() == 0 { return model.Refused("order " + id + " would be empty") }
+            let moved = model.Order(id: new, customer: o.customer, status: o.status, lines: o.lines.filter(|l| l.sku == sku),
+                coupon: o.coupon, picks: o.picks.filter(|p| p.sku == sku), returns: [])
+            let rest = replace(s, i, rebuild(o, status: o.status, lines: stay, picks: o.picks.filter(|p| p.sku != sku)))
+            model.Done(model.with_orders(rest, rest.orders.push(moved)), ["ok split " + id + " " + new])
+        }
+    }
+}
+
+pub fn units_ordered'''), acmd("split", "n != 3", "split ORDER NEW SKU", "orders.split(s, id: w[1], new: w[2], sku: w[3])")],
+"add-to-placed": [("orders.axs", '''            if o.status != model.Draft { return wrong_status(o) }
+            match lookup.product''', '''            if o.status != model.Draft && o.status != model.Placed { return wrong_status(o) }
+            match lookup.product'''),
+    ("orders.axs", '''                        model.Done(replace(s, i, rebuild(o, status: o.status, lines: lines, picks: o.picks)),''', '''                        let have = stock.available(s.bins, sku)
+                        if o.status == model.Placed && n > have {
+                            return model.Refused("not enough " + sku + ": need " + show(n) + ", have " + show(have))
+                        }
+                        let more = if o.status == model.Placed { stock.allocate(s.bins, locations: s.locations, sku: sku, qty: n) } else { [] }
+                        let held = model.with_bins(s, stock.reserve(s.bins, more))
+                        model.Done(replace(held, i, rebuild(o, status: o.status, lines: lines, picks: o.picks + more)),''')],
+"partial-ship": [("app.axs", '''if n != 1 { usage("ship ORDER") }''', '''if n == 3 { orders.ship_part(s, id: w[1], sku: w[2], qty: w[3]) } else if n != 1 { usage("ship ORDER [SKU QTY]") }'''),
+    ("orders.axs", "            let freed = ", '''            if o.status == model.Placed && o.picks.map(|p| p.qty).sum() < o.lines.map(|l| l.qty).sum() {
+                return model.Refused("order " + id + " is partly shipped")
+            }
+            let freed = '''),
+    ("orders.axs", "pub fn cancel(", '''pub fn ship_part(s: model.State, id: Str, sku: Str, qty: Str) -> model.Outcome {
+''' + A_ORDER + '''            if o.status != model.Placed { return wrong_status(o) }
+            if is_none(lookup.product(s, sku)) { return model.Refused("unknown product " + sku) }
+            match money.parse_quantity(qty) {
+                None => model.Refused("bad quantity " + qty),
+                Some(n) => {
+                    let left = o.picks.filter(|p| p.sku == sku).map(|p| p.qty).sum()
+                    if n > left { return model.Refused("cannot ship " + show(n) + " " + sku + ": " + show(left) + " left") }
+                    var go: List<model.Pick> = []
+                    var stay: List<model.Pick> = []
+                    var todo = n
+                    for p in o.picks {
+                        let k = if p.sku == sku { min(p.qty, todo) } else { 0 }
+                        todo = todo - k
+                        if k > 0 { go.push(model.Pick(sku: p.sku, location: p.location, qty: k)) }
+                        if k < p.qty { stay.push(model.Pick(sku: p.sku, location: p.location, qty: p.qty - k)) }
+                    }
+                    let status = if stay.len() == 0 { model.Shipped } else { model.Placed }
+                    let gone = model.with_bins(s, stock.dispatch(s.bins, go))
+                    model.Done(replace(gone, i, rebuild(o, status: status, lines: o.lines, picks: stay)),
+                        ["ok shipped " + id + " " + sku + " " + show(n)])
+                }
+            }
+        }
+    }
+}
+
+pub fn cancel(''')],
+"backorder": [("model.axs", "id: Str, customer: Str, status", "id: Str, customer: Str, turn: Int, status"),
+    ("orders.axs", A_KEEP, "customer: o.customer, turn: o.turn, status:"), ("orders.axs", A_NEW, "customer: customer, turn: 0, status:"),
+    ("orders.axs", '''    for l in o.lines {
+        let need = o.lines.filter(|x| x.sku == l.sku).map(|x| x.qty).sum()
+        let have = stock.available(s.bins, l.sku)
+        if need > have { return "not enough " + l.sku + ": need " + show(need) + ", have " + show(have) }
+    }
+''', ""),
+    ("orders.axs", '''            let placed = rebuild(o, status: model.Placed, lines: lines, picks: picks)
+            model.Done(replace(model.with_bins(s, bins), i, placed), ["ok placed " + id + " " + money.show_money(total)])''',
+     '''            let turn = s.orders.fold(0, |m, x| max(m, x.turn)) + 1
+            let placed = model.Order(id: o.id, customer: o.customer, turn: turn, status: model.Placed, lines: lines, coupon: o.coupon,
+                picks: picks, returns: o.returns)
+            let wait = if missing(placed) > 0 { " waiting " + show(missing(placed)) } else { "" }
+            model.Done(replace(model.with_bins(s, bins), i, placed), ["ok placed " + id + " " + money.show_money(total) + wait])'''),
+    ("orders.axs", "            let gone = ", '''            if missing(o) > 0 { return model.Refused("order " + id + " waits for " + show(missing(o)) + " units") }
+            let gone = '''),
+    ("orders.axs", 'model.Done(replace(freed, i, rebuild(o, status: model.Cancelled, lines: o.lines, picks: [])),', 'model.Done(feed(replace(freed, i, rebuild(o, status: model.Cancelled, lines: o.lines, picks: []))),'),
+    ("orders.axs", "model.Done(replace(model.with_bins(s, bins), i, changed), [\"ok returned", "model.Done(feed(replace(model.with_bins(s, bins), i, changed)), [\"ok returned"),
+    ("app.axs", "catalog.receive(s, sku: w[1], location: w[2], qty: w[3])", "orders.fed(catalog.receive(s, sku: w[1], location: w[2], qty: w[3]))"),
+    ("orders.axs", "pub fn place(", '''// Units that a placed order still waits for.
+fn missing(o: model.Order) -> Int { o.lines.map(|l| l.qty).sum() - o.picks.map(|p| p.qty).sum() }
+
+// Give free units to the orders that wait for them, in the order in which they were placed.
+pub fn feed(s: model.State) -> model.State {
+    var now = s
+    for turn in 1..s.orders.fold(0, |m, x| max(m, x.turn)) + 1 {
+        match now.orders.position(|o| o.turn == turn && o.status == model.Placed) {
+            Some(i) => {
+                for l in now.orders[i].lines {
+                    let o = now.orders[i]
+                    let need = units_ordered(o, l.sku) - o.picks.filter(|p| p.sku == l.sku).map(|p| p.qty).sum()
+                    if need > 0 {
+                        let more = stock.allocate(now.bins, locations: now.locations, sku: l.sku, qty: need)
+                        let held = model.with_bins(now, stock.reserve(now.bins, more))
+                        now = replace(held, i, rebuild(o, status: o.status, lines: o.lines, picks: o.picks + more))
+                    }
+                }
+            },
+            None => {}
+        }
+    }
+    now
+}
+
+pub fn fed(r: model.Outcome) -> model.Outcome {
+    match r { model.Done(s, out) => model.Done(feed(s), out), model.Refused(why) => model.Refused(why) }
+}
+
+pub fn place('''),
+    ("orders.axs", '''                let part = stock.allocate(bins''', '''                let part = stock.allocate(bins''')],
+})
+
+R_NEW = "        customer: customer.into(),\n"
+R_LEAVE = ("orders.rs", "    s.orders[i].status = Status::Cancelled;", "    lock(s, i);\n    s.orders[i].status = Status::Cancelled;")
+R_PLACE = ("orders.rs", "    let mut placed = s.orders[i].clone();", "    lock(s, i);\n    let mut placed = s.orders[i].clone();")
+def r_lock(body):
+    return ("orders.rs", "pub fn place(", f'''/// The order leaves the draft state: later changes do not concern it.
+fn lock(s: &mut State, i: usize) {{
+    if s.orders[i].status == Status::Draft {{
+        {body}
+    }}
+}}
+
+pub fn place(''')
+
+RUST.update({
+"tax-change": [("model.rs", "#[derive(Debug, Default)]\npub struct State {\n", '''/// Tax percentages.
+#[derive(Debug, Clone, Copy)]
+pub struct Rates {
+    pub standard: i64,
+    pub reduced: i64,
+    pub exempt: i64,
+}
+
+impl Default for Rates {
+    fn default() -> Self {
+        Rates { standard: 20, reduced: 10, exempt: 0 }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct State {
+    pub rates: Rates,
+'''), ("model.rs", "    pub customer: String,\n", "    pub customer: String,\n    pub rates: Rates,\n"), ("orders.rs", R_NEW, R_NEW + "        rates: s.rates,\n"),
+    r_lock("s.orders[i].rates = s.rates;"), R_PLACE, R_LEAVE,
+    ("pricing.rs", '''tax_percent(c: Category) -> i64 {
+    match c {
+        Category::Standard => 20,
+        Category::Reduced => 10,
+        Category::Exempt => 0,''', '''tax_percent(r: Rates, c: Category) -> i64 {
+    match c {
+        Category::Standard => r.standard,
+        Category::Reduced => r.reduced,
+        Category::Exempt => r.exempt,'''), ("pricing.rs", "Order, State", "Order, Rates, State"),
+    ("pricing.rs", "    let rate = s.product(&l.sku).map_or(0, |p| tax_percent(p.category));", '''    let rates = if o.status == Status::Draft { s.rates } else { o.rates };
+    let rate = s.product(&l.sku).map_or(0, |p| tax_percent(rates, p.category));'''),
+    rcmd("tax", "[category, percent]", "tax CATEGORY PERCENT", "catalog::set_tax(s, category, percent)"), ("catalog.rs", "pub fn add_customer", '''pub fn set_tax(s: &mut State, category: &str, percent: &str) -> Outcome {
+    let c = Category::parse(category).ok_or(format!("bad category {category}"))?;
+    let p = money::parse_within(percent, 0, 90).ok_or(format!("bad percent {percent}"))?;
+    match c {
+        Category::Standard => s.rates.standard = p,
+        Category::Reduced => s.rates.reduced = p,
+        Category::Exempt => s.rates.exempt = p,
+    }
+    Ok(vec![format!("ok tax {category} {p}")])
+}
+
+pub fn add_customer''')],
+"tier-change": [("model.rs", "    pub customer: String,\n", "    pub customer: String,\n    pub tier: Tier,\n"), ("orders.rs", R_NEW, R_NEW + "        tier: s.tier_of(customer),\n"),
+    r_lock("s.orders[i].tier = s.tier_of(&s.orders[i].customer);"), R_PLACE, R_LEAVE,
+    ("lookup.rs", "    pub fn tier_of(", '''    /// The tier that applies to an order: a draft follows the customer.
+    pub fn order_tier(&self, o: &Order) -> Tier {
+        if o.status == Status::Draft {
+            self.tier_of(&o.customer)
+        } else {
+            o.tier
+        }
+    }
+
+    pub fn tier_of('''), ("pricing.rs", "s.tier_of(&o.customer)", "s.order_tier(o)"), ("reports.rs", "s.tier_of(&o.customer)", "s.order_tier(o)"),
+    rcmd("tier", "[id, tier]", "tier CUSTOMER TIER", "catalog::set_tier(s, id, tier)"), ("catalog.rs", "pub fn add_coupon", '''pub fn set_tier(s: &mut State, id: &str, tier: &str) -> Outcome {
+    let c = s.customers.iter_mut().find(|c| c.id == id).ok_or(format!("unknown customer {id}"))?;
+    c.tier = Tier::parse(tier).ok_or(format!("bad tier {tier}"))?;
+    Ok(vec![format!("ok tier {id} {tier}")])
+}
+
+pub fn add_coupon''')],
+"rename": [rcmd("rename", "[sku, new]", "rename SKU NEW", "orders::rename(s, sku, new)"), ("orders.rs", "pub fn units_ordered", '''pub fn rename(s: &mut State, sku: &str, new: &str) -> Outcome {
+    if s.product(sku).is_none() {
+        return Err(format!("unknown product {sku}"));
+    }
+    if s.product(new).is_some() {
+        return Err(format!("duplicate product {new}"));
+    }
+    let names = s.products.iter_mut().map(|p| &mut p.sku).chain(s.bins.iter_mut().map(|b| &mut b.sku));
+    let in_orders = s.orders.iter_mut().flat_map(|o| {
+        let lines = o.lines.iter_mut().map(|l| &mut l.sku);
+        lines.chain(o.picks.iter_mut().map(|p| &mut p.sku)).chain(o.returns.iter_mut().map(|r| &mut r.sku))
+    });
+    names.chain(in_orders).filter(|n| *n == sku).for_each(|n| *n = new.into());
+    Ok(vec![format!("ok rename {sku} {new}")])
+}
+
+pub fn units_ordered''')],
+"undo": [("model.rs", "#[derive(Debug, Default)]\npub struct State", "#[derive(Debug, Default, Clone)]\npub struct State"),
+    ("lib.rs", "    let mut out = Vec::new();\n    for line in lines {\n        match execute(&mut s, line) {\n            Ok(printed) => out.extend(printed),", '''    let mut out = Vec::new();
+    let mut past: Vec<State> = Vec::new();
+    for line in lines {
+        if line.split(' ').filter(|w| !w.is_empty()).eq(["undo"]) {
+            match past.pop() {
+                Some(before) => {
+                    s = before;
+                    out.push("ok undo".to_string());
+                }
+                None => out.push("error: nothing to undo".to_string()),
+            }
+            continue;
+        }
+        let before = s.clone();
+        match execute(&mut s, line) {
+            Ok(printed) => {
+                if printed[0].starts_with("ok ") {
+                    past.push(before);
+                }
+                out.extend(printed)
+            }'''), ("lib.rs", RCMD, '        ("undo", _) => usage("undo"),\n' + RCMD)],
+"close": [rcmd("close", "[name]", "close LOCATION", "orders::close_location(s, name)"), ("orders.rs", "pub fn units_ordered", '''pub fn close_location(s: &mut State, name: &str) -> Outcome {
+    if !s.locations.iter().any(|l| l == name) {
+        return Err(format!("unknown location {name}"));
+    }
+    if s.locations.len() == 1 {
+        return Err(format!("last location {name}"));
+    }
+    s.locations.retain(|l| l != name);
+    let to = s.locations[0].clone();
+    let (moved, mut bins): (Vec<_>, Vec<_>) = std::mem::take(&mut s.bins).into_iter().partition(|b| b.location == name);
+    for b in moved {
+        stock::adjust(&mut bins, &b.sku, &to, b.on_hand, b.reserved);
+    }
+    s.bins = bins;
+    for p in s.orders.iter_mut().flat_map(|o| &mut o.picks).filter(|p| p.location == name) {
+        p.location = to.clone();
+    }
+    Ok(vec![format!("ok close {name}")])
+}
+
+pub fn units_ordered''')],
+"origin": [("orders.rs", '''    s.orders[i].returns.push(Return { sku: sku.into(), qty: n });
+    let first = s.locations[0].clone();
+    stock::adjust(&mut s.bins, sku, &first, n, 0);
+''', '''    let (mut skip, mut todo) = (units_returned(&s.orders[i], sku), n);
+    for p in s.orders[i].picks.iter().filter(|p| p.sku == sku) {
+        let here = (p.qty - skip).max(0).min(todo);
+        skip = (skip - p.qty).max(0);
+        todo -= here;
+        stock::adjust(&mut s.bins, sku, &p.location, here, 0);
+    }
+    s.orders[i].returns.push(Return { sku: sku.into(), qty: n });
+''')],
+"split": [rcmd("split", "[id, new, sku]", "split ORDER NEW SKU", "orders::split(s, id, new, sku)"), ("orders.rs", "pub fn units_ordered", '''pub fn split(s: &mut State, id: &str, new: &str, sku: &str) -> Outcome {
+    let i = s.order_in(id, &[Status::Placed])?;
+    if s.order(new).is_some() {
+        return Err(format!("duplicate order {new}"));
+    }
+    let o = &mut s.orders[i];
+    if o.lines.iter().all(|l| l.sku != sku) {
+        return Err(format!("{sku} is not in order {id}"));
+    }
+    if o.lines.iter().all(|l| l.sku == sku) {
+        return Err(format!("order {id} would be empty"));
+    }
+    let mut moved = o.clone();
+    moved.id = new.into();
+    moved.lines.retain(|l| l.sku == sku);
+    moved.picks.retain(|p| p.sku == sku);
+    o.lines.retain(|l| l.sku != sku);
+    o.picks.retain(|p| p.sku != sku);
+    s.orders.push(moved);
+    Ok(vec![format!("ok split {id} {new}")])
+}
+
+pub fn units_ordered''')],
+"add-to-placed": [("orders.rs", '''    let i = s.order_in(id, &[Status::Draft])?;
+    let price''', '''    let i = s.order_in(id, &[Status::Draft, Status::Placed])?;
+    let price'''), ("orders.rs", "    s.orders[i].lines.push(", '''    if s.orders[i].status == Status::Placed {
+        let have = stock::available(&s.bins, sku);
+        if n > have {
+            return Err(format!("not enough {sku}: need {n}, have {have}"));
+        }
+        let more = stock::allocate(&s.bins, &s.locations, sku, n);
+        stock::reserve(&mut s.bins, &more);
+        s.orders[i].picks.extend(more);
+    }
+    s.orders[i].lines.push(''')],
+"partial-ship": [("lib.rs", '''        ("ship", _) => usage("ship ORDER"),''', '''        ("ship", [id, sku, qty]) => orders::ship_part(s, id, sku, qty),
+        ("ship", _) => usage("ship ORDER [SKU QTY]"),'''),
+    ("orders.rs", "    stock::release(&mut s.bins, &s.orders[i].picks);\n    s.orders[i].picks.clear();\n    s.orders[i].status = Status::Cancelled;", '''    let o = &s.orders[i];
+    let reserved: i64 = o.picks.iter().map(|p| p.qty).sum();
+    if o.status == Status::Placed && reserved < o.lines.iter().map(|l| l.qty).sum() {
+        return Err(format!("order {id} is partly shipped"));
+    }
+    stock::release(&mut s.bins, &s.orders[i].picks);
+    s.orders[i].picks.clear();
+    s.orders[i].status = Status::Cancelled;'''),
+    ("orders.rs", "pub fn cancel(", '''pub fn ship_part(s: &mut State, id: &str, sku: &str, qty: &str) -> Outcome {
+    let i = s.order_in(id, &[Status::Placed])?;
+    if s.product(sku).is_none() {
+        return Err(format!("unknown product {sku}"));
+    }
+    let n = money::parse_quantity(qty).ok_or(format!("bad quantity {qty}"))?;
+    let left: i64 = s.orders[i].picks.iter().filter(|p| p.sku == sku).map(|p| p.qty).sum();
+    if n > left {
+        return Err(format!("cannot ship {n} {sku}: {left} left"));
+    }
+    let mut todo = n;
+    for p in s.orders[i].picks.iter_mut().filter(|p| p.sku == sku) {
+        let go = p.qty.min(todo);
+        todo -= go;
+        p.qty -= go;
+        stock::adjust(&mut s.bins, sku, &p.location, -go, -go);
+    }
+    s.orders[i].picks.retain(|p| p.qty > 0);
+    if s.orders[i].picks.is_empty() {
+        s.orders[i].status = Status::Shipped;
+    }
+    Ok(vec![format!("ok shipped {id} {sku} {n}")])
+}
+
+pub fn cancel(''')],
+"backorder": [("model.rs", "    pub customer: String,\n", "    pub customer: String,\n    pub turn: usize,\n"), ("orders.rs", R_NEW, R_NEW + "        turn: 0,\n"),
+    ("orders.rs", '''    for l in &o.lines {
+        let need = units_ordered(o, &l.sku);
+        let have = stock::available(&s.bins, &l.sku);
+        if need > have {
+            return Err(format!("not enough {}: need {need}, have {have}", l.sku));
+        }
+    }
+''', ""), ("orders.rs", "    placed.status = Status::Placed;\n", "    placed.status = Status::Placed;\n    placed.turn = s.orders.iter().map(|o| o.turn).max().unwrap_or(0) + 1;\n    let wait = missing(&placed);\n"),
+    ("orders.rs", '''    Ok(vec![format!("ok placed {id} {}", money::show(total))])''', '''    let wait = if wait > 0 { format!(" waiting {wait}") } else { String::new() };
+    Ok(vec![format!("ok placed {id} {}{wait}", money::show(total))])'''),
+    ("orders.rs", "    stock::dispatch(", '''    let wait = missing(&s.orders[i]);
+    if wait > 0 {
+        return Err(format!("order {id} waits for {wait} units"));
+    }
+    stock::dispatch('''), ("orders.rs", "    s.orders[i].status = Status::Cancelled;", "    s.orders[i].status = Status::Cancelled;\n    feed(s);"),
+    ("orders.rs", "    stock::adjust(&mut s.bins, sku, &first, n, 0);", "    stock::adjust(&mut s.bins, sku, &first, n, 0);\n    feed(s);"),
+    ("catalog.rs", "    Ok(vec![format!(\"ok stock", "    crate::orders::feed(s);\n    Ok(vec![format!(\"ok stock"),
+    ("orders.rs", "pub fn place(", '''/// Units that a placed order still waits for.
+fn missing(o: &Order) -> i64 {
+    o.lines.iter().map(|l| l.qty).sum::<i64>() - o.picks.iter().map(|p| p.qty).sum::<i64>()
+}
+
+/// Give free units to the orders that wait for them, in the order in which they were placed.
+pub fn feed(s: &mut State) {
+    let mut waiting: Vec<usize> = (0..s.orders.len()).filter(|&i| s.orders[i].status == Status::Placed).collect();
+    waiting.sort_by_key(|&i| s.orders[i].turn);
+    for i in waiting {
+        for l in s.orders[i].lines.clone() {
+            let got: i64 = s.orders[i].picks.iter().filter(|p| p.sku == l.sku).map(|p| p.qty).sum();
+            let more = stock::allocate(&s.bins, &s.locations, &l.sku, units_ordered(&s.orders[i], &l.sku) - got);
+            stock::reserve(&mut s.bins, &more);
+            s.orders[i].picks.extend(more);
+        }
+    }
+}
+
+pub fn place(''')],
+})

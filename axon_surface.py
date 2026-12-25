@@ -912,7 +912,11 @@ class Translator:
             name, args = e[2], e[3]
             if name == "code": name = "str-code" if args else "code"
             if isinstance(e[1], tuple) and e[1][0] == "name" and e[1][1] in getattr(Translator, "modules", ()):
-                return [S(e[1][1] + "." + core_name(name))] + [self.E(a, env) for _, a in args]  # mod.f(...)
+                out = [S(e[1][1] + "." + core_name(name))]  # mod.f(...)
+                for n, a in args:  # v0.99: the names used to be dropped, so the values went by position
+                    if n is not None: out.append(S(":" + (n if name[:1].isupper() else core_name(n))))
+                    out.append(self.E(a, env))
+                return out
             return self.call(name, [(None, e[1])] + args, env, e[4])
         if k == "quant":
             _, q, v, a, b, body, ln = e
@@ -1269,10 +1273,15 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
         e.d["line"] = ERRS[0].d.get("line", 1)
         e.d["syntax_errors"] = [x.d for x in ERRS]
         raise e
+    own = {}
     for it in items:
         # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)
         if it[0] in ("fn", "test", "type"):
-            ITEM_LINES[item_key(it[0], it[1], prefix)] = it[6] if it[0] == "fn" else it[3]
+            key, line = item_key(it[0], it[1], prefix), it[6] if it[0] == "fn" else it[3]
+            if it[0] != "test" and key in own:  # v0.99: with both lines
+                e = AxError("E_DUPLICATE", f"{it[0]} '{key.partition(':')[2]}' defined twice, on lines {own[key]} and {line}", key, fix="remove or rename one of them")
+                e.d["line"] = line; raise e
+            own[key] = ITEM_LINES[key] = line
     Translator.user_fns = {core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}

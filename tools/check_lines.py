@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Diagnostics point at the right place in a program of several files (v0.97).
+"""Programs of several files: diagnostics point at the right place (v0.97), named arguments and import order work (v0.99).
 
 Every error has the line in its own file; an error in an imported module also names the `file`. Until v0.96 the
 main module of a program with imports had no lines at all, and the line of an imported module came without its file.
 Also: a line that starts with `&&`, `==`, `+`, ... continues the previous one, as rustfmt writes it.
+
+From v0.65 to v0.98 named arguments of a call into another module were read by position, without any error, and a module
+imported again after a module that imports it too was loaded twice: "defined twice", in a correct program.
 
 usage: python3 tools/check_lines.py      exit 0 iff everything holds
 """
@@ -63,9 +66,43 @@ def main():
         j = axon("test", p); expect("pub type", j["ok"], j)
         open(p, "w").write('fn f(s: Str) -> Str {\n    let a = s\n        + "b"\n        + "c"\n    a\n}\ntest t: f("a") == "abc"\n')
         j = axon("test", p); expect("lines starting with +", j["ok"], j)
+        open(os.path.join(d, "names.axs"), "w").write("type P { x: Int, y: Int }\ntype N = N(list: Int, get: Int)\n"
+            "pub fn sub(a: Int, b: Int, c: Int) -> Int\nrequires a < 99 && b < 99 && c < 99 && a > -99 && b > -99 && c > -99\n{ a - b * 10 + c * 100 }\n"
+            "pub fn odd(list: Int, get: Int) -> Int { if list > get { 1 } else { 0 } }\n")
+        for what, e in [("all named", "names.sub(c: 3, b: 2, a: 1) == 281"), ("mixed", "names.sub(1, c: 3, b: 2) == 281"), ("the first one last", "names.sub(2, 3, a: 1) == 281"),
+                        ("fields", "names.P(y: 1, x: 2).x == 2"), ("parameters named like builtins", "names.odd(get: 1, list: 2) == 1"),
+                        ("fields named like builtins", "names.N(get: 1, list: 2) == names.N(2, 1)")]:
+            open(p, "w").write(f"import names\ntest t: {e}\n")
+            j = axon("test", p); expect(f"named arguments across modules: {what}", j["ok"], j)
+        for e in ("names.sub(q: 1, b: 2, c: 3) == 1", "names.P(x: 1, x: 2).x == 1", "names.P(x: 1, z: 2).x == 1"):
+            open(p, "w").write(f"import names\ntest t: {e}\n")
+            j = axon("check", p); expect(f"refused: {e}", not j["ok"], j)
+        open(p, "w").write("import names\nfn f(a: Int, b: Int) -> names.P { names.P(b, a) }\nfn g(x: Int, y: Int) -> names.P { names.P(y, x) }\n")
+        j = axon("check", p); expect("a plausible swap is reported across modules", [w["code"] for w in j["warnings"]] == ["W_NAMED_REQUIRED"], j)
+        def write(name, text): open(os.path.join(d, name), "w").write(text)
+        write("base.axs", "type P { x: Int }\npub fn g(x: Int) -> Int { x }\n")
+        write("mid.axs", "import base\npub fn f(p: base.P) -> Int { base.g(p.x) }\n")
+        write("deep.axs", "import mid\nimport base\npub fn d(x: Int) -> Int { mid.f(base.P(x)) }\n")
+        for order in (("mid", "base"), ("base", "mid"), ("deep", "mid", "base"), ("base", "deep", "mid"), ("mid", "deep", "base")):
+            write("one.axs", "".join(f"import {m}\n" for m in order) + "test t: mid.f(base.P(3)) == base.g(3)\n")
+            j = axon("test", p); expect(f"imports in the order {', '.join(order)}", j["ok"], j)
+        write("one.axs", "import mid\nfn a(x: Int) -> Int { x }\nfn a(x: Int) -> Int { x + 1 }\n")
+        j = axon("check", p); expect("a function that really is defined twice", j["errors"][0]["code"] == "E_DUPLICATE", j)
+        expect("... with the line of the second one", j["errors"][0].get("line") == 3, j)
+        write("dup.axs", "type T = A | B\n\ntype T = C\n")
+        write("one.axs", "import dup\nfn a(x: Int) -> Int { x }\n")
+        j = axon("check", p); e = j["errors"][0]
+        expect("... and with its file in an imported module", (e["code"], e.get("line"), os.path.basename(e.get("file") or "")) == ("E_DUPLICATE", 3, "dup.axs"), j)
+        write("base2.axs", 'pub fn bad(x: Int) -> Int\nrequires x > 0\n{ x + "a" }\n')
+        write("one.axs", "import base2\nfn ok(x: Int) -> Int\nrequires x > 0 && x < 9\nensures result > 0\n{ base2.bad(x) }\nfn top(x: Int) -> Int\nrequires x > 0 && x < 9\nensures result > 0\n{ ok(x) }\n")
+        for cmd in ("test", "verify"):
+            j = axon(cmd, p); expect(f"{cmd}: callers of a function with errors are not run", not j["ok"] and "E_INTERNAL" not in json.dumps(j) and not j.get("counterexamples"), j)
+        j = axon("verify", p); expect("verify again: still not OK", not j["ok"], j)
+        write("base2.axs", "pub fn bad(x: Int) -> Int\nrequires x > 0\n{ x - 1 }\n")
+        j = axon("verify", p); expect("verify after the repair: the skipped callers are tested now", len(j.get("counterexamples", [])) == 2, j)
     print(json.dumps({"ok": not BAD, "checks": N[0], "failures": BAD, "summary":
                       f"FAIL: {', '.join(b['case'] for b in BAD)}" if BAD else
-                      f"OK: {N[0]} checks of lines and files in programs of several modules"}, indent=2, ensure_ascii=False))
+                      f"OK: {N[0]} checks of lines, files, named arguments and import order in programs of several modules"}, indent=2, ensure_ascii=False))
     return 1 if BAD else 0
 
 

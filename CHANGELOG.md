@@ -4,6 +4,24 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.99: two old module bugs; ten harder change requests
+
+- **Fixed, a wrong-result bug:** named arguments in a call into another module (`m.f(b: 1, a: 2)`, `m.P(y: 1, x: 2)`) were read **by position**, and
+  an unknown or repeated name was accepted. `check` said nothing. It has been so since imports exist (v0.65). Calls inside one module were
+  always right. Now both work the same way. Programs that named their arguments in the declared order keep their meaning; no definition
+  hash in the repository changes. Writing the solution of a new benchmark request (`rename`) found it. The first trial's Axon attempts
+  were scored again with the fix: every outcome is the same.
+- **Fixed: correct programs refused as "defined twice".** If a module imports `a` and then `b`, and `a` imports `b` too, `b` was loaded twice and
+  `check` said that its first type or function is "defined twice". With the two import lines swapped, the same program worked. Also since v0.65.
+  A model in the harder benchmark run below lost a whole attempt to it: it renamed the function twice, and the new name was "defined twice" as well.
+- **A function that really is defined twice** is now reported with both lines, and with the file in an imported module. There was no line before.
+- **Callers of a function with errors are not run.** `test` and `verify` ran their property tests anyway and reported the same mistake again as a
+  crash (`E_INTERNAL: ValueError: 'taxes' is not in list`). They are now `skipped` with the reason, as unit tests were, and tested after the repair.
+- **Ten harder requests** in `maintenance/`, 30 in all, with solutions in both languages and 600 more hidden sessions.
+- **`--provider lmstudio`** for a local model in LM Studio, also from WSL, and `--context N` for a small context window (the oldest results are forgotten first).
+  At most 30 actions per reply are carried out, and repeated reads in one reply are skipped: a local model once wrote 979 reads in one reply.
+- `tools/check_lines.py` has 22 new checks for all of this.
+
 ## v0.98: the maintenance benchmark after a first trial with models
 
 - **Trial:** 40 attempts, 2 cheap models, 5 requests, $0.63 ([results](./maintenance/results/2026-12-25-trial/README.md)). 35 solved; all 5 failures come
