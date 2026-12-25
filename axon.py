@@ -3349,27 +3349,33 @@ def verify_baseline_path(src_path):
 
 
 def load_baseline(path):
+    """(function hashes, test hashes) that passed. Version 1 files also recorded functions that failed
+    or were never tested, so they are not trusted."""
     try:
-        d = json.load(open(path))
-        return d.get("hashes", {}) if isinstance(d, dict) else {}
+        with open(path) as fh: d = json.load(fh)
+        if isinstance(d, dict) and d.get("version") == 2: return d.get("hashes", {}), d.get("tests", {})
     except (OSError, ValueError):
-        return {}
+        pass
+    return {}, {}
 
 
-def save_baseline(path, mod, hs):
-    json.dump({"version": 1, "module": mod.name,
-               "hashes": {n: hs.h(n) for n in mod.fns}}, open(path, "w"), indent=2)
+def save_baseline(path, mod, hashes, tests):
+    with open(path, "w") as fh:
+        json.dump({"version": 2, "module": mod.name, "hashes": hashes, "tests": tests}, fh, indent=2)
 
 
 def verify(mod, src_path, names=None):
     """Hash-keyed incremental verification. Content hashing embeds callee hashes, so the set
     of functions whose hash changed since the last verify is exactly the edited functions plus
     their transitive callers. Only that slice is re-tested; everything else is known-good.
+    The baseline only ever records what passed (v0.93): a failure is reported again until it is fixed.
     `names` (optional) focuses the report on those functions and their dependents."""
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)
     cur = {n: hs.h(n) for n in mod.fns}
-    base = load_baseline(verify_baseline_path(src_path))
+    base, base_tests = load_baseline(verify_baseline_path(src_path))
+    cur_tests = {n: hashlib.sha256(json.dumps([hs.c(e, {}, ""), code]).encode()).hexdigest()[:12]
+                 for n, e, code in mod.tests}
     changed = [n for n in sorted(mod.fns) if base.get(n) != cur[n]]
     removed = [n for n in base if n not in cur]
     if names:
@@ -3379,7 +3385,7 @@ def verify(mod, src_path, names=None):
             keep |= reach(callers, n)  # the function and everything that calls it
         changed = [n for n in changed if n in keep]
         removed = [n for n in removed if n in keep]
-    changed_set = set(changed)
+    changed_set, reached_by = set(changed), {}
     calls, callers = call_graph(mod)
     called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
     broken = set(mod.fns) - good
@@ -3404,8 +3410,9 @@ def verify(mod, src_path, names=None):
         callees = set()
         for d in (m for k, m in refs(e, set()) if k == "fn" and m in mod.fns):
             callees |= reach(calls, d)
-        if not (callees & changed_set):
-            continue
+        reached_by[name] = callees
+        if not (callees & changed_set) and (names or base_tests.get(name) == cur_tests[name]):
+            continue  # (a new or edited test runs even when no function changed)
         culprit = None
         seen, todo = set(), list(callees)
         while todo and culprit is None:
@@ -3445,12 +3452,21 @@ def verify(mod, src_path, names=None):
                        "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
     ok = (not ck.errors and all(t["status"] == "passed" for t in ut)
           and all(p["status"] != "counterexample" for p in props))
+    # What must be verified again next time: whatever failed, and whatever this run did not look at.
+    bad_tests = {t["test"] for t in ut if t["status"] != "passed"}
+    suspect = {p["fn"] for p in props if p["status"] == "counterexample"} | broken
+    suspect |= {f for t in bad_tests for f in reached_by.get(t, ())}
+    ran = {t["test"] for t in ut}
+    save_baseline(verify_baseline_path(src_path), mod,
+                  {n: h for n, h in cur.items() if n not in suspect and (n in changed_set or base.get(n) == h)},
+                  {n: h for n, h in cur_tests.items()
+                   if n not in bad_tests and (n in ran or base_tests.get(n) == h)})
     changed_info = [{"fn": n, "old": base.get(n), "new": cur[n]} for n in changed]
     changed_info += [{"fn": n, "old": base.get(n), "new": None, "removed": True} for n in removed]
     cex = [p["fn"] for p in props if p["status"] == "counterexample"]
     tested = [p for p in props if p["status"] != "skipped"]
     skipped = sum(p["status"] == "skipped" for p in props)
-    if not changed and not removed:
+    if not changed and not removed and not ut:
         summary = "OK: no changes since last verify" if ok else f"FAIL: {len(ck.errors)} errors"
     else:
         summary = (f"{'OK' if ok else 'FAIL'}: {len(changed)} changed; "
@@ -3463,7 +3479,6 @@ def verify(mod, src_path, names=None):
            "counterexamples": [p for p in props if p["status"] == "counterexample"],
            "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")]}
     out = {k: v for k, v in out.items() if v or k in ("ok", "changed")}
-    save_baseline(verify_baseline_path(src_path), mod, hs)
     return out
 
 
@@ -4182,6 +4197,7 @@ def prove(mod, names, budget=200_000):
     proved (all inputs checked), refuted (a counterexample), or unbounded (add (domain ...)).
     This is bounded model checking, the deterministic precursor to an SMT backend."""
     import axon_smt  # ToDo R10: fix hints for the reported reasons
+    import axon_evidence
     from itertools import product
     ck = Checker(mod); good = ck.check()
     if ck.errors:
@@ -4240,6 +4256,8 @@ def prove(mod, names, budget=200_000):
             else:
                 entry = {"fn": name, "status": "unbounded",
                          "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"}
+                if axon_smt.z3 is None:
+                    entry["fix"] = f"{axon_evidence.solver_fix()}; or " + entry["fix"]
                 if isinstance(cex, str) and cex:  # the SMT's reason, e.g. `internal: ...` (ToDo R1)
                     entry["reason"] = cex
                     hint = axon_smt.fix_hint(cex)  # ToDo R10: a fix hint for the reason
@@ -4274,13 +4292,19 @@ def prove(mod, names, budget=200_000):
         else:
             results.append({"fn": name, "status": "proved", "cases": tried, "rejected": rejected})
     ref = [r for r in results if r["status"] == "refuted"]
-    summary = (f"{'OK' if not ref else 'FAIL'}: "
-               f"{sum(r['status'] == 'proved' for r in results)} proved, "
+    done, left = (sum(r["status"] == s for r in results) for s in ("proved", "unbounded"))
+    # v0.93: "OK" means every contract was proved. A run that proved nothing is not a success either
+    # (without z3 it used to be "OK: 0 proved"), so it is not `ok`.
+    word = "FAIL" if ref else "OK" if not left else "INCOMPLETE" if done else "NOTHING PROVED"
+    summary = (f"{word}: "
+               f"{done} proved, "
                f"{len(ref)} refuted, "
-               f"{sum(r['status'] == 'unbounded' for r in results)} unbounded, "
+               f"{left} unbounded, "
                f"{sum(r['status'] == 'skipped' for r in results)} skipped"
                + (f", refuted: {', '.join(r['fn'] for r in ref)}" if ref else ""))
-    return {"ok": not ref, "summary": summary, "functions": results}
+    out = {"ok": word in ("OK", "INCOMPLETE"), "complete": word == "OK", "summary": summary, "functions": results}
+    if left and axon_evidence.solver_note(): out["note"] = axon_evidence.solver_note()
+    return out
 
 
 # ---------------------------------------------------------------- mutation testing
@@ -4524,7 +4548,7 @@ def emit(obj):
 
 
 def main(argv):
-    usage = ("usage: axon.py (check|test|verify|prove|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]\n"
+    usage = ("usage: axon.py (check|test|verify|prove|evidence|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]\n"
              "       axon.py diff OLD NEW [FN...] | diff FILE --rev REV [FN...]")
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
@@ -4579,6 +4603,14 @@ def main(argv):
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                            "fix": suggest(bad[0], mod.fns)}]}); return 1
         r = prove(mod, names or list(mod.fns))
+        emit(r); return 0 if r["ok"] else 1
+    if cmd == "evidence":
+        import axon_evidence  # noqa: E402
+        bad = [n for n in argv[2:] if n not in mod.fns]
+        if bad:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                           "fix": suggest(bad[0], mod.fns)}]}); return 1
+        r = axon_evidence.evidence(mod, argv[2:])
         emit(r); return 0 if r["ok"] else 1
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1

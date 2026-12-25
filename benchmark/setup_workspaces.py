@@ -114,7 +114,7 @@ def make(root):
         if lang == "axon-llm":  # ToDo P3-7 (v0.83): the implementation and AXON_FOR_LLMS.md only
             a = os.path.join(ws, "axon")
             os.makedirs(a, exist_ok=True)
-            for f in ("axon.py", "axon_surface.py", "axon_smt.py", "axon_diff.py", "AXON_FOR_LLMS.md"):
+            for f in ("axon.py", "axon_surface.py", "axon_smt.py", "axon_diff.py", "axon_evidence.py", "AXON_FOR_LLMS.md"):
                 shutil.copy(os.path.join(REPO, f), a)
         if lang == "axon":  # the language: implementation, reference, examples (no benchmark files)
             a = os.path.join(ws, "axon")

@@ -4,6 +4,22 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.93: the tools claim no more than they checked — `evidence`, honest `prove`, `verify` that remembers failures
+
+- **Fixed: `verify` forgot failures.** It saved the new hashes even when a test or property failed, so running it
+  again on the same broken module said "OK: no changes since last verify" (since `verify` exists). With a function
+  filter it also recorded functions it had never tested. The baseline now holds only what passed, and also the hash of
+  each unit test, so an edited expected value runs again. Old baseline files are ignored once (format version 2).
+- **`prove` no longer says "OK: 0 proved".** `OK` means every contract was proved (`complete`), `INCOMPLETE` that some
+  were, `NOTHING PROVED` that none was; the last one exits 1. Without z3 the `fix` says how to install it, and a
+  `note` says that only the bounded prover ran.
+- **`axon.py evidence FILE [FN...]`** (`axon_evidence.py`, SPEC §9.2): per contract `proved`, `proved_in_domain`,
+  `tested` (with the number of cases and the reason there is no proof), `assumed` (externs), `unchecked` or
+  `refuted`, plus the weakest link among the callees. On `binsearch.ax`: 5 tested, 0 proved, 5 functions without a
+  contract.
+- **Gate step `trust`** (`tools/check_trust.py`). Negative control: on v0.92 the second `verify` of the failing module
+  answers "OK: no changes since last verify".
+
 ## v0.92: `diff` — what did an edit change?; `mutate` works again on modules with tests
 
 - **`axon.py diff OLD NEW` / `diff FILE --rev REV`** (`axon_diff.py`, SPEC §9.1). For every function whose content

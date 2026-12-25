@@ -67,6 +67,7 @@ python3 axon.py check   examples/basics.ax          # types, effects, exhaustive
 python3 axon.py test    examples/basics.ax          # unit tests + property tests of every contract
 python3 axon.py verify  examples/binsearch.ax       # re-verify only what changed since last verify
 python3 axon.py prove   examples/v06.ax             # prove contracts exhaustively over their (domain ...)
+python3 axon.py evidence examples/binsearch.ax      # per contract: proved, tested (n cases), assumed or unchecked
 python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
 python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
 python3 axon.py diff    examples/csv.axs --rev HEAD~1   # what an edit changed: smallest differing input, weakened specs
@@ -160,6 +161,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `diff`: the smallest input on which old and new code differ, and contracts or tests that got weaker | Unnoticed behaviour changes; passing a check by weakening it |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, recursion, loops) | Sampling instead of knowing a contract holds |
+| `evidence`: how each contract was established, and the weakest link it relies on | "OK" that means 300 random cases, or nothing |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 

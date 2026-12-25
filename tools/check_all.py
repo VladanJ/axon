@@ -373,6 +373,11 @@ def main(argv):
     report["steps"]["diff"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append(f"diff: {j.get('summary') if isinstance(j, dict) else j}")
+    # v0.93: verify/prove/evidence never claim more than they checked
+    rc, j = run(["python3", "tools/check_trust.py"])
+    report["steps"]["trust"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append(f"trust: {j.get('summary') if isinstance(j, dict) else j}")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

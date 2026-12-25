@@ -18,7 +18,8 @@ python3 axon.py rust   f.axs out/   # compile to a Rust crate (same semantics; c
 
 Edit → `check` until `"ok": true` → `test` → `prove`. Every diagnostic is JSON with `code`, `message`,
 `line` and usually `fix`: apply the fix literally. `refuted` comes with input values that break the
-contract. `unbounded` with a `reason`/`hint` means "not proved, not refuted"; it is not a failure.
+contract. `unbounded` with a `reason`/`hint` means "not proved, not refuted". `axon.py evidence f.axs` tells, per
+contract, whether it is proved, only tested, or unchecked: say that when you report your work, not just "OK".
 
 ## A module
 

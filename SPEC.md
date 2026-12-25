@@ -357,6 +357,7 @@ axon.py check   FILE              static checks -> {ok, errors, warnings, functi
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/test only what changed since the last verify
 axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
+axon.py evidence FILE [FN...]    how well each contract is established: proved | proved_in_domain | tested | assumed | unchecked | refuted, with the weakest link (§9.2)
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
 axon.py diff    OLD NEW [FN...]   what an edit changed: the smallest input on which the two versions of a function differ, contracts/tests/domains that got weaker (§9.1); `diff FILE --rev REV` compares with a git revision
@@ -391,6 +392,26 @@ unit tests; both preconditions must hold. A generic function is compared at `Int
 strong, `requires` not shown to accept at least as much, removed or changed tests, narrowed domains, removed
 functions with contracts. With `--spec-gate` a non-empty list fails the command (exit 1): run it in CI against the
 approved revision, where the author of the edit cannot change the baseline.
+
+### 9.2 How certain is a result? (v0.93)
+
+`evidence FILE [FN...]` gives every contract the strongest level this run reached:
+
+| Level | Meaning |
+|---|---|
+| `proved` | holds for all inputs (SMT) |
+| `proved_in_domain` | holds for every input inside the declared `domain`, not outside it |
+| `tested` | held on `cases` random inputs; `not_proved` says why there is no proof, `weak` that few inputs qualified |
+| `assumed` | the contract of an `extern`: a statement about foreign code |
+| `unchecked` | nothing ran |
+| `refuted` | an input breaks it (the command fails) |
+
+A function without a contract is `no_contract`. `weakest_link` names the weakest function among its transitive callees
+if that is weaker than the function's own level.
+
+`prove` summaries start with `OK` only if every contract was proved (`complete: true`), with `INCOMPLETE` if some
+were, and with `NOTHING PROVED` if none was; the last is not `ok` (exit 1). `verify` records only what passed, so a
+failure is reported on every run until it is fixed, and a test runs again when its own text changes.
 
 ### `context` output
 
