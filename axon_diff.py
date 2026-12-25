@@ -14,6 +14,7 @@ usage: axon.py diff OLD NEW [FN...] [--cases N] [--seconds S] [--spec-gate]
 import contextlib, io, json, os, random, shutil, signal, subprocess, tempfile, time
 
 import axon as A
+import axon_world
 from axon import Sym, Str
 
 CASES, FN_SECONDS, SHRINK_SECONDS, CASE_SECONDS = 300, 10.0, 5.0, 1.0
@@ -186,24 +187,27 @@ def admits(w, fn, args):
     finally: A.disarm()
 
 
-def outcome(w, fn, args):
-    """(kind, text) of a call: a value, a declared failure or an error code; plus what it printed."""
+def outcome(w, fn, args, seed):
+    """(kind, text) of a call: a value, a declared failure or an error code; plus what it did outside: (printed,
+    files written). `seed` decides how the simulated world answers, the same for both versions."""
     w.use()
-    out = io.StringIO()
+    out, world = io.StringIO(), axon_world.Seeded(seed)
     A.arm(CASE_SECONDS)
     try:
-        r = ("value", A.vshow(A._flat(A.Interp(w.mod, out=out).call(fn.name, list(args)))))
+        r = ("value", A.vshow(A._flat(A.Interp(w.mod, out=out, world=world).call(fn.name, list(args)))))
     except A.AxFail as f: r = ("fail", f"fail({A.vshow(A._flat(f.value))})")
     except A.AxError as e: r = ("error", e.d["code"])
     except RecursionError: r = ("error", "E_DEPTH")
     except A._Slow: r = ("slow", "")
     finally: A.disarm()
-    return r + ((out.getvalue(),) if out.getvalue() else ())
+    did = (out.getvalue(), world.changes())
+    return r + ((did,) if any(did) else ())
 
 
 def shown(o):
     text = o[1] if len(o[1]) <= 400 else o[1][:400] + "..."
-    return text if len(o) == 2 else {"result": text, "printed": o[2][:400]}
+    if len(o) == 2: return text
+    return {"result": text, **({"printed": o[2][0][:400]} if o[2][0] else {}), **({"wrote": list(o[2][1][:10])} if o[2][1] else {})}
 
 
 def smaller(t, v):
@@ -264,7 +268,8 @@ def compare(name0, name1, w0, w1, changed, cases, seconds):
         a0 = old_args(args)
         ok0, ok1 = admits(w0, f0, a0), admits(w1, f1, args)
         if not (ok0 and ok1): return ok0, ok1, None, None
-        return True, True, outcome(w0, f0, a0), outcome(w1, f1, args)
+        seed = " ".join(A.vshow(a) for a in args)
+        return True, True, outcome(w0, f0, a0, seed), outcome(w1, f1, args, seed)
     while ran < cases and tried < cases * 20 and time.time() < deadline:
         w1.use()
         args = seeds.pop(0) if seeds else [gen.param(p, t, (dom0, f1.domain)) for p, t in zip(names, types)]
@@ -411,7 +416,7 @@ class Spec:
                 if all(self.holds(s, xs, args, None) is True for s, xs in pre):
                     self.w1.use()  # near misses of a real result: most contracts reject random values
                     A.arm(CASE_SECONDS)
-                    try: real = A._flat(A.Interp(self.w1.mod, out=io.StringIO()).call(f1.name, list(args)))
+                    try: real = A._flat(A.Interp(self.w1.mod, out=io.StringIO(), world=axon_world.for_input(args)).call(f1.name, list(args)))
                     except (A.AxError, A.AxFail, A._Slow, RecursionError): real = None
                     finally: A.disarm()
                     if real is not None or ret == "Unit":
@@ -460,7 +465,8 @@ class Spec:
 def diff_tests(w0, w1):
     def canon(w):
         w.use()
-        return {n: (json.dumps([w.flat.c(e, {}, ""), code]), e, code) for n, e, code in w.mod.tests}
+        replay = {n: os.path.basename(t) for n, t in w.mod.traces.items()}
+        return {n: (json.dumps([w.flat.c(e, {}, ""), code, replay.get(n)]), e, code) for n, e, code in w.mod.tests}
     t0, t1 = canon(w0), canon(w1)
     text = lambda w, t: (f"fails {t[2]}: " if t[2] else "") + w.text(t[1])
     return {"removed": [{"test": n, "was": text(w0, t0[n])} for n in t0 if n not in t1],

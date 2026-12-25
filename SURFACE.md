@@ -75,6 +75,7 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
 | `assume "text"` | Records an unconfirmed assumption; no runtime effect, listed in every report (also at the top level or as a clause) |
 | `??` / `?? : T` | A hole, usable wherever an expression is: `check` says which type is needed, running it is `E_HOLE` |
+| `test t replay "FILE": e` | Top level: a test whose clock, files, ... answer as recorded (SPEC §5.1) |
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).

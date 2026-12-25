@@ -1,0 +1,24 @@
+{
+ "version": 1,
+ "fn": "visit",
+ "input": [
+  "\"/tmp/visits.txt\""
+ ],
+ "calls": [
+  {
+   "op": "read_file",
+   "args": [
+    "/tmp/visits.txt"
+   ],
+   "result": "41\n"
+  },
+  {
+   "op": "write_file",
+   "args": [
+    "/tmp/visits.txt",
+    "42"
+   ],
+   "result": true
+  }
+ ]
+}

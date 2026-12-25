@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.95)
+# Axon language specification (prototype, v0.96)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -263,7 +263,7 @@ It is a warning rather than an error because the author of a module wrote both t
 
 ## 5. Effects
 
-Effects: `io`, `fail`, `ffi`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+Effects: `io`, `fail`, `ffi`, and since v0.96 `clock`, `random`, `fs`, `net` (§5.1). Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
 
 `ffi` is contributed by calling an `(extern ...)`. A foreign **Rust** function, declared with `(rust "path")`, type-checks and compiles to Rust but cannot run in the interpreter (`E_FFI`).
 
@@ -274,6 +274,33 @@ A foreign **C** function (v0.82, ToDo P2-6), declared with `(c "symbol" "library
 - **Effects:** `ffi` stays explicit in every caller. A function or test whose externs are all C-bound is property-tested and difftested like a pure one.
 
 `fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
+
+### 5.1 The outside world (v0.96)
+
+| Operation | Type | Effect | Meaning |
+|---|---|---|---|
+| `(now_ms)` | Int | `clock` | Milliseconds since 1970 |
+| `(random_int LO HI)` | Int | `random` | Uniform in LO..=HI; `E_REQUIRES` if LO > HI |
+| `(read_file PATH)` | (Option Str) | `fs` | The UTF-8 text, or `None` if it cannot be read |
+| `(write_file PATH TEXT)` | Bool | `fs` | Creates or replaces the file; false if that fails |
+| `(http_get URL)` | (Option Str) | `net` | The body of a successful GET (10 s, at most 10 MB), else `None` |
+
+A function of the module with the same name takes precedence. Who answers depends on who runs the program:
+
+- **Unit tests** (both backends): an empty file system that keeps what is written, a clock that ticks 1 ms per call, a
+  fixed random sequence, no network.
+- **Property tests and `diff`:** arbitrary answers, including failing reads and writes, that depend only on the arguments of
+  the tested function. A counterexample lists them under `world`. `diff` also compares the files written.
+- **`run`:** the real world. `fs` and `net` need `--allow fs,net`, otherwise `E_CAPABILITY`. `io` (`open`, `print`) predates
+  this and is not restricted, so `--allow` is not a sandbox for modules that declare `io` or `ffi`.
+- **Compiled Rust:** the real world outside tests; `net` is not available (`E_RUST_UNSUPPORTED`).
+
+`run ... --record FILE` writes every operation and its answer to a JSON file, also when the run fails; the file contains
+whatever was read, so do not commit one with secrets in it. `run ... --replay FILE`, and
+`(test NAME (replay "FILE") EXPR)`, in the surface `test NAME replay "FILE": EXPR` with FILE relative to the module,
+give the same answers again. A call that differs from the recording, or is missing, is `E_REPLAY`. In Rust such tests are ignored.
+
+`prove` skips functions with any of these effects: equal arguments do not mean equal results.
 
 ## 6. Contracts and testing
 
@@ -348,6 +375,8 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
 | `E_HOLE` | The program reached a hole, with the type needed (`expected`) and the values `in_scope` (§9.3) |
+| `E_CAPABILITY` | `run` without `--allow` for an operation that needs it |
+| `E_REPLAY` | A recording is unusable, or the program called the outside differently than recorded |
 | `E_TIMEOUT` | A unit test ran for 10 s in code that can reach a loop without a measure |
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
 | `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` (use `U64` and a `u64` literal for unsigned 64-bit values) |
@@ -370,7 +399,7 @@ axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, f
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
 axon.py diff    OLD NEW [FN...]   what an edit changed: the smallest input on which the two versions of a function differ, contracts/tests/domains that got weaker (§9.1); `diff FILE --rev REV` compares with a git revision
 axon.py impact  FILE [FN]         what an edit to FN would break: transitive dependents, affected tests, contracts at risk (the whole call graph when FN is omitted)
-axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional
+axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional; [--allow fs,net] [--record FILE | --replay FILE] (§5.1)
 axon.py hash    FILE              {hashes, duplicates}
 axon.py render  FILE              optional human-readable view (not parseable)
 axon.py rust    FILE OUTDIR       transpile to a Cargo crate (see RUST_BACKEND.md); only checked modules

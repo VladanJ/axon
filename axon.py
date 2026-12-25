@@ -166,7 +166,13 @@ def dshow(v):
 # ---------------------------------------------------------------- types & module
 
 BASE = {"Int", "Bool", "Str", "Unit", "Float", "U64"}
-EFFECTS = {"io", "fail", "ffi"}
+EFFECTS = {"io", "fail", "ffi", "clock", "random", "fs", "net"}
+# v0.96: the outside world, answered by a world from axon_world.py: name -> (argument types, return type, effect).
+# Like the library functions, a function of the module with the same name takes precedence.
+WORLD = {"now_ms": ([], "Int", "clock"), "random_int": (["Int", "Int"], "Int", "random"),
+         "read_file": (["Str"], ("Option", "Str"), "fs"), "write_file": (["Str", "Str"], "Bool", "fs"),
+         "http_get": (["Str"], ("Option", "Str"), "net")}
+OUTSIDE = EFFECTS - {"fail"}  # with one of these, equal arguments do not mean equal results
 DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use surface syntax
 
 # User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
@@ -1045,7 +1051,7 @@ def expand_wild(e, where, notes):
 def load_forms(forms, surface=False, notes=()):
     fns, tests, externs, modname = {}, [], {}, "main"
     load_types(forms)
-    notes, assumed = list(notes), []
+    notes, assumed, traces = list(notes), [], {}
     forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
              f[0] in ("fn", "test", "extern") else f for f in forms]
     # ToDo R15: `fails` is not reserved. `(test t (fails CODE e))` is an expected-failure test when
@@ -1064,7 +1070,10 @@ def load_forms(forms, surface=False, notes=()):
                 raise AxError("E_DUPLICATE", f"'{fn.name}' is already a type or constructor", f"fn:{fn.name}")
             fns[fn.name] = fn
         elif f[0] == "test":
-            if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
+            if len(f) == 4 and isinstance(f[2], list) and len(f[2]) == 2 and f[2][0] == "replay" and isinstance(f[2][1], Str):
+                traces[str(f[1])] = str(f[2][1])  # v0.96: (test NAME (replay "FILE") EXPR)
+                f = [f[0], f[1], f[3]]
+            if len(f) != 3: raise AxError("E_FORM", '(test NAME EXPR) or (test NAME (replay "FILE") EXPR)', p)
             code = None
             if (isinstance(f[2], list) and f[2] and f[2][0] == "fails" and len(f[2]) == 3
                     and (not user_fails or str(f[2][1]) in FAILS)):
@@ -1094,6 +1103,7 @@ def load_forms(forms, surface=False, notes=()):
     m.surface = surface
     m.notes = notes
     m.assumed = assumed
+    m.traces = traces
     m.hole_types = {}
     return m
 
@@ -1359,7 +1369,10 @@ def load_file(path):
                         nf.append(c)
                 f = nf
             elif f[0] == "test":
-                f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])),
+                trace = []
+                if len(f) == 4 and isinstance(f[2], list) and f[2][:1] == ["replay"] and len(f[2]) == 2:
+                    trace, f = [[f[2][0], Str(os.path.join(os.path.dirname(p), str(f[2][1])))]], f[:2] + f[3:]
+                f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])), *trace,
                      _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap,
                               (), ctors_own, ctormap)]
             elif f[0] == "assume" and prefix:
@@ -2213,6 +2226,7 @@ class Checker:
         if h in ("&", "|", "^"): return sig([word, word], word)
         if h in ("<<", ">>", "shl", "shr"): return sig([word, "Int"], word)  # the shift count is an Int
         if h == "~": return sig([word], word)
+        if h in WORLD: return sig(*WORLD[h][:2], {WORLD[h][2]: path})
         if h in LIB and h not in self.mod.fns:
             return self.lib_type(h, ts, effs, path, arity, sig)
         if h in ("pop", "last"):
@@ -2272,7 +2286,7 @@ class Checker:
             raise AxError("E_TYPE", f"'{h}' is a {tstr(env[h])}, not a function", path,
                           fix="only values of a function type Fn(...) -> T can be called")
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
-                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
+                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED | set(WORLD))))
 
     def lib_type(self, h, ts, effs, path, arity, sig):
         P = lambda i: f"{path}/{i}"
@@ -2406,6 +2420,7 @@ class Checker:
                 t, effs = self.tc(e, {}, f"test:{name}")
                 if code is None:  # ToDo R8: an expected-failure test may have any type
                     self.want(t, "Bool", f"test:{name}", "test")
+                if any(k in effs for _, _, k in WORLD.values()): self.mod.__dict__.setdefault("world_tests", set()).add(name)
                 if "io" in effs or ("ffi" in effs and not ffi_runnable(self.mod, Fn(
                         requires=[], ensures=[], body=e, params=[], ret="Unit", fail_type=None))):
                     # ToDo P2-6: ffi is fine when every extern it reaches is bound to C (both backends)
@@ -2425,7 +2440,8 @@ DEEP = 3000  # the depth limit until v0.87; a property-test case still this deep
 class Interp:
     MAX_DEPTH = 100000  # ToDo P2-5 (v0.88): was 3000
 
-    def __init__(self, mod, out=sys.stdout):
+    def __init__(self, mod, out=sys.stdout, world=None):
+        self.world = world  # v0.96; None: a new calm one at the first call
         self.mod, self.depth, self.out, self.stack = mod, 0, out, []
         self.tail_iters, self.tail_top = 0, (None, 0)  # ToDo P2-5: the longest self tail loop
 
@@ -2538,6 +2554,14 @@ class Interp:
             return Con(h, vals) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
+        if h in WORLD:
+            a = [_flat(x) for x in a]
+            if h == "random_int" and a[0] > a[1]:
+                raise AxError("E_REQUIRES", "precondition of builtin 'random_int' violated: lo <= hi", path, args=[dshow(x) for x in a])
+            if self.world is None:
+                import axon_world
+                self.world = axon_world.Calm()
+            return self.world.call(h, a, path)
         if h in LIB:
             a = [_flat(x) for x in a]
             if h in ("contains", "find"):
@@ -3236,11 +3260,12 @@ def _shrink(mod, fn, args, code):
     """Minimize a counterexample: keep it valid (satisfies requires) and still raising the
     same error code, while making each value structurally smaller. Returns (args, error_dict)
     so the reported error matches the minimal input."""
+    import axon_world
     names = [p for p, _ in fn.params]
     types = [t for _, t in fn.params]
 
     def run(cand):
-        it = Interp(mod)
+        it = Interp(mod, world=axon_world.for_input(cand))
         env = dict(zip(names, cand))
         arm(CASE_SECONDS)  # the precondition can run a loop without a termination measure (v0.94)
         try:
@@ -3253,7 +3278,7 @@ def _shrink(mod, fn, args, code):
             it.call(fn.name, cand); return None
         except AxFail: return None
         except AxError as e:
-            return e.d if e.d.get("code") == code else None
+            return with_world(e, it).d if e.d.get("code") == code else None
         finally:
             disarm()
 
@@ -3322,8 +3347,14 @@ def run_unit_test(mod, name, e, code):
 
 
 def _run_test_expr(mod, e, name):
+    import axon_world
+    trace = getattr(mod, "traces", {}).get(name)
+    it = Interp(mod, world=axon_world.Replay(trace) if trace else axon_world.Calm())
     try:
-        return Interp(mod).ev(e, {}, f"test:{name}")
+        r = it.ev(e, {}, f"test:{name}")
+        it.world.end()
+        return r
+    except AxError as err: raise with_world(err, it)
     except RecursionError:  # Python's own limit (e.g. a value nested deeper than it can show)
         raise AxError("E_DEPTH", "recursion too deep for the interpreter (Python's recursion limit)",
                       f"test:{name}") from None
@@ -3369,11 +3400,18 @@ def _prop_test(mod, fn, n, seed):
         disarm(); signal.signal(signal.SIGALRM, old)
 
 
+def with_world(err, it):
+    """The error with what the outside world answered on the way to it."""
+    if it.world is not None and it.world.log: err.d["world"] = it.world.shown()
+    return err
+
+
 def hole_input(env, err):
     return {"input": {p: dshow(v) for p, v in env.items()}, "error": err.d}
 
 
 def _prop_loop(mod, fn, n, rnd, start):
+    import axon_world
     tried = rejected = holes = 0
     while tried < n and rejected < n * 20:
         if time.time() - start > FN_SECONDS:
@@ -3381,7 +3419,7 @@ def _prop_loop(mod, fn, n, rnd, start):
                 "code": "W_SLOW", "path": f"fn:{fn.name}", "message": f"time budget of {FN_SECONDS:.0f} s used up after "
                 f"{tried} cases", "fix": "bound the inputs with (domain (param LO HI)) or speed up the function"}}
         args = [gen_param(pn, t, fn, rnd) for pn, t in fn.params]
-        it = Interp(mod)
+        it = Interp(mod, world=axon_world.for_input(args))
         env = {p: v for (p, _), v in zip(fn.params, args)}
         arm(CASE_SECONDS)
         try:
@@ -3396,7 +3434,7 @@ def _prop_loop(mod, fn, n, rnd, start):
             shrunk, sd = _shrink(mod, fn, args, err.d.get("code"))
             return {"fn": fn.name, "status": "counterexample",
                     "input": {p: dshow(v) for p, v in zip([n for n, _ in fn.params], shrunk)},
-                    "minimal": shrunk != args, "error": sd or err.d}
+                    "minimal": shrunk != args, "error": sd or with_world(err, it).d}
         except _Slow as slow:
             if getattr(slow, "deep", None):  # deeper than the old 3000-frame limit and still running
                 return {"fn": fn.name, "status": "counterexample",
@@ -3632,7 +3670,12 @@ def verify(mod, src_path, names=None):
     hs = Hasher(mod)
     cur = {n: hs.h(n) for n in mod.fns}
     base, base_tests = load_baseline(verify_baseline_path(src_path))
-    cur_tests = {n: hashlib.sha256(json.dumps([hs.c(e, {}, ""), code]).encode()).hexdigest()[:12]
+    def recording(n):  # v0.96: a test also changes with the recording it replays
+        try:
+            with open(mod.traces[n], "rb") as fh: return [hashlib.sha256(fh.read()).hexdigest()]
+        except KeyError: return []
+        except OSError: return ["missing"]
+    cur_tests = {n: hashlib.sha256(json.dumps([hs.c(e, {}, ""), code, *recording(n)]).encode()).hexdigest()[:12]
                  for n, e, code in mod.tests}
     changed = [n for n in sorted(mod.fns) if base.get(n) != cur[n]]
     removed = [n for n in base if n not in cur]
@@ -4471,9 +4514,10 @@ def prove(mod, names, budget=200_000):
 
     for name in names:
         fn = mod.fns[name]
-        if fn.effects & {"io", "ffi"} or name not in good or not (fn.requires or fn.ensures):
+        if fn.effects & OUTSIDE or name not in good or not (fn.requires or fn.ensures):
             results.append({"fn": name, "status": "skipped",
                             "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
+                                      "depends on the outside world" if fn.effects & OUTSIDE else
                                       ("does not type-check" if name not in good else "no contracts")})
             continue
         if name in gap:
@@ -4623,9 +4667,9 @@ def mutation_test(mod, names, n=40):
             ck = Checker(m); mgood = ck.check()
             if ck.errors: static += 1; continue
             dead = False
-            for _, te, code in m.tests:  # ToDo R8: a test may expect an error code
+            for tn, te, code in m.tests:  # ToDo R8: a test may expect an error code
                 try:
-                    v = run_test_expr(m, te, "")
+                    v = run_test_expr(m, te, tn)
                     dead = code is not None or not v
                 except AxError as err: dead = err.d["code"] != code
                 except AxFail: dead = code != "fail"
@@ -4756,10 +4800,8 @@ def render(mod):
         for a in getattr(fn, "assumes", None) or []: out.append(f"    assume   {ax_quote(a)}")
         rs(fn.body, 1, True, out); out.append("")
     for name, e, code in mod.tests:
-        if code:  # ToDo R8
-            out.append(f"test {name} fails {code}: {strip(rx(e))}")
-        else:
-            out.append(f"test {name}: {strip(rx(e))}")
+        t = getattr(mod, "traces", {}).get(name)
+        out.append(f"test {name}" + (f" replay {ax_quote(t)}" if t else "") + (f" fails {code}" if code else "") + f": {strip(rx(e))}")
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -4958,39 +5000,62 @@ def main(argv):
         if len(argv) < 3 or argv[2] not in mod.fns:
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "name a function to run",
                                            "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
+        import axon_world
         fn = mod.fns[argv[2]]
+        rest, opts = [], {"--allow": None, "--record": None, "--replay": None}
+        todo = argv[3:]
+        while todo:
+            x = todo.pop(0)
+            if x in opts and todo: opts[x] = todo.pop(0)
+            else: rest.append(x)
+        allow = {x for x in (opts["--allow"] or "").split(",") if x}
+        if allow - {"fs", "net"} or any(x in opts for x in rest) or (opts["--record"] and opts["--replay"]):
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message":
+                                           "usage: run FILE FN [ARG...] [--allow fs,net] [--record FILE | --replay FILE]"}]}); return 1
+        world, about = None, {}
         try:
-            exprs = [parse(a)[0] for a in argv[3:]]
+            world = axon_world.Replay(opts["--replay"]) if opts["--replay"] else axon_world.Real(allow)
+            if opts["--record"]: world = axon_world.Recorder(world); about = {"trace": opts["--record"]}
+            exprs = [parse(a)[0] for a in rest]
             if len(exprs) != len(fn.params):
                 raise AxError("E_ARITY", f"'{fn.name}' takes {len(fn.params)} argument(s)", "<cli>")
             for i, (x, (pn, pt)) in enumerate(zip(exprs, fn.params)):
                 t, _ = ck.tc(x, {}, f"<cli>/{i}"); ck.want(t, pt, f"<cli>/{i}", f"argument '{pn}'")
-            it = Interp(mod)
+            it = Interp(mod, world=world)
             r = it.call(fn.name, [it.ev(x, {}, "<cli>") for x in exprs])
-            emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret)}); return 0
+            world.end()
+            emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret), **about}); return 0
         except AxFail as f:
-            emit({"ok": False, "failed": vshow(f.value)}); return 1
+            emit({"ok": False, "failed": vshow(f.value), **about}); return 1
         except AxError as err:
-            emit({"ok": False, "errors": [err.d]}); return 1
+            emit({"ok": False, "errors": [err.d], **about}); return 1
+        finally:  # also after an error: that is the run worth replaying
+            if about: world.save(opts["--record"], fn=argv[2], input=rest)
     print(usage, file=sys.stderr); return 2
 
 
 def explain_failure(mod, e, name):
     """For a failed test, show which conjunct failed and, for `a == b`, both values."""
+    import axon_world
+    trace, outside = getattr(mod, "traces", {}).get(name), name in getattr(mod, "world_tests", ())
+    fresh = lambda: Interp(mod, world=axon_world.Replay(trace) if trace else axon_world.Calm())
+
     def walk(x):
         if isinstance(x, list) and x and x[0] == "and":
+            if outside: return None  # an earlier part changed the world the later ones see
             for c in x[1:]:
                 r = walk(c)
                 if r: return r
             return None
-        try: ok = Interp(mod).ev(x, {}, f"test:{name}")
+        try: ok = fresh().ev(x, {}, f"test:{name}")
         except (AxError, AxFail): return None
         if ok: return None
         out = {"failing": src_of(x)}
         if isinstance(x, list) and len(x) == 3 and x[0] == "=":
             try:
-                out["got"] = vshow(Interp(mod).ev(x[1], {}, f"test:{name}"))
-                out["expected"] = vshow(Interp(mod).ev(x[2], {}, f"test:{name}"))
+                it = fresh()
+                out["got"] = vshow(it.ev(x[1], {}, f"test:{name}"))
+                out["expected"] = vshow(it.ev(x[2], {}, f"test:{name}"))
             except (AxError, AxFail): pass
         return out
     return walk(e) or {}

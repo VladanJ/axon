@@ -6,8 +6,9 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS, LIB as LIB_NAMES
+from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS, LIB, WORLD
 
+LIB_NAMES = LIB | set(WORLD)
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
             "test", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
@@ -235,7 +236,9 @@ class Parser:
             return self.fn_decl()
         if self.at("test"):
             self.eat(); name = self.eat(kind="ID")[1]
-            code = None
+            code = trace = None
+            if self.peek()[:2] == ("ID", "replay") and self.peek(1)[0] == "STR":  # v0.96, contextual like `fails`
+                self.eat(); trace = self.eat(kind="STR")[1]
             # ToDo R8: `test name fails E_OVERFLOW: expr`; `fails` is contextual (R15): only here,
             # between the test name and an error code, is it a keyword
             if self.peek()[0] == "ID" and self.peek()[1] == "fails" and self.peek(1)[0] == "ID":
@@ -245,8 +248,8 @@ class Parser:
                               fix="allowed codes: " + ", ".join(FAILS), code="E_FORM")
             if self.at("{"):
                 self.assumes = []
-                return ("test", name, self.block(), ln, code)
-            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code)
+                return ("test", name, self.block(), ln, code, trace)
+            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code, trace)
         raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
 
     def type_decl(self):
@@ -681,7 +684,7 @@ def terminates(stmts):
 # Core blocks have no statements: a branch or a loop body that assigns several variables is translated
 # once per variable. That is only right for code without effects; a body for which `impure_block` holds is
 # translated once, to a `Merge__N` record of all the values (v0.95).
-IO_BUILTINS = {"print", "open", "read", "close"}
+IO_BUILTINS = {"print", "open", "read", "close", *WORLD}
 
 
 def calls_any(x, own, ext):
@@ -1255,7 +1258,7 @@ def translate(src, effects_of=lambda module: {}):
     for it in items:
         # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)
         if it[0] in ("fn", "test", "type"):
-            ITEM_LINES[f"{it[0]}:{it[1]}"] = it[6] if it[0] == "fn" else it[-1]
+            ITEM_LINES[f"{it[0]}:{it[1]}"] = it[6] if it[0] == "fn" else it[3]
     Translator.user_fns = {core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}
@@ -1282,10 +1285,8 @@ def translate(src, effects_of=lambda module: {}):
         elif it[0] == "test":
             tr = Translator()
             e = tr.block(it[2], {}, "value", None, None)
-            if len(it) > 4 and it[4]:  # ToDo R8: expected-failure test
-                forms.append(mark([S("test"), S(it[1]), [S("fails"), S(it[4]), e]], it[3]))
-            else:
-                forms.append(mark([S("test"), S(it[1]), e], it[3]))
+            if it[4]: e = [S("fails"), S(it[4]), e]  # ToDo R8: expected-failure test
+            forms.append(mark([S("test"), S(it[1]), *([[S("replay"), Str(it[5])]] if it[5] else []), e], it[3]))
         else:
             _, name, params, rett, cl, body, ln = it[:7]
             tparams = it[7] if len(it) > 7 else []

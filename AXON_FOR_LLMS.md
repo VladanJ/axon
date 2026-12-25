@@ -129,6 +129,12 @@ Numbers: `abs`, `min(a, b)`, `max(a, b)`, `div`, `mod`, `shl`, `shr`. Options: `
 Every partial operation (index, divisor, `pop` of `[]`) has a checked precondition: a violation is
 `E_REQUIRES` with the failing values, never undefined behaviour.
 
+Outside world (declare the effect): `now_ms()` (`clock`), `random_int(lo, hi)` inclusive (`random`),
+`read_file(p) -> Option<Str>` and `write_file(p, text) -> Bool` (`fs`), `http_get(url) -> Option<Str>`
+(`net`). Tests run in a simulated world: files start empty, and property tests make reads and writes fail. For
+real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves what the world answered, and
+`test name replay "t.json": f(1) == 2` repeats it.
+
 ## Contracts and tests that work
 
 - **State the property, not the algorithm**: `ensures result >= 0 && result <= xs.len()`,
@@ -155,7 +161,7 @@ Every partial operation (index, divisor, `pop` of `[]`) has a checked preconditi
 | `E_ARITY` | wrong number of arguments or binders | match the signature |
 | `E_NONEXHAUSTIVE` | a `match` misses constructors | add the missing arms |
 | `E_SHADOW` | a name redeclared | rename, or use `var` + assignment |
-| `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`) | add `effects ...` or remove the effect |
+| `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`, `clock`, `random`, `fs`, `net`) | add `effects ...` or remove the effect |
 | `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |
 | `E_ENSURES` | a postcondition failed | fix the body or the contract |
 | `E_OVERFLOW` | i64 overflow | bound the inputs with `requires`, or use U64 for wrapping |

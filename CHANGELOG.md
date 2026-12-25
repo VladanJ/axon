@@ -4,6 +4,21 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.96: the outside world — `clock`, `random`, `fs`, `net`, simulated in tests, recorded and replayed
+
+- **Four effects and five operations:** `now_ms`, `random_int`, `read_file`, `write_file`, `http_get` (SPEC §5.1).
+  Until now such code needed `io`, which is neither tested nor compared by any tool.
+- **Tests control the world.** Unit tests get a calm one, the same in both backends; property tests and `diff` get
+  arbitrary answers, so a contract that forgets that a write can fail gets a counterexample, with the
+  answers that led to it.
+- **`run --allow fs,net`, `--record FILE`, `--replay FILE`,** and `test NAME replay "FILE": EXPR`. A run that fails in the
+  real world becomes a test that fails in the same way. `verify` runs such a test again when its recording changes.
+- `prove` skips functions with these effects, also over a domain.
+- Fixed: a failing unit test in a surface module can now name its line (tests and types had none recorded).
+- **Not done:** mutable state and async, which the plan makes depend on the maintenance benchmark; `net` in Rust; anything but
+  GET. `io` and `ffi` stay outside this mechanism, so `--allow` is no sandbox.
+- **Gate step `world`** (`python3 tools/check_world.py`, 46 checks) and `examples/outside.axs`.
+
 ## v0.95: fix effects that ran twice, or not at all
 
 - **Fixed: the surface translation repeated or dropped effects** (as far back as `var` merging goes). A branch that assigns
