@@ -378,6 +378,11 @@ def main(argv):
     report["steps"]["trust"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append(f"trust: {j.get('summary') if isinstance(j, dict) else j}")
+    # v0.94: holes, assumptions, unchecked loops, accepted habits; nothing unknown is ever proved
+    rc, j = run(["python3", "tools/check_unknowns.py"])
+    report["steps"]["unknowns"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append(f"unknowns: {j.get('summary') if isinstance(j, dict) else j}")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

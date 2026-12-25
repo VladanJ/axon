@@ -12,7 +12,7 @@ KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "b
             "test", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
-OPS = ["..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
+OPS = ["??", "..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
        "{", "}", "|", "&", "^", "~", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!"]
 CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", ",",
                   "(", "[", "{", "->", "=>", ":", ".", "|", "..", "&", "^"}
@@ -31,6 +31,8 @@ def encloses(a, b):
         b = PARENT.get(b)
     return False
 ITEM_LINES = {}  # "fn:NAME" / "test:NAME" / "type:NAME" -> line
+NOTES = []  # warnings about accepted but non-standard spellings (`let mut`)
+INTERNAL = set()  # names of generated loop flags and counters: never shown as "in scope"
 ERRS = []  # every parse error raised in the current translate(), for one-pass multi-error reporting
 
 
@@ -146,6 +148,7 @@ class Parser:
     def __init__(self, src):
         self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
         self.imported = set()  # ToDo R6: module names imported so far (nullary qualified ctors)
+        self.assumes, self.nholes = [], 0  # v0.94: `assume "..."` of the current item; holes so far
 
     def open_scope(self):
         self.nblk += 1
@@ -180,6 +183,19 @@ class Parser:
             raise err(f"unexpected {self.peek()[1]!r} (one statement per line, or separate with ';')", self.line())
         self.nl()
 
+    def at_assume(self):
+        """`assume "text"` (v0.94); `assume` is an ordinary name everywhere else."""
+        return self.peek()[:2] == ("ID", "assume") and self.peek(1)[0] == "STR"
+
+    def assume(self):
+        self.eat()
+        text = self.eat(kind="STR")[1]
+        if text not in self.assumes: self.assumes.append(text)
+
+    def no_tuples(self, what, ln):
+        return err(f"Axon has no tuple {what}", ln, fix="declare a record: `type Pair { first: Int, second: Str }`, "
+                   "build it with `Pair(first: a, second: b)` and read `p.first`")
+
     # ---- items
     def program(self):
         items = []
@@ -195,7 +211,8 @@ class Parser:
                         nxt = self.peek(1)
                         if nxt[0] == "EOF" or (nxt[0] in ("OP", "KW") and nxt[1] in
                                                ("module", "type", "fn", "test")) \
-                                or (nxt[0] == "ID" and nxt[1] in ("import", "pub")):
+                                or (nxt[0] == "ID" and nxt[1] in ("import", "pub")) \
+                                or (nxt[:2] == ("ID", "assume") and self.peek(2)[0] == "STR"):
                             self.p += 1
                             break
                     self.p += 1
@@ -211,6 +228,8 @@ class Parser:
             self.nl()
             self.imported.add(name)  # ToDo R6: the postfix uses it for nullary qualified ctors
             return ("import", name, ln)
+        if self.at_assume():
+            self.eat(); return ("assume", self.eat(kind="STR")[1], ln)
         if self.at("type"): return self.type_decl()
         if self.at("fn") or (self.peek()[0] == "ID" and self.peek()[1] == "pub"):
             return self.fn_decl()
@@ -224,7 +243,9 @@ class Parser:
                 if code not in FAILS:
                     raise err(f"unknown expected-failure code '{code}'", ln,
                               fix="allowed codes: " + ", ".join(FAILS), code="E_FORM")
-            if self.at("{"): return ("test", name, self.block(), ln, code)
+            if self.at("{"):
+                self.assumes = []
+                return ("test", name, self.block(), ln, code)
             self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code)
         raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
 
@@ -264,6 +285,7 @@ class Parser:
         return out
 
     def typ(self):
+        if self.at("("): raise self.no_tuples("types", self.line())
         name = self.eat(kind="ID")[1]
         if name == "Fn" and self.at("("):  # ToDo P1-4 part 2: Fn(Int, Int) -> Int
             self.eat("(")
@@ -288,6 +310,7 @@ class Parser:
         pub = self.peek()[0] == "ID" and self.peek()[1] == "pub"
         if pub: self.eat()
         ln = self.eat("fn")[2]
+        self.assumes = []
         name = self.eat(kind="ID")[1]
         tparams = []
         if self.at("<"):
@@ -328,13 +351,16 @@ class Parser:
                 self.eat(); pn = self.eat(kind="ID")[1]; self.eat("in")
                 lo = self.signed_int(); self.eat(".."); hi = self.signed_int()
                 clauses["domain"].append((pn, lo, hi))
+            elif self.at_assume(): self.assume()
             elif self.at("doc"):
                 self.eat(); clauses["doc"] = self.eat(kind="STR")[1]
             else:
-                raise err(f"expected requires/ensures/effects/domain/doc or '{{', found {kw[1]!r}", kw[2])
+                raise err(f"expected requires/ensures/effects/domain/assume/doc or '{{', found {kw[1]!r}", kw[2])
             self.nl()
         clauses["pub"] = pub
-        return ("fn", name, params, ret, clauses, self.block(), ln, tparams)
+        body = self.block()
+        clauses["assumes"] = self.assumes
+        return ("fn", name, params, ret, clauses, body, ln, tparams)
 
     def signed_int(self):
         neg = self.at("-")
@@ -353,7 +379,9 @@ class Parser:
             if self.peek()[0] == "EOF":
                 raise err("expected '}', found end of file", self.line())
             try:
-                stmts.append(self.stmt()); self.end_stmt()
+                if self.at_assume(): self.assume()  # hoisted to the function: it has no runtime effect
+                else: stmts.append(self.stmt())
+                self.end_stmt()
             except AxError:
                 # skip to the next statement, so every statement gets a chance to report its error
                 while self.peek()[0] not in ("NL", "EOF") and not self.at("}") and not self.at(";"):
@@ -368,7 +396,12 @@ class Parser:
     def stmt(self):
         ln = self.line()
         if self.at("let") or self.at("var"):
-            kind = self.eat()[1]; name = self.eat(kind="ID")[1]
+            kind = self.eat()[1]
+            if self.at("("): raise self.no_tuples("patterns", ln)
+            name = self.eat(kind="ID")[1]
+            if kind == "let" and name == "mut" and self.peek()[0] == "ID":  # v0.94: the Rust habit
+                kind, name = "var", self.eat()[1]
+                note("W_RUST_SYNTAX", ln, f"`let mut {name}` was read as `var {name}`", f"write `var {name} = ...`")
             ty = None
             if self.at(":"): self.eat(":"); ty = self.typ()
             self.eat("=")
@@ -489,7 +522,17 @@ class Parser:
         if self.at("("):
             self.eat("(")
             if self.at(")"): self.eat(")"); return ("unit", ln)
-            e = self.expr(); self.eat(")"); return e
+            e = self.expr()
+            if self.at(","): raise self.no_tuples("values", ln)
+            self.eat(")"); return e
+        if self.at("??"):  # v0.94: a typed hole, `??` or `?? : T`
+            self.eat(); ty = None
+            if self.at(":"):
+                self.eat(":"); ty = self.typ()
+                end = self.t[self.p - 1]  # the lexer continues a line after `>`; after a type it ends there
+                if end[1] == ">" and self.line() > end[2]: self.t.insert(self.p, ("NL", "\n", end[2]))
+            self.nholes += 1
+            return ("hole", ty, self.nholes, ln)
         if self.at("["):
             self.eat("["); items = []
             while not self.at("]"):
@@ -584,6 +627,11 @@ def mark_one(node, line):
 
 
 def S(name): return Sym(name)
+
+
+def note(code, line, message, fix):
+    w = {"code": code, "path": f"line:{line}", "line": line, "message": message, "fix": fix}
+    if w not in NOTES: NOTES.append(w)
 
 
 def assigned(stmts, out=None):
@@ -718,7 +766,7 @@ def uses_name(core, name):
 def pure_value(core):
     """No print and no calls to user functions (which might perform io): safe to drop if unused."""
     if not isinstance(core, list) or not core: return True
-    if core[0] in ("print",) or (isinstance(core[0], Sym) and core[0] in Translator.user_fns): return False
+    if core[0] in ("print", "??") or (isinstance(core[0], Sym) and core[0] in Translator.user_fns): return False
     return all(pure_value(x) for x in core[1:])
 
 
@@ -766,6 +814,7 @@ class Translator:
         if k == "str": return Str(e[1])
         if k == "bool": return e[1]
         if k == "unit": return S("unit")
+        if k == "hole": return [S("??"), e[1] if e[1] is not None else S("_"), e[2]]
         if k == "name":
             if e[1] == "None" or (e[1] in Translator.ctors and e[1] not in env): return [S(e[1])]
             if e[1] in env: return S(env[e[1]].core)
@@ -946,8 +995,7 @@ class Translator:
                 if side[0] == "bin" and side[1] in ("<", "<=", ">", ">="): c = side; break
             else: break
         if not (c[0] == "bin" and c[1] in ("<", "<=", ">", ">=")):
-            raise err("cannot infer a termination measure for this while loop", ln, code="E_MISSING_DECREASES",
-                      fix="add `decreases EXPR` after the condition: a non-negative Int that shrinks every iteration")
+            return S("_")  # v0.94: accepted; the checker warns (W_TERMINATION_UNCHECKED), nothing is proved
         a, b = self.E(c[2], env), self.E(c[3], env)
         if c[1] in ("<", "<="): a, b = b, a
         m = [S("-"), a, b]
@@ -981,6 +1029,7 @@ class Translator:
         if has_fx:
             io = self.fresh("io")
             lvars.insert(0, (io, S("Unit"), S("unit"), None))
+        INTERNAL.update(x for x in (done, ret_v, brk, io) if x)
         c = self.E(cond, lenv)
         until = [S("not"), c]
         flags = [S(x) for x in (done, brk) if x]
@@ -1056,6 +1105,7 @@ class Translator:
         self.n += 1
         n = self.n
         ctr, end, coll = f"for_k{n}", f"for_end{n}", f"for_xs{n}"
+        INTERNAL.update((ctr, end, coll))
         L = lambda nm: ("name", nm, ln)
         if b is None:  # for x in xs
             pre = [("let", coll, a), ("let", end, ("call", "len", [(None, L(coll))], ln)), ("var", ctr, ("num", 0, ln))]
@@ -1105,7 +1155,7 @@ def translate(src):
     """Surface source -> list of core top-level forms."""
     Translator.cv_n = 0
     LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
-    ERRS.clear()
+    ERRS.clear(); NOTES.clear()
     items = Parser(src).program()
     if ERRS:  # one-pass reporting: every recovered parse error in a single message
         msg = f"{len(ERRS)} syntax errors:\n" + "\n".join(
@@ -1128,6 +1178,7 @@ def translate(src):
     for it in items:
         if it[0] == "module": forms.append([S("module"), S(it[1])])
         elif it[0] == "import": forms.append([S("import"), S(it[1])])
+        elif it[0] == "assume": forms.append(mark([S("assume"), Str(it[1])], it[2]))
         elif it[0] == "type":
             f = [S("type"), S(it[1])]
             if len(it) > 4 and it[4]:  # v0.66: type Tree<T> = ...
@@ -1160,6 +1211,7 @@ def translate(src):
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
             if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
+            if cl["assumes"]: f.append([S("assumes")] + [Str(x) for x in cl["assumes"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
             f.append([S("body"), tr.block(body, env, "value", None, Exit(ret=lambda e, en: e))])
             forms.append(mark(f, ln))

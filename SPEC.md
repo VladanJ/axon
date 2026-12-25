@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.92)
+# Axon language specification (prototype, v0.94)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -35,6 +35,7 @@
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
+| `(assumes STRING...)` | no | Unconfirmed assumptions (§9.3); not part of the hash |
 | `(doc STRING)` | no | Not part of the hash |
 | `(pub)` | no | The function is importable from other modules; without it, references from outside its module are `E_PRIVATE` (the surface writes `pub fn ...`) |
 | `(body EXPR)` | yes | Exactly one expression |
@@ -220,7 +221,7 @@ All string operations work on Unicode code points, never bytes, so slicing can n
 (loop
   (vars (NAME TYPE INIT)...)     ; required; INIT evaluated in the enclosing scope
   (invariant EXPR...)            ; optional; pure Bool
-  (decreases EXPR)               ; required; pure Int measure
+  (decreases EXPR)               ; required; pure Int measure, or `_`: termination unchecked (v0.94)
   (until EXPR)                   ; required; Bool
   (with (NAME EXPR)...)          ; optional; sequential per-iteration bindings, visible only in next
   (next EXPR...)                 ; required; exactly one new value per var, assigned simultaneously
@@ -229,7 +230,9 @@ All string operations work on Unicode code points, never bytes, so slicing can n
 
 Each iteration: (1) check every invariant; on failure `E_INVARIANT`. (2) If `until` holds, evaluate `result` and stop. (3) Evaluate the measure; it must be ≥ 0 and strictly smaller than in the previous iteration, otherwise `E_DECREASES`. (4) Evaluate `with`, then all `next` values, then rebind the vars. There is no mutation, `break` or `continue`. Loop and `with` names follow the no-shadowing rule. Diagnostics include `iteration`, `state` and `previous_state`.
 
-Because of rule (3), every loop provably terminates once the check passes: a non-terminating loop is caught at the first iteration that fails to make progress.
+Because of rule (3), a non-terminating loop is caught at the first iteration that fails to make progress.
+
+**Loops without a measure (v0.94).** `(decreases _)`, which is also what a surface `while` means when no measure is given and none can be inferred, skips rule (3). `check` reports `W_TERMINATION_UNCHECKED`; `prove` never reports a contract as proved if the function can reach such a loop; a unit test that can reach one is stopped after 10 s with `E_TIMEOUT`.
 
 ### 4.2 Named arguments
 
@@ -254,7 +257,7 @@ It is a warning rather than an error because the author of a module wrote both t
 
 - The scrutinee must have a declared type.
 - Each constructor of that type must appear **exactly once**. A missing constructor is `E_NONEXHAUSTIVE`, with a `fix` listing skeleton cases that use the field names as binders. A duplicate is `E_REDUNDANT_CASE`. An unknown constructor is `E_TYPE`, listing the valid `constructors`.
-- There is **no catch-all / default case**, by design: adding a constructor to a type makes every `match` on it fail until it is updated.
+- Adding a constructor to a type therefore makes every `match` on it fail until it is updated. A last case `(case (_) BODY)` (surface: `_ => ...`) is accepted since v0.94 as shorthand: it is expanded to the missing constructors when the module loads, so it hashes like the written-out match, and `W_WILDCARD` lists the constructors it hides, because a later one would be hidden silently.
 - A pattern binds every field positionally. Use `_` to ignore a field. Binders follow the no-shadowing rule.
 - All case bodies must have the same type (`Never` is compatible).
 
@@ -344,8 +347,13 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
+| `E_HOLE` | The program reached a hole, with the type needed (`expected`) and the values `in_scope` (§9.3) |
+| `E_TIMEOUT` | A unit test ran for 10 s in code that can reach a loop without a measure |
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
 | `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` (use `U64` and a `u64` literal for unsigned 64-bit values) |
+| `W_HOLE` | A hole: the type it needs and the names in scope |
+| `W_TERMINATION_UNCHECKED` | A loop without a measure |
+| `W_WILDCARD`, `W_RUST_SYNTAX` | `_` in a match and what it hides / `let mut` read as `var` |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
 | `W_SLOW` | A property-test case or function exceeded its time limit |
@@ -412,6 +420,21 @@ if that is weaker than the function's own level.
 `prove` summaries start with `OK` only if every contract was proved (`complete: true`), with `INCOMPLETE` if some
 were, and with `NOTHING PROVED` if none was; the last is not `ok` (exit 1). `verify` records only what passed, so a
 failure is reported on every run until it is fixed, and a test runs again when its own text changes.
+
+### 9.3 Explicit unknowns (v0.94)
+
+**Holes.** `(??)` or `(?? TYPE)`, in the surface `??` or `?? : TYPE`, stands for an expression that is not written yet. It
+type-checks; its type comes from the context, or is stated. `check` succeeds and lists every hole (`W_HOLE`) with the
+type needed and the names in scope. Everything that does not reach the hole runs as usual: `test` and `verify` report
+`INCOMPLETE` (exit 1) with, per function, the number of cases that passed and that reached a hole; evaluating a hole
+is `E_HOLE`. A function that can reach a hole is never `proved`, and a module with holes cannot be compiled or
+mutation-tested.
+
+**Assumptions.** `assume "TEXT"` in the surface (at the top level, among the clauses of a function, or as a statement,
+where it belongs to the enclosing function); in the core `(assume "TEXT")` or the clause `(assumes "TEXT"...)`. It
+records something the author believes but nobody confirmed. It has no runtime effect and is not part of the content hash;
+`check`, `test`, `verify`, `prove` and `evidence` list it under `assumptions`, `evidence` also per function (`assumes`,
+including those of its callees), and `diff` reports added and removed ones. The tools do not judge whether it is true.
 
 ### `context` output
 

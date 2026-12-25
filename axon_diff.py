@@ -180,8 +180,10 @@ def test_inputs(w, name):
 def admits(w, fn, args):
     w.use()
     env = {p: v for (p, _), v in zip(fn.params, args)}
+    A.arm(CASE_SECONDS)
     try: return all(A.Interp(w.mod).ev(r, env, "") for r in fn.requires)
-    except (A.AxError, A.AxFail): return False
+    except (A.AxError, A.AxFail, A._Slow): return False
+    finally: A.disarm()
 
 
 def outcome(w, fn, args):
@@ -379,8 +381,10 @@ class Spec:
 
     def holds(self, side, xs, args, result):
         w = (self.w1 if side else self.w0).use()
+        A.arm(CASE_SECONDS)
         try: return all(A.Interp(w.mod).ev(x, self.env(side, args, result), "") for x in xs)
         except (A.AxError, A.AxFail, A._Slow): return None
+        finally: A.disarm()
 
     def witness(self, kind, side, p, q):
         w1, f1 = self.w1.use(), self.f1
@@ -522,7 +526,10 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
     beh = [f["fn"] for f in functions if f["status"] == "changed"]
     same = sum(f["status"] == "no_difference_found" for f in functions)
     skipped = sum(f["status"] == "not_compared" for f in functions)
-    if not (functions or gone or came or renamed or contracts or domains or any(tests.values())):
+    said = [{(a.get("fn"), a["text"]) for a in A.assumptions(w.mod)} for w in (w0, w1)]
+    row = lambda xs: [{**({"fn": f} if f else {}), "text": t} for f, t in sorted(xs, key=str)]
+    assumed = {k: row(v) for k, v in (("added", said[1] - said[0]), ("removed", said[0] - said[1])) if v}
+    if not (functions or gone or came or renamed or contracts or domains or any(tests.values()) or assumed):
         summary = "OK: no semantic change"
     else:
         summary = (f"{len(edited)} edited; behaviour changed in {len(beh)}" + (f" ({', '.join(beh)})" if beh else "")
@@ -531,7 +538,7 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
     ok = not w1.errors and not (spec_gate and risks)
     out = {"summary": ("" if ok else "FAIL: ") + summary, "ok": ok, "errors": w1.errors, "functions": functions,
            "contracts": contracts, "domains": domains, "tests": {k: v for k, v in tests.items() if v},
-           "spec_review": risks, "added": came, "removed": gone, "renamed": renamed}
+           "assumptions": assumed, "spec_review": risks, "added": came, "removed": gone, "renamed": renamed}
     return {k: v for k, v in out.items() if v or k in ("ok", "summary")}
 
 

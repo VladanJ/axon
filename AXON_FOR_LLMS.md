@@ -79,20 +79,29 @@ fail("msg")                print(s)   // needs effects io
 ```
 
 A `while` needs a measure: it is inferred only from a comparison (`i < n` gives `n - i`); any other
-condition (`while !done`) needs `decreases EXPR` (else `E_MISSING_DECREASES`). Before every iteration
-that runs, the measure must be ≥ 0 and smaller than before; the exiting check is not measured.
+condition (`while !done`) runs without one, with `W_TERMINATION_UNCHECKED`, and nothing that reaches it can
+be proved; `decreases EXPR` fixes that. Before every iteration that runs, the measure must be ≥ 0 and
+smaller than before; the exiting check is not measured.
+
+**When you do not know something, say so instead of guessing:**
+- `??` or `?? : T` is a hole: `check` tells you the type it needs and what is in scope, the rest of the
+  program still runs, and `test` says INCOMPLETE until it is filled.
+- `assume "amounts are in cents"` (top level, clause or statement) has no effect at runtime and appears
+  in every report. Use it for each guess about the requirements.
 
 No shadowing: a second `let x` in scope is an error; use `var` and assign. Operators: `+ - * / %`
 (`/` and `%` truncate; `div`/`mod` floor), `== != < <= > >=`, `&& || !`, `& | ^ << >> ~`. `+` joins
 strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str). Method style: `x.f(a)` is `f(x, a)`.
 Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 
-**Rust habits that are errors in Axon** (the 6 most common syntax errors, from the benchmark):
-- `let mut` — no. Reassignable bindings: `var y: List<Int> = []` then `y = y.push(3)`.
+**Rust habits** (the 6 most common syntax errors, from the benchmark; the first two are accepted with a
+warning since v0.94, the others are errors):
+- `let mut x = ...` is read as `var x = ...`. Write `var`.
+- `_ => ...` as the last arm of a `match` stands for the constructors not listed; `W_WILDCARD` names them.
+  Prefer listing them: a constructor added later would be hidden.
 - Tuples `(Int, Str)` — no tuple types or values; declare a record type.
 - `match` on Int literals (`2 => ...`, `1 | 3 => ...`) — `match` is only for sum types and Bool;
   use `if/else` chains for integers.
-- `_` in a `match` — forbidden; every constructor must be listed (else `E_NONEXHAUSTIVE`).
 - `s[0..4]` — no range indexing; use `s.slice(0, 4)`. (`0..n` is valid only as a `for` range.)
 - `format!("{:04}", x)` — no format strings; build strings with `+` and `show(x)`.
 
@@ -144,7 +153,7 @@ Every partial operation (index, divisor, `pop` of `[]`) has a checked preconditi
 | `E_TYPE` | type mismatch | convert explicitly or change the declaration |
 | `E_TYPE_SYNTAX` | bad type, e.g. `Tree` without `<T>` | write `Tree<Int>` |
 | `E_ARITY` | wrong number of arguments or binders | match the signature |
-| `E_NONEXHAUSTIVE` | a `match` misses constructors | add the missing arms (no `_`) |
+| `E_NONEXHAUSTIVE` | a `match` misses constructors | add the missing arms |
 | `E_SHADOW` | a name redeclared | rename, or use `var` + assignment |
 | `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`) | add `effects ...` or remove the effect |
 | `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |
@@ -153,7 +162,9 @@ Every partial operation (index, divisor, `pop` of `[]`) has a checked preconditi
 | `E_INVARIANT` / `E_DECREASES` | a loop invariant broke / the measure did not decrease | fix `next` values, the invariant, or the measure |
 | `E_DEPTH` | recursion too deep or non-terminating | bound the input, make it a tail call, or use a loop |
 | `E_IMPORT` / `E_PRIVATE` / `E_IMPORT_CYCLE` | module problems | import it / mark it `pub` / break the cycle |
-| `E_MISSING_DECREASES` | no measure can be inferred for a `while` | add `decreases EXPR` |
+| `W_TERMINATION_UNCHECKED` | no measure can be inferred for a `while` | add `decreases EXPR` |
+| `W_HOLE` / `E_HOLE` | a hole `??` is left / was reached | write an expression of the `expected` type |
+| `E_TIMEOUT` | a test ran 10 s in a loop without a measure | add `decreases EXPR`: the error then shows the stuck iteration |
 | `W_NAMED_REQUIRED` | a positional argument looks swapped | use the named call in the `fix` |
 | `W_WEAK_COVERAGE` | the property test rejected > 90% of inputs (`requires`) | add `domain`, or test through a wrapper that builds valid inputs |
 | `W_SLOW` | one property-test case took > 2 s | bound the inputs; if it says "may not terminate", check the decrease |

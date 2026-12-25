@@ -4,6 +4,26 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.94: explicit unknowns — holes, assumptions, unchecked loops; two Rust habits accepted
+
+- **Holes: `??`, `?? : T`.** `check` passes and names the type needed and what is in scope; the rest of the module still
+  runs; reaching one is `E_HOLE` with the values in scope. `test` and `verify` say `INCOMPLETE` (exit 1) and count how
+  many cases passed and how many reached a hole. `prove` refuses anything that can reach one, before any prover sees
+  it; `rust` and `mutate` refuse the module.
+- **`assume "..."`** at the top level, as a clause or as a statement. No runtime effect, not hashed, listed by `check`,
+  `test`, `verify`, `prove`, `evidence` and `diff`. The tools cannot tell whether an assumption is true.
+- **A `while` without an inferable measure is no longer an error** (`E_MISSING_DECREASES` is gone) but
+  `W_TERMINATION_UNCHECKED`. Such a loop is never proved to end, so no contract that relies on it is ever `proved`. Until now
+  every unit test was sure to end; one that can reach such a loop now has a limit of 10 s (`E_TIMEOUT`).
+- **Accepted with a warning:** `let mut x` (as `var x`) and a last `_ =>` arm. `_` is expanded when the module loads, so
+  the hash and both backends see the exhaustive match, and `W_WILDCARD` names what it hides. This gives up "a new
+  constructor breaks every match" for matches that use `_`; `check` still shows them.
+- **Tuples stay out.** They were the habit that kept DeepSeek-V3 stuck in the benchmark, but they need a decision about
+  types, patterns, hashing and the Rust backend. The error now shows the record to write instead.
+- Property tests also put their time limit on evaluating `requires`, which can run a loop without a measure.
+- **Gate step `unknowns`** (`python3 tools/check_unknowns.py`: 57 checks with z3), and `examples/unknowns.axs` runs through
+  every example step, including `cargo test`. Whether any of this helps a model has not been measured.
+
 ## v0.93: the tools claim no more than they checked — `evidence`, honest `prove`, `verify` that remembers failures
 
 - **Fixed: `verify` forgot failures.** It saved the new hashes even when a test or property failed, so running it

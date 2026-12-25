@@ -147,8 +147,8 @@ Each function states everything about itself in one place: its types, its **effe
 |---|---|
 | Purity by default; `(effects ...)` only when impure, inferred and checked | Hidden I/O and failure |
 | `requires` / `ensures`, checked at runtime and by property tests | Silent semantic errors |
-| `loop` with mandatory `decreases`, optional `invariant` | Infinite loops, stack overflow, off-by-one |
-| Sum types + exhaustive `match`, no catch-all | Forgotten cases, sentinel values |
+| `loop` with a checked `decreases` (without one: a warning, and nothing is proved), optional `invariant` | Infinite loops, stack overflow, off-by-one |
+| Sum types + exhaustive `match`; `_` is expanded and warns what it hides | Forgotten cases, sentinel values |
 | Typed failure `(effects (fail T))` → `Result<_, T>` | Stringly-typed errors, forgotten error handling |
 | `with-resource` RAII: release runs even on `fail` | Leaked files, forgotten cleanup |
 | Named arguments, required when parameters share a type | Swapped arguments |
@@ -162,6 +162,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, recursion, loops) | Sampling instead of knowing a contract holds |
 | `evidence`: how each contract was established, and the weakest link it relies on | "OK" that means 300 random cases, or nothing |
+| `??` holes and `assume "..."`: unknowns that every report lists | Guesses that look like decisions |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 

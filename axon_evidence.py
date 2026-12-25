@@ -28,6 +28,8 @@ def own_level(mod, fn, proof):
     why = {"not_proved": proof["reason"]} if proof.get("reason") else {}
     p = A.prop_test(mod, fn, quiet=True)
     if p["status"] == "counterexample": return "refuted", {"input": p["input"], "error": p["error"]}
+    if p["status"] == "incomplete":  # v0.94
+        return "unchecked", {"reason": f"{p['reached_hole']} of {p['cases'] + p['reached_hole']} inputs reach a hole"}
     if p["status"] == "skipped" or not p.get("cases"):
         return "unchecked", {**why, "reason": p.get("reason") or "no usable test case ran"}
     warn = p.get("warning")
@@ -58,6 +60,8 @@ def evidence(mod, names=()):
         row = {"fn": n, "level": level.get(n, "no_contract"), **detail.get(n, {})}
         if links and (n not in level or links[0][0] < LEVELS.index(level[n])):
             row["weakest_link"] = {"fn": links[0][1], "level": LEVELS[links[0][0]]}
+        assumed = [a["text"] for a in A.assumptions(mod, reached)]
+        if assumed: row["assumes"] = assumed  # v0.94: its own and its callees'
         rows.append(row)
     count = {lv: sum(r["level"] == lv for r in rows) for lv in (*reversed(LEVELS), "no_contract")}
     shown = lambda r: (r["level"], r.get("weakest_link", {}).get("level"))
@@ -67,7 +71,7 @@ def evidence(mod, names=()):
            "levels": {lv: MEANING[lv] for lv in LEVELS if any(lv in shown(r) for r in rows)}}
     note = solver_note()
     if note and any(r["level"] in ("tested", "unchecked") for r in rows): out["note"] = note
-    return out
+    return A.with_assumptions(out, mod)
 
 
 def solver_note():

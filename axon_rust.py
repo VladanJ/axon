@@ -10,7 +10,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os, re
-from axon import (Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
+from axon import (unchecked, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, ctors_of, U64, is_lambda, lam_names)
 
@@ -1124,7 +1124,8 @@ class RustGen:
         lines.append(f"if {until} {{ break {res}; }}")
         dec = cl["decreases"][1][0]
         m = self.fresh("m")
-        lines.append(f"if ax_contracts() {{ let {m}: i64 = {self.emit(dec, env2, set())[0]}; "
+        if unchecked(dec): lines.remove(f"let mut {prev}: Option<i64> = None;")  # v0.94: nothing to check
+        else: lines.append(f"if ax_contracts() {{ let {m}: i64 = {self.emit(dec, env2, set())[0]}; "
                      f"if {m} < 0 || {prev}.map_or(false, |p| {m} >= p) {{ "
                      f"panic!(\"loop measure {undecorate(show(dec))} did not decrease: {{:?}} -> {{}}\", {prev}, {m}); }} "
                      f"{prev} = Some({m}); }}")
@@ -1431,6 +1432,14 @@ RUST_MIN_STACK = "1073741824"
 
 
 def transpile(mod, outdir):
+    from axon import own_gaps
+    for kind, items in (("fn", [(n, [f.body, *f.requires, *f.ensures]) for n, f in mod.fns.items()]),
+                        ("test", [(n, e) for n, e, _ in mod.tests]),
+                        ("extern", [(n, [*x.requires, *x.ensures]) for n, x in mod.externs.items()])):
+        for n, e in items:
+            if "hole" in own_gaps(e, set()):
+                raise AxError("E_HOLE", f"{kind} '{n}' has a hole: it cannot be compiled", f"{kind}:{n}",
+                              fix="replace `??` with an expression (`check` says what is needed there)")
     crate = ident(mod.name).lower().replace("__", "_").strip("_") or "axon_module"
     if crate in ("std", "core", "alloc", "proc_macro", "test"):  # names that clash with Rust's own crates
         crate += "_ax"
