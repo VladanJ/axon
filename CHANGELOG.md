@@ -4,6 +4,22 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.97: a maintenance benchmark; errors that name their file
+
+- **`maintenance/`:** the benchmark that BENCHMARK.md asks for before more language work. One program in Axon and in Rust, 20 change
+  requests, 1,180 hidden test sessions computed by a Python reference, and an agent loop with tools on or off *in both languages*,
+  to tell the language apart from its tools. The new tool in both is a behavioural diff of the whole program.
+  `maintenance/bench.py selftest` shows that each request can be solved as worded, and that the tests notice when it is not.
+  **No model has run it yet**, so there is no result. The programs have about 670 and 850 lines, less than the 2-5k planned.
+- **Fixed: lines in programs with imports.** An error in the main module had no line at all, and one in an imported module had a line but
+  no file, so it looked like a line of the main module. Now each has its `line`, and those in imported modules their `file`.
+  Failed unit tests have a `line` too; they never had one.
+- **Accepted:** a line that starts with `&&`, `||`, `==`, `!=`, `<=`, `>=`, `+` or `%` continues the previous one (rustfmt's layout),
+  and `pub type`. All were syntax errors before, so no working program changes. Both problems, and the lines above,
+  came up while the 9 modules of the benchmark were written. One archived model solution (`date_add`, round 7) that failed to load now does.
+- **Not done, on purpose:** state, async and tuples wait for a benchmark result that asks for them.
+- **Gate steps `lines`** (`python3 tools/check_lines.py`) **and `maintenance`** (4 requests in the quick gate, all 20 in the full one).
+
 ## v0.96: the outside world — `clock`, `random`, `fs`, `net`, simulated in tests, recorded and replayed
 
 - **Four effects and five operations:** `now_ms`, `random_int`, `read_file`, `write_file`, `http_get` (SPEC §5.1).
@@ -14,7 +30,7 @@ Each entry from v0.3.1 onward corresponds to one git commit, tagged with its ver
 - **`run --allow fs,net`, `--record FILE`, `--replay FILE`,** and `test NAME replay "FILE": EXPR`. A run that fails in the
   real world becomes a test that fails in the same way. `verify` runs such a test again when its recording changes.
 - `prove` skips functions with these effects, also over a domain.
-- Fixed: a failing unit test in a surface module can now name its line (tests and types had none recorded).
+- The lines of tests and types in surface modules are recorded (used by the diagnostics of v0.97).
 - **Not done:** mutable state and async, which the plan makes depend on the maintenance benchmark; `net` in Rust; anything but
   GET. `io` and `ffi` stay outside this mechanism, so `--allow` is no sandbox.
 - **Gate step `world`** (`python3 tools/check_world.py`, 46 checks) and `examples/outside.axs`.

@@ -394,6 +394,13 @@ def main(argv):
     report["steps"]["world"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append(f"world: {j.get('summary') if isinstance(j, dict) else j}")
+    # v0.97: lines and files of diagnostics across modules; the maintenance benchmark (its programs, tests and solutions)
+    for name, cmd in [("lines", ["tools/check_lines.py"]),
+                      ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales"] if a.quick else []))]:
+        rc, j = run(["python3", *cmd], timeout=600)
+        report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+        if not (isinstance(j, dict) and j.get("ok")):
+            failures.append(f"{name}: {j.get('summary') if isinstance(j, dict) else j}")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

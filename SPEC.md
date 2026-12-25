@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.96)
+# Axon language specification (prototype, v0.97)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -352,7 +352,7 @@ and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder loc
 All tool output is JSON (except `context` and `render`), and starts with a one-line `summary` field, such as `"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested"`. Mutation survivors are reported as source snippets: `"(< n 0) -> (<= n 0)"`. A diagnostic is:
 
 ```json
-{"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "...": "extra fields"}
+{"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "line": 12, "file": "...", "...": "extra fields"}
 ```
 
 A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where each integer is a child index into the S-expression (index 0 = head). For named calls, the path of an argument points to its value, not its keyword.

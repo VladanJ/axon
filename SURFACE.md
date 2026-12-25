@@ -47,7 +47,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
 
-Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module
+Types are always importable (`pub type` is accepted and means the same). Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module
 references to non-`pub` functions are `E_PRIVATE`; import cycles are `E_IMPORT_CYCLE`; a missing
 module is `E_IMPORT`; an import name that clashes with a local function or type is `E_DUPLICATE`.
 Imports resolve relative to the importing file first, then the working directory; a module imported

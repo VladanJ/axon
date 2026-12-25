@@ -19,6 +19,7 @@ CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&
                   "(", "[", "{", "->", "=>", ":", ".", "|", "..", "&", "^"}
 ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
 
+LEADING = ("&&", "||", "==", "!=", "<=", ">=", "+", "%")  # v0.97: rustfmt puts these first on the next line
 LINES = {}  # id(core node) -> surface line, for diagnostics
 MARKED = []  # the nodes LINES refers to (ids stay unique while they are alive)
 PARENT = {0: None}  # source block id -> enclosing block id (0 = the root, enclosing everything)
@@ -70,7 +71,8 @@ def lex(src):
             if depth == 0 and toks and toks[-1][0] != "NL" and not (toks[-1][0] == "OP" and toks[-1][1] in CONTINUE_AFTER):
                 j = i + 1
                 while j < len(src) and src[j] in " \t\r": j += 1
-                if not src.startswith(".", j) or src.startswith("..", j):  # a line starting with '.' continues
+                # a line that starts with `.` or an operator that cannot start a statement continues the previous one
+                if (not src.startswith(".", j) or src.startswith("..", j)) and not src.startswith(LEADING, j):
                     toks.append(("NL", "\n", line))
             line += 1; i += 1
         elif c in " \t\r": i += 1
@@ -231,6 +233,8 @@ class Parser:
             return ("import", name, ln)
         if self.at_assume():
             self.eat(); return ("assume", self.eat(kind="STR")[1], ln)
+        if self.peek()[:2] == ("ID", "pub") and self.t[self.p + 1][1] == "type":
+            self.p += 1  # v0.97: types can always be imported; `pub type` is what Rust writers add
         if self.at("type"): return self.type_decl()
         if self.at("fn") or (self.peek()[0] == "ID" and self.peek()[1] == "pub"):
             return self.fn_decl()
@@ -1240,11 +1244,21 @@ def _suggest(name, cands):
 def core_name(name): return name + "__0" if name in CORE_RESERVED else name
 
 
-def translate(src, effects_of=lambda module: {}):
+def reset_lines(): LINES.clear(); MARKED.clear(); ITEM_LINES.clear()
+
+
+def item_key(kind, name, prefix=None):
+    """The head of a diagnostic path: fn:NAME, and in an imported module fn:MODULE.NAME or test:MODULE:NAME."""
+    return f"{kind}:{name}" if not prefix else f"{kind}:{prefix}{':' if kind == 'test' else '.'}{name}"
+
+
+def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
     """Surface source -> list of core top-level forms. `effects_of(module)` gives the declared effects
-    ({function: set}) of an imported module."""
+    ({function: set}) of an imported module. `keep_lines`: the module is part of a program (load_file), so the
+    lines of the modules translated before it stay valid; `prefix` is its name there."""
     Translator.cv_n = 0
-    LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
+    if not keep_lines: reset_lines()
+    DECL.clear(); PARENT.clear(); PARENT[0] = None
     ERRS.clear(); NOTES.clear()
     items = Parser(src).program()
     if ERRS:  # one-pass reporting: every recovered parse error in a single message
@@ -1258,7 +1272,7 @@ def translate(src, effects_of=lambda module: {}):
     for it in items:
         # ToDo R10 (v0.75): a fn item's line is it[6] (it[-1] is the optional tparams list since v0.66)
         if it[0] in ("fn", "test", "type"):
-            ITEM_LINES[f"{it[0]}:{it[1]}"] = it[6] if it[0] == "fn" else it[3]
+            ITEM_LINES[item_key(it[0], it[1], prefix)] = it[6] if it[0] == "fn" else it[3]
     Translator.user_fns = {core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_names = {it[1]: core_name(it[1]) for it in items if it[0] == "fn"}
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}

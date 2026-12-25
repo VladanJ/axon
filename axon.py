@@ -1282,6 +1282,7 @@ def load_file(path):
     seen, notes = {}, []
     import axon_surface
     axon_surface.INTERNAL.clear()
+    axon_surface.reset_lines()
 
     def go(p, prefix, stack):
         if p in stack:
@@ -1297,7 +1298,10 @@ def load_file(path):
                 q = _find_module(name, os.path.dirname(p))
                 try: return declared_effects(q) if q else {}
                 except (AxError, OSError, IndexError): return {}
-            forms = axon_surface.translate(src, effects_of)
+            try: forms = axon_surface.translate(src, effects_of, prefix, keep_lines=True)
+            except AxError as e:  # a line number says nothing without the file it is in
+                if prefix: e.d.setdefault("file", shown_path(p))
+                raise
             notes.extend({**w, "module": prefix} if prefix else w for w in axon_surface.NOTES)
         else:
             forms = parse(src)
@@ -1461,11 +1465,27 @@ def node_line(mod, path):
     return best
 
 
+def shown_path(p):
+    r = os.path.relpath(p)
+    return p if r.startswith("..") else r
+
+
+def path_file(mod, path):
+    """The file of a diagnostic in an imported module; None in the main module."""
+    m = re.match(r"(fn|type|test):([^/]*)", path) if isinstance(path, str) else None
+    if not m or not mod.modules: return None
+    prefix = m.group(2).rpartition(":" if m.group(1) == "test" else ".")[0]
+    return shown_path(mod.modules[prefix]["path"]) if prefix and prefix in mod.modules else None
+
+
 def add_lines(obj, mod):
     if isinstance(obj, dict):
         if "path" in obj and "line" not in obj:
             ln = node_line(mod, obj["path"])
             if ln: obj["line"] = ln
+        if "path" in obj and "file" not in obj:
+            f = path_file(mod, obj["path"])
+            if f: obj["file"] = f
         for v in obj.values(): add_lines(v, mod)
     elif isinstance(obj, list):
         for v in obj: add_lines(v, mod)
@@ -3759,7 +3779,7 @@ def verify(mod, src_path, names=None):
     out = {"summary": summary, "ok": ok, "changed": changed_info, "errors": ck.errors,
            "warnings": warnings,
            "counterexamples": [p for p in props if p["status"] == "counterexample"],
-           "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")]}
+           "failed_tests": [{**t, "path": f"test:{t['test']}"} for t in ut if t["status"] not in ("passed", "skipped")]}
     out = {k: v for k, v in out.items() if v or k in ("ok", "changed")}
     return with_assumptions(out, mod)
 
@@ -4852,7 +4872,8 @@ def main(argv):
         mod = load_file(path)
         src = mod.modules.get("", {}).get("src", "")
     except AxError as err:
-        emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
+        where = f" (in {err.d['file']})" if err.d.get("file") else ""
+        emit({"summary": f"FAIL: cannot load module{where}: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     CURRENT["mod"] = mod
     if cmd == "render": sys.stdout.write(undecorate(render(mod), mod)); return 0
     ck = Checker(mod); good = ck.check()
@@ -4989,7 +5010,7 @@ def main(argv):
                    + (f", {nh} hole(s) to fill" if nh else ""))
         if "--full" not in argv:  # compact: only what needs attention
             res = {"ok": res["ok"], "errors": res["errors"], "warnings": res["warnings"],
-                   "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")] +
+                   "failed_tests": [{**t, "path": f"test:{t['test']}"} for t in ut if t["status"] not in ("passed", "skipped")] +
                                    [t for t in ut if t["status"] == "skipped"],
                    "counterexamples": [p for p in pr if p["status"] == "counterexample"],
                    "incomplete": [p for p in pr if p["status"] == "incomplete"]}
