@@ -4,6 +4,23 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.95: fix effects that ran twice, or not at all
+
+- **Fixed: the surface translation repeated or dropped effects** (as far back as `var` merging goes). A branch that assigns
+  several variables was translated once per variable, so in `if c { let t = noisy(1); a = t; b = t + 1 }` the call ran
+  twice; `if c { let t = noisy(5) }` never ran it. The same held inside loop bodies, for branch conditions, and for a
+  call whose only effect is `fail`. Such a body is now translated once, to a generated record (`Merge__N`) with the new value of
+  every variable. Which calls have effects comes from the declared effects, also those of imported modules.
+- `while` conditions with an effect are allowed (termination unchecked, v0.94); `xs[f()] += 1` with an effect in the
+  index is an error, because it would run twice.
+- **Rust backend:** a generic value bound inside a loop body no longer gets an unresolved type parameter.
+- **Gate step `effects`** (`python3 tools/check_effects.py`): 600 random programs with effectful and failing calls in every
+  position, compared with Python on trace and outcome; `--rust` does the same for 150 compiled programs (full gate).
+  Negative control: with `AXON_ROOT` at v0.94, 235 of the 600 differ. Beyond the gate, 12,000 programs
+  (`-n 3000 --seed 1..4`) agree.
+- **No hash changed** in the 312 modules under `examples/`, `bench/` and `benchmark/`: only code with such calls is
+  translated differently, and no module in the repository has any where it matters, which is why nothing noticed.
+
 ## v0.94: explicit unknowns — holes, assumptions, unchecked loops; two Rust habits accepted
 
 - **Holes: `??`, `?? : T`.** `check` passes and names the type needed and what is in scope; the rest of the module still

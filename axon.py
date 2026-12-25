@@ -1242,6 +1242,26 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
     return [rec(x) for x in e]
 
 
+def declared_effects(path):
+    """{function: set of effects} from the headers of a module, without loading it."""
+    with open(path) as fh: src = fh.read()
+    out = {}
+    if not path.endswith(".axs"):
+        for f in parse(src):
+            if isinstance(f, list) and len(f) > 2 and f[0] == "fn":
+                fx = next((c[1:] for c in f[2:] if isinstance(c, list) and c and c[0] == "effects"), [])
+                out[str(f[1])] = {str(x[0]) if isinstance(x, list) and x else str(x) for x in fx}
+        return out
+    import axon_surface
+    toks, cur, on = axon_surface.lex(src), None, False
+    for i, (kind, text, _) in enumerate(toks):
+        if kind == "KW" and text == "fn" and toks[i + 1][0] == "ID": cur, on = out.setdefault(toks[i + 1][1], set()), False
+        elif kind == "OP" and text == "{": cur = None
+        elif cur is not None and kind == "KW": on = text == "effects"
+        elif cur is not None and on and kind == "ID": cur.add(text)
+    return out
+
+
 def load_file(path):
     """Load a module graph (ToDo P1-3): the file at `path` plus its transitive imports, merged
     into one Module. Imported modules' functions/types are registered under `prefix.name` (the
@@ -1263,7 +1283,11 @@ def load_file(path):
         surface = p.endswith(".axs")
         SURFACE["on"] = surface
         if surface:
-            forms = axon_surface.translate(src)
+            def effects_of(name):  # a missing or broken module is reported when it is loaded, below
+                q = _find_module(name, os.path.dirname(p))
+                try: return declared_effects(q) if q else {}
+                except (AxError, OSError, IndexError): return {}
+            forms = axon_surface.translate(src, effects_of)
             notes.extend({**w, "module": prefix} if prefix else w for w in axon_surface.NOTES)
         else:
             forms = parse(src)
@@ -1861,7 +1885,7 @@ class Checker:
                 if wn in RESERVED or wn in env3:
                     raise AxError("E_SHADOW", f"'{wn}' is reserved or already bound", f"{path}/{wi}/{k}")
                 wt, we = self.tc(wx, env3, f"{path}/{wi}/{k}/1")
-                env3[wn] = wt; effs = U(effs, we)
+                env3[wn] = self.cur_lets[wn] = wt; effs = U(effs, we)
             ni, nexts = cl["next"]
             for k, (nx, (n, _, _, _)) in enumerate(zip(nexts, lvars), 1):
                 nt, ne = self.tc(nx, env3, f"{path}/{ni}/{k}")

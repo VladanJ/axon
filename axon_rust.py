@@ -10,7 +10,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os, re
-from axon import (unchecked, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
+from axon import (unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, ctors_of, U64, is_lambda, lam_names)
 
@@ -1143,6 +1143,8 @@ class RustGen:
         env3, bound = dict(env2), []
         for k, (wn, wx) in enumerate(withs):
             c, wt = self.emit(wx, env3, mv_at(k, names + bound))
+            if _vars_of(wt) - set(self.tparams):  # v0.95: a generic result; the checker knows the instance
+                wt = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(str(wn), wt)
             env3[wn] = wt; bound.append(wn)
             lines.append(f"let {ident(wn)}: {rty(wt)} = {c};")
         tmps = []

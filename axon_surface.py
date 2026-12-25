@@ -678,11 +678,50 @@ def terminates(stmts):
     return False
 
 
+# Core blocks have no statements: a branch or a loop body that assigns several variables is translated
+# once per variable. That is only right for code without effects; a body for which `impure_block` holds is
+# translated once, to a `Merge__N` record of all the values (v0.95).
+IO_BUILTINS = {"print", "open", "read", "close"}
+
+
+def calls_any(x, own, ext):
+    """Does a surface expression call a function in `own` (names) or `ext` ((module, name) pairs)?"""
+    if isinstance(x, (tuple, list)):
+        if x and x[0] == "call" and isinstance(x[1], str) and x[1] in own: return True
+        if x and x[0] == "mcall" and isinstance(x[2], str) and (x[2] in own or (
+                isinstance(x[1], tuple) and x[1][0] == "name" and (x[1][1], x[2]) in ext)): return True
+        return any(calls_any(y, own, ext) for y in x)
+    return False
+
+
+def impure(x): return calls_any(x, Translator.impure, Translator.impure_ext)
+
+
+def impure_block(stmts):
+    """Is there an effect besides calls that are statements of their own? Those are translated once anyway."""
+    for st in stmts:
+        k, e = st[0], st[1]
+        if k == "expr" and e[0] == "if":
+            if impure(e[1]) or impure_block(e[2]) or impure_block(e[3] or []): return True
+        elif k == "expr" and e[0] == "match":
+            if impure(e[1]) or any(impure_block(a[2]) for a in e[2]): return True
+        elif k == "expr" and e[0] in ("call", "mcall"):
+            if any(impure(x) for x in e[1:]): return True
+        elif k == "while":
+            if impure(e) or impure_block(st[4]): return True
+        elif k == "for":
+            if impure(st[2]) or impure(st[3]) or impure_block(st[5]): return True
+        elif impure(st): return True
+    return False
+
+
 def expand_iassign(stmts, tr):
     out = []
     for st in stmts:
         if st[0] == "iassign":
             _, name, idx, rhs, ln = st
+            if rhs[0] == "bin" and rhs[2][0] == "index" and rhs[2][2] is idx and impure(idx):
+                raise err("the index has an effect and `xs[i] += ...` evaluates it twice", ln, fix="bind it first: let i = ...")
             tmp = tr.fresh_surface("elem")
             out.append(("let", tmp, None, rhs, ln))
             out.append(("assign", name, ("call", "set", [(None, ("name", name, ln)), (None, idx), (None, ("name", tmp, ln))],
@@ -766,7 +805,8 @@ def uses_name(core, name):
 def pure_value(core):
     """No print and no calls to user functions (which might perform io): safe to drop if unused."""
     if not isinstance(core, list) or not core: return True
-    if core[0] in ("print", "??") or (isinstance(core[0], Sym) and core[0] in Translator.user_fns): return False
+    if core[0] in ("??", *IO_BUILTINS) or (isinstance(core[0], Sym) and (
+            core[0] in Translator.user_fns or "." in core[0])): return False
     return all(pure_value(x) for x in core[1:])
 
 
@@ -776,8 +816,25 @@ def let(name, val, body):
     return [S("let"), S(name), val, body]
 
 
+def pack(values):
+    """One core value that holds several (just the value if there is one)."""
+    if len(values) == 1: return values[0]
+    Translator.merges.add(len(values))
+    return [S(f"Merge__{len(values)}"), *values]
+
+
+def unpack(name, n): return [S(name)] if n == 1 else [[S("field"), S(name), S(f"m{i}")] for i in range(1, n + 1)]
+
+
+def merge_type(n):
+    ts = [S(f"T{i}") for i in range(1, n + 1)]
+    return [S("type"), S(f"Merge__{n}"), [S("type-params"), *ts],
+            [S(f"Merge__{n}")] + [[S(f"m{i}"), t] for i, t in enumerate(ts, 1)]]
+
+
 class Translator:
     user_fns, ctors, fn_names, fn_params = set(), set(), {}, {}
+    impure, impure_ext, failing, failing_ext, merges = set(), set(), set(), set(), set()
 
     def __init__(self, fn_ret=None):
         self.n, self.fn_ret = 0, fn_ret
@@ -975,7 +1032,19 @@ class Translator:
         names = [n for n in assigned([("expr", e, ln)]) if n in env and env[n].kind == "var"]
         has_fx = any(_has_effects(body) for _, body in parts)
         out_env, lets = dict(env), []
-        if mode != "var" and has_fx:
+        if impure_block([("expr", e, ln)]):  # one evaluation that yields every assigned variable
+            if names:
+                m = names[0] if len(names) == 1 else "merge"
+                m = self.fresh(m)
+                lets.append((m, build([sub(a, b, "io", lambda en: pack([S(en[n].core) for n in names])) for a, b in parts])))
+                if len(names) > 1: INTERNAL.add(m)
+                for n, v in zip(names, unpack(m, len(names))):
+                    core = m if len(names) == 1 else self.fresh(n)
+                    if len(names) > 1: lets.append((core, v))
+                    out_env[n] = V(core, "var", env[n].ty, env[n].blk)
+                names = []
+            else: lets.append((None, build([sub(a, b, "io", lambda en: S("unit")) for a, b in parts])))
+        elif mode != "var" and has_fx:
             lets.append((None, build([sub(a, b, "io", lambda en: S("unit")) for a, b in parts])))
         elif mode == "var" and any(_has_fail(body) for _, body in parts):
             lets.append((None, build([sub(a, b, "var", lambda en: S("unit")) for a, b in parts])))
@@ -989,6 +1058,7 @@ class Translator:
         return mark(body, ln)
 
     def infer_measure(self, cond, env, ln):
+        if impure(cond): return S("_")  # a measure is evaluated on its own, and must be pure
         c = cond
         while c[0] == "bin" and c[1] == "&&":
             for side in (c[2], c[3]):
@@ -1013,7 +1083,7 @@ class Translator:
         has_ret = contains_return(body)
         has_brk = contains_exit(body, ("break",))
         body = push_returns(expand_iassign(body, self))
-        has_fx = _has_effects(body)
+        has_fx = mode != "var" and _has_effects(body)  # in var mode the effects already happened, in the io pass
         lenv, lvars = dict(env), []
         for n in names:
             core = self.fresh(n)
@@ -1042,7 +1112,7 @@ class Translator:
         while j < len(body) and body[j][0] in ("let", "var", "assign"):
             s2 = body[j]
             later = body[j + 1:]
-            if s2[0] == "assign" and s2[1] in lenv and prefix_len == len(body) \
+            if s2[0] == "assign" and s2[1] in lenv and prefix_len == len(body) and not impure(s2[2]) \
                     and not any(s2[1] in reads(x) or (x[0] == "assign" and x[1] == s2[1]) for x in later):
                 direct[s2[1]] = self.E(s2[2], wenv)  # last update, read by nothing after: the next value itself
             elif s2[0] == "assign":
@@ -1069,8 +1139,22 @@ class Translator:
             return Exit(ret=lambda e, en: True if var == done else [S("Some"), e] if var == ret_v else cur(en),
                         brk=lambda en: True if var == brk else cur(en),
                         cont=lambda en: cur(en))
-        nexts = []
+        nexts, once = [], {}
+        if impure_block(rest):
+            todo = [core for core, _, _, n in lvars if core != io and (exits_rest or n in rest_assigned)]
+            if todo or exits_rest:  # one evaluation of the rest of the body, for all next values
+                value = lambda var, en: S(en[lookup[var]].core) if var in lookup else S(var)
+                exits = [handlers(v) for v in todo]
+                m = self.fresh("merge")
+                INTERNAL.add(m)
+                withs.append([S(m), self.block(rest, wenv, "io", lambda en: pack([value(v, en) for v in todo]), Exit(
+                    ret=lambda e, en: pack([x.ret(e, en) for x in exits]), brk=lambda en: pack([x.brk(en) for x in exits]),
+                    cont=lambda en: pack([x.cont(en) for x in exits])))])
+                once = dict(zip(todo, unpack(m, len(todo))))
+                if io: once[io] = S("unit")
         for core, _, _, n in lvars:
+            if core in once:
+                nexts.append(once[core]); continue
             if n in direct and n not in rest_assigned:
                 nexts.append(direct[n]); continue
             if core == io:
@@ -1126,7 +1210,9 @@ class Translator:
 
 
 def _has_effects(stmts):
-    for st in stmts:
+    for i, st in enumerate(stmts):
+        if st[0] in ("let", "var") and st[1] not in reads(stmts[i + 1:]) and calls_any(
+                st[3], Translator.failing, Translator.failing_ext): return True  # `let ok = check(x)` may fail
         if st[0] == "expr" and st[1][0] not in ("if", "match"): return True
         if st[0] == "expr" and st[1][0] == "if" and (_has_effects(st[1][2]) or _has_effects(st[1][3] or [])): return True
         if st[0] == "expr" and st[1][0] == "match" and any(_has_effects(a[2]) for a in st[1][2]): return True
@@ -1151,8 +1237,9 @@ def _suggest(name, cands):
 def core_name(name): return name + "__0" if name in CORE_RESERVED else name
 
 
-def translate(src):
-    """Surface source -> list of core top-level forms."""
+def translate(src, effects_of=lambda module: {}):
+    """Surface source -> list of core top-level forms. `effects_of(module)` gives the declared effects
+    ({function: set}) of an imported module."""
     Translator.cv_n = 0
     LINES.clear(); MARKED.clear(); ITEM_LINES.clear(); DECL.clear(); PARENT.clear(); PARENT[0] = None
     ERRS.clear(); NOTES.clear()
@@ -1174,6 +1261,13 @@ def translate(src):
     Translator.fn_params = {it[1]: {p: core_name(p) for p, _ in it[2]} for it in items if it[0] == "fn"}
     Translator.ctors = {c for it in items if it[0] == "type" for c, _ in it[2]}
     Translator.modules = {it[1] for it in items if it[0] == "import"}
+    effs = {it[1]: {"fail" if isinstance(x, list) else x for x in it[4]["effects"]} for it in items if it[0] == "fn"}
+    ext = {(m, f): fx for m in Translator.modules for f, fx in effects_of(m).items()}
+    Translator.impure = {f for f, fx in effs.items() if fx - {"fail"}} | (IO_BUILTINS - set(effs))
+    Translator.failing = {f for f, fx in effs.items() if "fail" in fx}
+    Translator.impure_ext = {k for k, fx in ext.items() if fx - {"fail"}}
+    Translator.failing_ext = {k for k, fx in ext.items() if "fail" in fx}
+    Translator.merges = set()
     forms = []
     for it in items:
         if it[0] == "module": forms.append([S("module"), S(it[1])])
@@ -1215,4 +1309,4 @@ def translate(src):
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
             f.append([S("body"), tr.block(body, env, "value", None, Exit(ret=lambda e, en: e))])
             forms.append(mark(f, ln))
-    return forms
+    return [merge_type(n) for n in sorted(Translator.merges)] + forms

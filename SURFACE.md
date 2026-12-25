@@ -86,6 +86,9 @@ There are **no reserved identifiers** beyond the keywords (`fn let var if else w
 match type test requires ensures invariant decreases domain effects doc true false forall exists module`): names
 like `rem`, `len`, `max`, `take` or `set` are fine as variables.
 
+**Effects.** Every effectful call runs exactly once, in the order written (v0.95, checked against Python by
+`tools/check_effects.py`).
+
 ### Loops and termination
 
 Every loop should have a termination measure. For `for` loops this is automatic. For `while`, a **measure** is

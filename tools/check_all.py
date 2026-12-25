@@ -383,6 +383,12 @@ def main(argv):
     report["steps"]["unknowns"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append(f"unknowns: {j.get('summary') if isinstance(j, dict) else j}")
+    # v0.95: every effect once and in order: random imperative programs against Python (full gate: also compiled)
+    for name, extra in [("effects", [])] + ([] if a.quick else [("effects_rust", ["--rust"])]):
+        rc, j = run(["python3", "tools/check_effects.py", *extra], timeout=600)
+        report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+        if not (isinstance(j, dict) and j.get("ok")):
+            failures.append(f"{name}: {j.get('summary') if isinstance(j, dict) else j}")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
