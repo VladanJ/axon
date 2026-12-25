@@ -359,7 +359,7 @@ and the last protocol gap (self-driven tool use).
 
 ### What a decisive next benchmark would need
 
-(Built in v0.97, not run with a model yet: [maintenance/](./maintenance/README.md).)
+(Built in v0.97; only a small trial so far, without a conclusion: [maintenance/](./maintenance/README.md).)
 
 - **Maintenance tasks:** modify an existing 2–5k-line codebase (add a feature, fix a bug report, refactor), with
   hidden regression tests, so context, existing contracts and refactoring safety come into play.

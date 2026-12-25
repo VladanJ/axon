@@ -163,7 +163,8 @@ ACTION = re.compile(r"^@(READ|RUN|TRY|EDIT|WRITE|DONE)\b[ \t]*(.*)$", re.M)
 
 def system_prompt(lang, tools):
     ts = dict(TOOLS, **(dict(MORE["both"], **MORE[lang]) if tools == "on" else {}))
-    guide = "\n\nThe program is written in Axon. This is the complete language guide:\n\n" + \
+    guide = "\n\nThe program is written in Axon. This is the complete language guide. "\
+        "Here, the guide's `axon.py` commands exist only as the tools listed above; `@RUN check` does both `check` and `test`.\n\n" + \
         open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read() if lang == "axon" else ""
     return f"""You maintain an existing program, a warehouse with a text command line, written in {'Axon' if lang == 'axon' else 'Rust'}.
 You get one change request. Change the program so that it does what the request says and otherwise behaves exactly as before. Hidden
@@ -222,7 +223,8 @@ def openrouter(model, messages, a):
         try:
             r = json.loads(urllib.request.urlopen(urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(req).encode(),
                            {"Content-Type": "application/json", "Authorization": "Bearer " + key}), timeout=600).read())
-            return r["choices"][0]["message"]["content"] or "", r.get("usage", {})
+            c = r["choices"][0]
+            return c["message"]["content"] or "", dict(r.get("usage", {}), cut=c.get("finish_reason") == "length")
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503) or i == 4: raise RuntimeError(f"HTTP {e.code}: {e.read()[:300]}")
             time.sleep(10 * (i + 1))
@@ -232,7 +234,8 @@ def ollama(model, messages, a):
     req = {"model": model, "messages": messages, "stream": False, "options": {"temperature": a.temp, "num_ctx": 32768, "num_predict": a.max_tokens}}
     r = json.loads(urllib.request.urlopen(urllib.request.Request("http://localhost:11434/api/chat", json.dumps(req).encode(),
                    {"Content-Type": "application/json"}), timeout=1800).read())
-    return r["message"]["content"], {"prompt_tokens": r.get("prompt_eval_count", 0), "completion_tokens": r.get("eval_count", 0)}
+    return r["message"]["content"], {"prompt_tokens": r.get("prompt_eval_count", 0), "completion_tokens": r.get("eval_count", 0),
+                                     "cut": r.get("done_reason") == "length"}
 
 
 def scripted(lang, task, tools):
@@ -265,7 +268,10 @@ def attempt(job, a):
         except Exception as e:  # noqa: BLE001 — recorded as such, not as a failed attempt
             err = f"{type(e).__name__}: {e}"; break
         for k in ("prompt_tokens", "completion_tokens"): usage[k] += u.get(k) or 0
-        res, done = do_actions(lang, ws, text, tools, log)
+        if u.get("cut"):  # the token limit ended the reply: its last action may be incomplete, so it is not carried out
+            log["cut off"] += 1; marks = list(ACTION.finditer(text)); text = text[:marks[-1].start()] if marks else ""
+        res, done = do_actions(lang, ws, text, tools, log) if text.strip() or not u.get("cut") else ("", False)
+        if u.get("cut"): res += f"\n\nYour reply was cut off at {a.max_tokens} tokens, thinking included; its last action was not carried out. Act in smaller steps."
         messages += [{"role": "assistant", "content": text}, {"role": "user", "content": res}]
         if done: break
     r = {"lang": lang, "tools": tools, "task": task, "repeat": rep, "model": a.model, "provider": a.provider, "turns": turn + 1, "done": done,
@@ -298,14 +304,15 @@ def wilson(k, n, z=1.96):
 
 def cmd_report(a):
     rows = [json.loads(l) for l in open(os.path.join(a.out, "attempts.jsonl"))]
-    print("\n| Model | Language | Tools | Solved | 95% interval | Broke old behaviour | Mean turns | Output tokens | Errors |\n|---|---|---|---|---|---|---|---|---|")
+    print("\n| Model | Language | Tools | Solved | 95% interval | Broke old behaviour | Mean turns | Input tokens | Output tokens | Cut-off replies | Errors |\n|---|---|---|---|---|---|---|---|---|---|---|")
     for key in sorted({(r["model"], r["lang"], r["tools"]) for r in rows}):
         mine = [r for r in rows if (r["model"], r["lang"], r["tools"]) == key]
         ok = [r for r in mine if "error" not in r]; k = sum(r["solved"] for r in ok); lo, hi = wilson(k, len(ok))
         broke = sum("build" not in r and r["keep"] < r["of"].get("keep", 0) for r in ok)
         mean = lambda f: round(sum(map(f, ok)) / max(1, len(ok)), 1)
         print("| " + " | ".join(map(str, [*key, f"{k}/{len(ok)}", f"{lo:.0%} to {hi:.0%}", broke, mean(lambda r: r["turns"]),
-                                          mean(lambda r: r["tokens"].get("completion_tokens", 0)), len(mine) - len(ok)])) + " |")
+                                          round(mean(lambda r: r["tokens"].get("prompt_tokens", 0))), round(mean(lambda r: r["tokens"].get("completion_tokens", 0))),
+                                          sum(r["actions"].get("cut off", 0) for r in ok), len(mine) - len(ok)])) + " |")
     return 0
 
 
@@ -351,7 +358,7 @@ if __name__ == "__main__":
         p.add_argument("--langs", default="axon,rust"); p.add_argument("--tools", default="off,on")
         p.add_argument("--tasks", default=",".join(T.TASKS)); p.add_argument("--jobs", type=int, default=6)
         p.add_argument("--repeat", type=int, default=1); p.add_argument("--turns", type=int, default=25)
-        p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=8000)
+        p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=32000)  # thinking counts: 8000 left some models no room to answer
         p.add_argument("--provider", choices=["openrouter", "ollama", "scripted"], default="openrouter")
         p.add_argument("--spend", action="store_true")
     a = ap.parse_args()

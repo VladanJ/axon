@@ -50,12 +50,13 @@ there are none.""",
 "any-case": """SKUs must not depend on upper or lower case: `Mug`, `mug` and `MUG` are the same product. They are stored and
 printed in upper case everywhere, also in error messages, however they were typed.""",
 "credit-limit": """Add the command `limit CUSTOMER AMOUNT`, which sets or replaces a customer's credit limit and prints
-`ok limit CUSTOMER AMOUNT` (AMOUNT printed like a price). An unknown customer and a bad amount are refused as elsewhere, in this order. `place` is refused with
+`ok limit CUSTOMER AMOUNT` (AMOUNT printed like a price). An unknown customer (`error: unknown customer CUSTOMER`) and a bad amount
+(`error: bad price AMOUNT`) are refused, in this order. `place` is refused with
 `error: customer CUSTOMER over limit: SUM > LIMIT` if the total of this order plus the totals of the customer's orders that are
 placed and not yet shipped exceeds the limit. This is the last check of `place`. Customers without a limit are not checked.""",
 "pay": """Add the command `pay ORDER AMOUNT` for placed and shipped orders. Payments add up. It prints
 `ok paid ORDER AMOUNT owes REST` (both printed like prices). Refuse, in this order: an unknown order, a draft or cancelled order (`error: order ORDER is
-draft`), a bad amount, and more than what is still owed (`error: order ORDER owes REST`, with what is owed now). From now on `ship`
+draft`), a bad amount (`error: bad price AMOUNT`), and more than what is still owed (`error: order ORDER owes REST`, with what is owed now). From now on `ship`
 is refused with `error: order ORDER owes REST` until the order is fully paid.""",
 "net-sales": """Bug report: "`report sales` still counts goods that customers sent back." Units that were returned must not count.
 For each order and SKU, the revenue is the amount before tax for this SKU, times the units kept, divided by the units ordered, rounded

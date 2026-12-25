@@ -1,8 +1,9 @@
 # The maintenance benchmark
 
 [BENCHMARK.md](../BENCHMARK.md) ended with: Axon doesn't help with small new functions, and its remaining case is
-**changing code the model did not write**. This benchmark measures that. **It has not been run with a model yet**; the numbers below only
-say that the benchmark itself works.
+**changing code the model did not write**. This benchmark measures that. So far there is only a
+[trial](results/2026-12-25-trial/README.md) with 40 attempts. It showed that the setup works and that the requests it used are too easy; it says nothing about
+Axon against Rust.
 
 - **The program:** a warehouse with a text command line (products, stock per location, customers, coupons, orders, reports), written
   twice with the same modules: [axon/](axon/) (about 670 lines, 9 modules) and [rust/](rust/) (about 850 lines, ordinary Rust without

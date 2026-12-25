@@ -4,6 +4,13 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.98: the maintenance benchmark after a first trial with models
+
+- **Trial:** 40 attempts, 2 cheap models, 5 requests, $0.63 ([results](./maintenance/results/2026-12-25-trial/README.md)). 35 solved; all 5 failures come
+  from the benchmark itself. No conclusion about Axon against Rust or about the tools: the requests were too easy.
+- **Fixed:** two requests did not say which error text a bad amount gets; the limit of 8,000 tokens per reply left a thinking model no room to answer (now 32,000,
+  and a cut-off reply is reported and counted); the prompt now says that the guide's `axon.py` commands are not available in the loop.
+
 ## v0.97: a maintenance benchmark; errors that name their file
 
 - **`maintenance/`:** the benchmark that BENCHMARK.md asks for before more language work. One program in Axon and in Rust, 20 change
