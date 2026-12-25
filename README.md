@@ -50,6 +50,7 @@ syntax itself — are the recommended reads.
 | [SYNTHESIS.md](./SYNTHESIS.md) | **The synthesis**: the LLM-programming literature's findings, each mapped to the Axon feature that implements it, with the in-repo proof |
 | [axon.py](./axon.py) | Reference implementation: checker, interpreter, hasher, property tester and CLI (Python, no dependencies; `axon_surface.py` translates the surface syntax, `axon_smt.py` is the optional z3 prover) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C. Axon compiles to Rust deliberately — to ride on cargo's tooling and the crate ecosystem — while the ambition is an ecosystem of its own; that choice has shaped the language (e.g. checked 64-bit `Int`, so both backends mean exactly the same thing) |
+| [maintenance/](./maintenance/README.md) | The maintenance benchmark: an agent changes an existing program, in Axon or Rust, with tools on or off. Built, not yet run with a model |
 | [axon_rust.py](./axon_rust.py), [tools/difftest.py](./tools/difftest.py), [tools/equivtest.py](./tools/equivtest.py), [tools/adversarial.py](./tools/adversarial.py), [tools/pyoracle.py](./tools/pyoracle.py), [bench/](./bench) | Rust backend, interpreter-vs-Rust differential tester, rewrite equivalence oracle, prover soundness oracle, Python-stdlib differential oracles, benchmark |
 | [examples/](./examples) | `basics.ax` (working code), `buggy.ax` (6 planted bugs), `dedup.ax` (content hashing), `binsearch.*` (C vs Axon), and the rewrites: `md4c_text.axs`, `rewrite_json.axs`, `json.axs`, `csv.axs`, `utf8.axs`, `base64.axs`, `checksum.axs`, `sha256.axs`, `stbds.axs` |
 | [CASE_STUDY_BINSEARCH.md](./CASE_STUDY_BINSEARCH.md) | Binary search + insertion sort ported from C: bugs caught, size cost, mutation score, honest assessment |
@@ -67,8 +68,10 @@ python3 axon.py check   examples/basics.ax          # types, effects, exhaustive
 python3 axon.py test    examples/basics.ax          # unit tests + property tests of every contract
 python3 axon.py verify  examples/binsearch.ax       # re-verify only what changed since last verify
 python3 axon.py prove   examples/v06.ax             # prove contracts exhaustively over their (domain ...)
+python3 axon.py evidence examples/binsearch.ax      # per contract: proved, tested (n cases), assumed or unchecked
 python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
 python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
+python3 axon.py diff    examples/csv.axs --rev HEAD~1   # what an edit changed: smallest differing input, weakened specs
 python3 axon.py impact  examples/binsearch.ax sort  # what an edit to `sort` would break (dependents, tests)
 python3 axon.py run     examples/basics.ax gcd 12 18
 python3 axon.py hash    examples/dedup.ax           # content hashes, duplicate detection
@@ -145,9 +148,10 @@ Each function states everything about itself in one place: its types, its **effe
 |---|---|
 | Purity by default; `(effects ...)` only when impure, inferred and checked | Hidden I/O and failure |
 | `requires` / `ensures`, checked at runtime and by property tests | Silent semantic errors |
-| `loop` with mandatory `decreases`, optional `invariant` | Infinite loops, stack overflow, off-by-one |
-| Sum types + exhaustive `match`, no catch-all | Forgotten cases, sentinel values |
+| `loop` with a checked `decreases` (without one: a warning, and nothing is proved), optional `invariant` | Infinite loops, stack overflow, off-by-one |
+| Sum types + exhaustive `match`; `_` is expanded and warns what it hides | Forgotten cases, sentinel values |
 | Typed failure `(effects (fail T))` → `Result<_, T>` | Stringly-typed errors, forgotten error handling |
+| `clock`, `random`, `fs`, `net` effects, simulated in tests, `--record` / `--replay` | Flaky or untested code at the edges |
 | `with-resource` RAII: release runs even on `fail` | Leaked files, forgotten cleanup |
 | Named arguments, required when parameters share a type | Swapped arguments |
 | Content hashes (names excluded) | Rename churn, duplicate helpers |
@@ -156,8 +160,11 @@ Each function states everything about itself in one place: its types, its **effe
 | `W_WEAK_COVERAGE` | "Passed" tests that tested almost nothing |
 | `context`: minimal headers for an edit | Reading whole files |
 | `impact`: what an edit breaks (transitive dependents, affected tests) | Not knowing the blast radius of a change |
+| `diff`: the smallest input on which old and new code differ, and contracts or tests that got weaker | Unnoticed behaviour changes; passing a check by weakening it |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, recursion, loops) | Sampling instead of knowing a contract holds |
+| `evidence`: how each contract was established, and the weakest link it relies on | "OK" that means 300 random cases, or nothing |
+| `??` holes and `assume "..."`: unknowns that every report lists | Guesses that look like decisions |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |
 | `rust`: transpile to safe Rust (no `unsafe`, no lifetimes) | Choosing between verification and performance |
 

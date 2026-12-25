@@ -166,7 +166,13 @@ def dshow(v):
 # ---------------------------------------------------------------- types & module
 
 BASE = {"Int", "Bool", "Str", "Unit", "Float", "U64"}
-EFFECTS = {"io", "fail", "ffi"}
+EFFECTS = {"io", "fail", "ffi", "clock", "random", "fs", "net"}
+# v0.96: the outside world, answered by a world from axon_world.py: name -> (argument types, return type, effect).
+# Like the library functions, a function of the module with the same name takes precedence.
+WORLD = {"now_ms": ([], "Int", "clock"), "random_int": (["Int", "Int"], "Int", "random"),
+         "read_file": (["Str"], ("Option", "Str"), "fs"), "write_file": (["Str", "Str"], "Bool", "fs"),
+         "http_get": (["Str"], ("Option", "Str"), "net")}
+OUTSIDE = EFFECTS - {"fail"}  # with one of these, equal arguments do not mean equal results
 DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use surface syntax
 
 # User-defined sum types of the module being processed: {TypeName: {Ctor: [(field, type)]}}
@@ -605,7 +611,7 @@ PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # preconditio
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
-           "forall", "exists", "lambda", "field", "Some", "None", "with-resource"}
+           "forall", "exists", "lambda", "field", "Some", "None", "with-resource", "??"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "to_u64", "to_int",
          "code", "cond", "else",
@@ -684,7 +690,8 @@ def loop_parts(e, path):
         if req not in cl:
             raise AxError("E_MISSING_CLAUSE", f"loop lacks ({req} ...)", path,
                           fix="every loop needs (decreases MEASURE): a non-negative Int that "
-                              "strictly decreases each iteration" if req == "decreases" else None)
+                              "strictly decreases each iteration; (decreases _) leaves termination unchecked"
+                          if req == "decreases" else None)
     for one in ("decreases", "until", "result"):
         if len(cl[one][1]) != 1:
             raise AxError("E_FORM", f"({one} EXPR) takes exactly one expression", f"{path}/{cl[one][0]}")
@@ -710,7 +717,7 @@ RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 # parameter can stand for (function types cannot instantiate one), so they document intent.
 CONSTRAINTS = {"Ord", "Eq", "Show"}
 COMPARABLE = ("Int", "Float", "U64", "Str")
-FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "pub", "body")
+FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "pub", "assumes", "body")
 
 
 class Fn:
@@ -722,6 +729,15 @@ class Module:
         self.name, self.fns, self.tests, self.types = name, fns, tests, types or {}
         self.externs = externs or {}
         self.infer_lets = {}  # ToDo R7: resolved `?`-let types per fn, for the Rust backend
+
+
+def copy_module(mod, fns):
+    """The same module with another function table (a mutant, a synthetic function). The per-module
+    caches are keyed by AST node identity, so the copy starts with empty ones."""
+    m = Module(mod.name, fns, mod.tests, mod.types, mod.externs)
+    m.__dict__.update({k: v for k, v in mod.__dict__.items()
+                       if k not in ("fns", "argcache", "inplace_plans", "lambda_types", "infer_lets")})
+    return m
 
 
 def suggest(name, cands):
@@ -795,6 +811,8 @@ def parse_fn(f):
         else:
             raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p, fix=suggest(e, EFFECTS))
     if len(cl["body"]) != 1: raise AxError("E_FORM", "(body EXPR) takes exactly one expression", p)
+    if not all(isinstance(a, Str) for a in cl.get("assumes", [])):
+        raise AxError("E_FORM", '(assumes "TEXT"...) takes string literals', p)
     doc = cl.get("doc", [Str("")])
     domain = {}
     for i, d in enumerate(cl.get("domain", [])):
@@ -812,7 +830,7 @@ def parse_fn(f):
               requires=[desugar(r, p) for r in cl.get("requires", [])],
               ensures=[desugar(r, p) for r in cl.get("ensures", [])],
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain,
-              pub="pub" in cl, tbounds=tbounds)
+              pub="pub" in cl, tbounds=tbounds, assumes=[str(a) for a in cl.get("assumes", [])])
 
 
 C_KINDS = {"long": "Int", "int": "Int", "ulong": None, "uint": None, "double": "Float"}  # None: Int or U64
@@ -976,17 +994,66 @@ SURFACE = {"on": False}
 
 def load(src, surface=False):
     SURFACE["on"] = surface
+    notes = []
     if surface:
         import axon_surface
+        axon_surface.INTERNAL.clear()
         forms = axon_surface.translate(src)
+        notes = list(axon_surface.NOTES)
     else:
         forms = parse(src)
-    return load_forms(forms, surface)
+    return load_forms(forms, surface, notes)
 
 
-def load_forms(forms, surface=False):
+def clone(e):
+    """A copy of an expression that keeps the surface lines of its nodes."""
+    import axon_surface as AS
+    if not isinstance(e, list): return e
+    new = [clone(x) for x in e]
+    if id(e) in AS.LINES: AS.mark_one(new, AS.LINES[id(e)])
+    return new
+
+
+def expand_wild(e, where, notes):
+    """v0.94: `(case (_) BODY)`, last in a match, stands for every constructor without a case of its own.
+    It is expanded here, so the checker, the hash and the backends only ever see exhaustive matches, and
+    a warning names what it hides: a constructor added later would be hidden too."""
+    if not isinstance(e, list) or not e: return e
+    import axon_surface as AS
+    new = [expand_wild(x, where, notes) for x in e]
+    wild = lambda c: isinstance(c, list) and len(c) == 3 and c[0] == "case" and c[1] in ("_", ["_"])
+    if e[0] == "match" and any(wild(c) for c in new[2:]):
+        cases, w = new[2:-1], new[-1]
+        line = next((AS.LINES[id(x)] for x in (e[-1], e) if id(x) in AS.LINES), None)
+        at = {"line": line} if line else {}
+        if not wild(w) or any(wild(c) for c in cases):
+            raise AxError("E_FORM", "`_` must be the last case of a match", where, **at)
+        names = [str(c[1][0]) for c in cases if isinstance(c, list) and len(c) == 3 and isinstance(c[1], list) and c[1]]
+        table = next(({"Some": [0], "None": []} if n in ("Some", "None") else TYPES[CTORS[n]] for n in names
+                      if n in ("Some", "None") or n in CTORS), None)
+        if table is None:
+            raise AxError("E_FORM", "a match needs at least one named constructor besides `_`", where,
+                          fix="name the constructors, or drop the match", **at)
+        hidden = [c for c in table if c not in names]
+        if not hidden:
+            raise AxError("E_REDUNDANT_CASE", "`_` can never match: every constructor has its own case", where,
+                          fix="remove the `_` case", **at)
+        note = {"code": "W_WILDCARD", "path": where, **at, "hidden": hidden,
+                "message": f"`_` hides {', '.join(hidden)}; a constructor added later is hidden silently",
+                "fix": "list the constructors"}
+        if note not in notes: notes.append(note)
+        new = new[:-1] + [[w[0], [Sym(c)] + [Sym("_")] * len(table[c]), clone(w[2])] for c in hidden]
+    elif all(a is b for a, b in zip(new, e)): return e
+    if id(e) in AS.LINES: AS.mark(new, AS.LINES[id(e)])
+    return new
+
+
+def load_forms(forms, surface=False, notes=()):
     fns, tests, externs, modname = {}, [], {}, "main"
     load_types(forms)
+    notes, assumed, traces = list(notes), [], {}
+    forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
+             f[0] in ("fn", "test", "extern") else f for f in forms]
     # ToDo R15: `fails` is not reserved. `(test t (fails CODE e))` is an expected-failure test when
     # CODE is a failure code, or when no user function is named `fails`; otherwise it is a call.
     user_fails = any(isinstance(f, list) and len(f) > 1 and f[0] == "fn" and f[1] == "fails" for f in forms)
@@ -1003,7 +1070,10 @@ def load_forms(forms, surface=False):
                 raise AxError("E_DUPLICATE", f"'{fn.name}' is already a type or constructor", f"fn:{fn.name}")
             fns[fn.name] = fn
         elif f[0] == "test":
-            if len(f) != 3: raise AxError("E_FORM", "(test NAME EXPR)", p)
+            if len(f) == 4 and isinstance(f[2], list) and len(f[2]) == 2 and f[2][0] == "replay" and isinstance(f[2][1], Str):
+                traces[str(f[1])] = str(f[2][1])  # v0.96: (test NAME (replay "FILE") EXPR)
+                f = [f[0], f[1], f[3]]
+            if len(f) != 3: raise AxError("E_FORM", '(test NAME EXPR) or (test NAME (replay "FILE") EXPR)', p)
             code = None
             if (isinstance(f[2], list) and f[2] and f[2][0] == "fails" and len(f[2]) == 3
                     and (not user_fails or str(f[2][1]) in FAILS)):
@@ -1019,6 +1089,9 @@ def load_forms(forms, surface=False):
             if e.name in fns or e.name in externs or e.name in CTORS or e.name in TYPES:
                 raise AxError("E_DUPLICATE", f"'{e.name}' is already defined", f"extern:{e.name}")
             externs[e.name] = e
+        elif f[0] == "assume":  # v0.94: (assume "TEXT"), listed in every report, no runtime effect
+            if len(f) not in (2, 3) or not isinstance(f[1], Str): raise AxError("E_FORM", '(assume "TEXT")', p)
+            assumed.append({"text": str(f[1]), **({"module": str(f[2])} if len(f) == 3 else {})})
         elif f[0] == "import":
             raise AxError("E_IMPORT", "imports are resolved by the CLI (axon.py ... FILE); a bare "
                           "(import ...) has no file to resolve against", p,
@@ -1028,7 +1101,65 @@ def load_forms(forms, surface=False):
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
     m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()}, externs)
     m.surface = surface
+    m.notes = notes
+    m.assumed = assumed
+    m.traces = traces
+    m.hole_types = {}
     return m
+
+
+# ---------------------------------------------------------------- explicit unknowns (v0.94)
+
+def assumptions(mod, names=None):
+    """What the author declared as assumed and nobody checked; `names` limits it to those functions."""
+    own = [{"text": t, "fn": n} for n, f in mod.fns.items() if names is None or n in names
+           for t in getattr(f, "assumes", None) or []]
+    return (list(getattr(mod, "assumed", [])) if names is None else []) + own
+
+
+def with_assumptions(out, mod, names=None):
+    a = assumptions(mod, names)
+    if a: out["assumptions"] = a
+    return out
+
+
+def own_gaps(e, out):
+    """Which of "hole" and "loop" (a loop without a termination measure) occur in an expression."""
+    if isinstance(e, list) and e:
+        if e[0] == "??": out.add("hole")
+        elif e[0] == "decreases" and len(e) == 2 and unchecked(e[1]): out.add("loop")
+        for x in e: own_gaps(x, out)
+    return out
+
+
+def unchecked(measure): return isinstance(measure, Sym) and measure == "_"
+
+
+def gaps(mod):
+    """{function: {"hole": function that has it, "loop": ...}}, transitively through calls. No contract of
+    such a function can be proved: the hole has no value, and the loop may not terminate."""
+    own = {n: own_gaps([f.body, *f.requires, *f.ensures], set()) for n, f in mod.fns.items()}
+    if not any(own.values()): return {}
+    calls, _ = call_graph(mod)
+    out = {}
+    for n in mod.fns:
+        found = {}
+        for m in sorted(reach(calls, n), key=lambda m: (m != n, m)):
+            for g in own[m]: found.setdefault(g, m)
+        if found: out[n] = found
+    return out
+
+
+def scope_of(env, show_value):
+    """The names a program's author knows at this point: [(name, shown)], the latest version of each."""
+    import axon_surface as AS
+    out = {}
+    for n, v in env.items():
+        b = re.sub(r"__\d+$", "", str(n))
+        if n in AS.INTERNAL or b in AS.INTERNAL or n.startswith("$"): continue
+        out.pop(b, None)
+        out[b] = show_value(v)
+    return out
 
 
 # ---------------------------------------------------------------- module graph (P1-3)
@@ -1092,8 +1223,8 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
     if h == "lambda":
         ps = [p if isinstance(p, Sym) else [p[0], _rt_type(p[1], types_own, prefix)] for p in e[1]]
         return [h, ps, rec(e[2], bound + tuple(lam_names(e)))]
-    if h == "nil" and len(e) == 2:
-        return [h, _rt_type(e[1], types_own, prefix)]
+    if h in ("nil", "??") and len(e) >= 2:
+        return [h, _rt_type(e[1], types_own, prefix)] + e[2:]
     if h == "loop":
         out = [h]
         for c in e[1:]:
@@ -1121,6 +1252,26 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
     return [rec(x) for x in e]
 
 
+def declared_effects(path):
+    """{function: set of effects} from the headers of a module, without loading it."""
+    with open(path) as fh: src = fh.read()
+    out = {}
+    if not path.endswith(".axs"):
+        for f in parse(src):
+            if isinstance(f, list) and len(f) > 2 and f[0] == "fn":
+                fx = next((c[1:] for c in f[2:] if isinstance(c, list) and c and c[0] == "effects"), [])
+                out[str(f[1])] = {str(x[0]) if isinstance(x, list) and x else str(x) for x in fx}
+        return out
+    import axon_surface
+    toks, cur, on = axon_surface.lex(src), None, False
+    for i, (kind, text, _) in enumerate(toks):
+        if kind == "KW" and text == "fn" and toks[i + 1][0] == "ID": cur, on = out.setdefault(toks[i + 1][1], set()), False
+        elif kind == "OP" and text == "{": cur = None
+        elif cur is not None and kind == "KW": on = text == "effects"
+        elif cur is not None and on and kind == "ID": cur.add(text)
+    return out
+
+
 def load_file(path):
     """Load a module graph (ToDo P1-3): the file at `path` plus its transitive imports, merged
     into one Module. Imported modules' functions/types are registered under `prefix.name` (the
@@ -1128,7 +1279,10 @@ def load_file(path):
     absolute path; import cycles are E_IMPORT_CYCLE, missing modules E_IMPORT, non-pub
     cross-module references E_PRIVATE, and a clash between two modules E_DUPLICATE."""
     path = os.path.abspath(path)
-    seen = {}
+    seen, notes = {}, []
+    import axon_surface
+    axon_surface.INTERNAL.clear()
+    axon_surface.reset_lines()
 
     def go(p, prefix, stack):
         if p in stack:
@@ -1140,8 +1294,15 @@ def load_file(path):
         surface = p.endswith(".axs")
         SURFACE["on"] = surface
         if surface:
-            import axon_surface
-            forms = axon_surface.translate(src)
+            def effects_of(name):  # a missing or broken module is reported when it is loaded, below
+                q = _find_module(name, os.path.dirname(p))
+                try: return declared_effects(q) if q else {}
+                except (AxError, OSError, IndexError): return {}
+            try: forms = axon_surface.translate(src, effects_of, prefix, keep_lines=True)
+            except AxError as e:  # a line number says nothing without the file it is in
+                if prefix: e.d.setdefault("file", shown_path(p))
+                raise
+            notes.extend({**w, "module": prefix} if prefix else w for w in axon_surface.NOTES)
         else:
             forms = parse(src)
         modname, imports, rest = os.path.splitext(os.path.basename(p))[0], [], []  # default: the file name
@@ -1212,9 +1373,14 @@ def load_file(path):
                         nf.append(c)
                 f = nf
             elif f[0] == "test":
-                f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])),
+                trace = []
+                if len(f) == 4 and isinstance(f[2], list) and f[2][:1] == ["replay"] and len(f[2]) == 2:
+                    trace, f = [[f[2][0], Str(os.path.join(os.path.dirname(p), str(f[2][1])))]], f[:2] + f[3:]
+                f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])), *trace,
                      _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap,
                               (), ctors_own, ctormap)]
+            elif f[0] == "assume" and prefix:
+                f = f[:2] + [Str(prefix)]
             out.append(f)
         entry["rewritten"] = out
         return entry
@@ -1230,7 +1396,7 @@ def load_file(path):
         modules[e["prefix"] or ""] = {"name": e["modname"], "path": e["path"], "src": e["src"],
                                       "fns": sorted(e["fns"]), "types": sorted(e["types"])}
         forms += e["rewritten"]
-    m = load_forms(forms, root["path"].endswith(".axs"))
+    m = load_forms(forms, root["path"].endswith(".axs"), notes)
     m.name = root["modname"]  # load_forms never sees the (module ...) forms, which are stripped above
     m.modules = modules
     m.fn_mod = {fn: mod for mod, info in modules.items() for fn in info["fns"]}
@@ -1299,11 +1465,27 @@ def node_line(mod, path):
     return best
 
 
+def shown_path(p):
+    r = os.path.relpath(p)
+    return p if r.startswith("..") else r
+
+
+def path_file(mod, path):
+    """The file of a diagnostic in an imported module; None in the main module."""
+    m = re.match(r"(fn|type|test):([^/]*)", path) if isinstance(path, str) else None
+    if not m or not mod.modules: return None
+    prefix = m.group(2).rpartition(":" if m.group(1) == "test" else ".")[0]
+    return shown_path(mod.modules[prefix]["path"]) if prefix and prefix in mod.modules else None
+
+
 def add_lines(obj, mod):
     if isinstance(obj, dict):
         if "path" in obj and "line" not in obj:
             ln = node_line(mod, obj["path"])
             if ln: obj["line"] = ln
+        if "path" in obj and "file" not in obj:
+            f = path_file(mod, obj["path"])
+            if f: obj["file"] = f
         for v in obj.values(): add_lines(v, mod)
     elif isinstance(obj, list):
         for v in obj: add_lines(v, mod)
@@ -1440,7 +1622,8 @@ class Checker:
     to the declared set."""
 
     def __init__(self, mod):
-        self.mod, self.errors, self.warnings, self.in_test = mod, [], [], False
+        self.mod, self.errors, self.warnings, self.in_test = mod, [], list(getattr(mod, "notes", ())), False
+        self.holes = {}  # v0.94: path -> (type, environment, number) of the holes of the current item
         self.cur_fail_type = None
         self.cur_fn = None
         self.tparams = ()
@@ -1494,6 +1677,36 @@ class Checker:
                 return ("Fn", tuple(walk(x, y) for x, y in zip(a[1], b[1])), walk(a[2], b[2]))
             return a
         return walk(got, want), walk(want, got)
+
+    def meet(self, a, b, path):
+        """`join`; when the item has holes, a hole on one side takes the type of the other."""
+        if self.holes and "Never" not in (a, b): a, b = self._resolve_flex(a, b, path)
+        return join(a, b)
+
+    def warn_once(self, w):
+        """The surface translation can duplicate code: one warning per source line."""
+        ln = node_line(self.mod, w["path"])
+        if ln: w = {**w, "line": ln}
+        if not any(x["code"] == w["code"] and (x.get("line") == ln if ln else x["path"] == w["path"])
+                   for x in self.warnings): self.warnings.append(w)
+
+    def report_holes(self):
+        """W_HOLE for every hole of the item just checked, with what is needed there and what is in scope."""
+        found = {}
+        for path, (t, env, n) in self.holes.items():
+            ty = subst_flex(self.flex, t)
+            key = (path.split("/")[0], path if n is None else n)
+            if key not in found or has_hole(found[key][1]): found[key] = (path, ty, env)
+        types = self.mod.__dict__.setdefault("hole_types", {})
+        for key, (path, ty, env) in found.items():
+            types[key] = tstr(ty)
+            scope = scope_of(env, lambda v: tstr(subst_flex(self.flex, v)))
+            self.warnings.append({
+                "code": "W_HOLE", "path": path, "expected": tstr(ty),
+                "message": "hole: " + ("its type is not determined by its context" if ty == "?" else f"a value of type {tstr(ty)} is needed"),
+                "in_scope": [f"{n}: {s}" for n, s in scope.items() if s != "Unit"],
+                "fix": "replace `??` with an expression" + ("; `?? : T` states its type" if ty == "?" else "")})
+        self.holes = {}
 
     def _loc(self, path):
         ln = node_line(self.mod, path)
@@ -1637,6 +1850,11 @@ class Checker:
             if len(args) != n:
                 raise AxError("E_ARITY", f"'{h}' takes {n} argument(s), got {len(args)}", path)
 
+        if h == "??":
+            if len(args) > 2: raise AxError("E_FORM", "a hole is (??) or (?? TYPE)", path)
+            t = parse_type(e[1], P(1), self.tparams) if args and e[1] != "_" else self._flexify("?")
+            self.holes[path] = (t, dict(env), e[2] if len(args) == 2 else None)
+            return t, {}
         if h in env and isinstance(env[h], tuple) and env[h][0] == "Fn":
             # ToDo P1-4 part 2: a call through a function value (a parameter or local of type Fn);
             # a local of another type does not hide a function or builtin of the same name
@@ -1682,7 +1900,14 @@ class Checker:
             ii, invs = cl.get("invariant", (0, []))
             for k, inv in enumerate(invs, 1): self.contract(inv, env2, f"{path}/{ii}/{k}")
             di, (dec,) = cl["decreases"]
-            dt, de = self.tc(dec, env2, f"{path}/{di}/1")
+            if unchecked(dec):
+                self.warn_once({"code": "W_TERMINATION_UNCHECKED", "path": path,
+                                "message": "no termination measure could be inferred for this loop: nothing "
+                                           "checks that it ends, and no contract that relies on it can be proved",
+                                "fix": "add `decreases EXPR` after the condition: a non-negative Int that "
+                                       "shrinks every iteration"})
+                dt, de = "Int", {}
+            else: dt, de = self.tc(dec, env2, f"{path}/{di}/1")
             self.want(dt, "Int", f"{path}/{di}/1", "decreases measure")
             if de: raise AxError("E_IMPURE_CONTRACT", "decreases measure must be pure", f"{path}/{di}/1")
             ui, (until,) = cl["until"]
@@ -1693,7 +1918,7 @@ class Checker:
                 if wn in RESERVED or wn in env3:
                     raise AxError("E_SHADOW", f"'{wn}' is reserved or already bound", f"{path}/{wi}/{k}")
                 wt, we = self.tc(wx, env3, f"{path}/{wi}/{k}/1")
-                env3[wn] = wt; effs = U(effs, we)
+                env3[wn] = self.cur_lets[wn] = wt; effs = U(effs, we)
             ni, nexts = cl["next"]
             for k, (nx, (n, _, _, _)) in enumerate(zip(nexts, lvars), 1):
                 nt, ne = self.tc(nx, env3, f"{path}/{ni}/{k}")
@@ -1705,7 +1930,7 @@ class Checker:
             arity(3)
             ct, ce = sub(1); self.want(ct, "Bool", P(1), "if condition")
             (tt, te), (ft, fe) = sub(2), sub(3)
-            t = join(tt, ft)
+            t = self.meet(tt, ft, path)
             if t is None: raise AxError("E_TYPE", f"if branches differ: {tstr(tt)} vs {tstr(ft)}", path)
             return t, U(ce, te, fe)
         if h == "let":
@@ -1762,7 +1987,7 @@ class Checker:
             t0, effs = sub(1)
             for i in range(2, len(e)):
                 t, ef = sub(i); effs = U(effs, ef)
-                j = join(t0, t)
+                j = self.meet(t0, t, P(i))
                 if j is None: raise AxError("E_TYPE", f"list elements differ: {tstr(t0)} vs {tstr(t)}", P(i))
                 t0 = j
             return ("List", t0), effs
@@ -1782,8 +2007,10 @@ class Checker:
         if h == "match":
             if len(args) < 2: raise AxError("E_FORM", "(match EXPR (case (Ctor binder...) BODY)...)", path)
             st, effs = sub(1)
+            if self.holes: st = subst_flex(self.flex, st)
             if ctors_of(st) is None:
-                raise AxError("E_TYPE", f"match needs a value of a declared type or Option, got {tstr(st)}", P(1))
+                raise AxError("E_TYPE", f"match needs a value of a declared type or Option, got {tstr(st)}", P(1),
+                              fix="state the type of the hole: `?? : T`" if self.holes and st == "?" else None)
             ctors, seen, rt = ctors_of(st), set(), "Never"
             for i in range(2, len(e)):
                 cp = P(i)
@@ -1804,7 +2031,7 @@ class Checker:
                                       fix="choose a fresh name, or _ to ignore the field")
                     env2[b] = ft
                 bt, be = self.tc(body, env2, f"{cp}/2")
-                j = join(rt, bt)
+                j = self.meet(rt, bt, f"{cp}/2")
                 if j is None: raise AxError("E_TYPE", f"match cases differ: {tstr(rt)} vs {tstr(bt)}", f"{cp}/2")
                 rt, effs = j, U(effs, be); seen.add(ctor)
             missing = [c for c in ctors if c not in seen]
@@ -1825,6 +2052,7 @@ class Checker:
         if h == "field":
             if not (len(args) == 2 and isinstance(e[2], Sym)): raise AxError("E_FORM", "(field EXPR NAME)", path)
             st, ef = sub(1)
+            if self.holes: st = subst_flex(self.flex, st)
             cs = ctors_of(st) if isinstance(st, tuple) and st[0] == "Adt" else None
             if not cs or len(cs) != 1:
                 raise AxError("E_TYPE", f"field access '.{e[2]}' needs a record (a type with one constructor), "
@@ -1931,6 +2159,7 @@ class Checker:
                 sub = {}
                 for t, (pn, pt) in zip(arg_ts, params):
                     if t is None: continue  # a lambda, checked below
+                    if self.holes: t = subst_flex(self.flex, t)
                     s2 = unify(subst(fresh, pt), t, dict(sub), flex)
                     if s2 is None:
                         raise AxError("E_TYPE", f"argument '{pn}' of '{h}': {tstr(t)} does not match {tstr(pt)}", path)
@@ -1971,6 +2200,11 @@ class Checker:
         ts, effs = [], {}
         for i in range(1, len(e)):
             t, ef = sub(i); ts.append(t); effs = U(effs, ef)
+        if self.holes and len(ts) > 1 and (h in ARITH or h in CMP or h in ("fdiv", "min", "max", "=")):
+            # v0.94: `?? * 1.5`: the first operand decides the type of an operator, so ask the others
+            soft = lambda t: t == "?" or isinstance(t, tuple) and t[0] == "Flex"
+            known = next((t for t in ts if not soft(t)), None)
+            if soft(ts[0]) and known is not None: self.want(ts[0], known, P(1), "hole"); ts[0] = known
 
         def sig(argt, ret, extra=None):
             arity(len(argt))
@@ -2012,6 +2246,7 @@ class Checker:
         if h in ("&", "|", "^"): return sig([word, word], word)
         if h in ("<<", ">>", "shl", "shr"): return sig([word, "Int"], word)  # the shift count is an Int
         if h == "~": return sig([word], word)
+        if h in WORLD: return sig(*WORLD[h][:2], {WORLD[h][2]: path})
         if h in LIB and h not in self.mod.fns:
             return self.lib_type(h, ts, effs, path, arity, sig)
         if h in ("pop", "last"):
@@ -2071,7 +2306,7 @@ class Checker:
             raise AxError("E_TYPE", f"'{h}' is a {tstr(env[h])}, not a function", path,
                           fix="only values of a function type Fn(...) -> T can be called")
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
-                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED)))
+                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED | set(WORLD))))
 
     def lib_type(self, h, ts, effs, path, arity, sig):
         P = lambda i: f"{path}/{i}"
@@ -2118,6 +2353,7 @@ class Checker:
         self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
         self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}  # ToDo R7: per-fn
+        self.holes = {}
         for pn, pt in list(fn.params) + [("result", fn.ret)]:  # ToDo P1-4 part 2
             if fn_nested(pt):
                 raise AxError("E_TYPE", f"function values cannot be stored in lists, options or data types "
@@ -2177,6 +2413,7 @@ class Checker:
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
+            self.report_holes()
         for ex in getattr(self.mod, "externs", {}).values():  # ToDo P2-6: contracts at the boundary
             self.cur_fn, self.tparams, self.compared = ex.name, [], set()
             self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}
@@ -2185,6 +2422,7 @@ class Checker:
                 for i, r in enumerate(ex.ensures):
                     self.contract(r, {**dict(ex.params), "result": ex.ret}, f"extern:{ex.name}/ensures[{i}]")
             except AxError as err: self.errors.append(err.d)
+            self.report_holes()
         # Nudge hand-written core toward the surface syntax (or flatter helpers) when a body is
         # deeply nested: that is exactly where parentheses get lost when authoring S-expressions.
         if not getattr(self.mod, "surface", False):
@@ -2202,12 +2440,14 @@ class Checker:
                 t, effs = self.tc(e, {}, f"test:{name}")
                 if code is None:  # ToDo R8: an expected-failure test may have any type
                     self.want(t, "Bool", f"test:{name}", "test")
+                if any(k in effs for _, _, k in WORLD.values()): self.mod.__dict__.setdefault("world_tests", set()).add(name)
                 if "io" in effs or ("ffi" in effs and not ffi_runnable(self.mod, Fn(
                         requires=[], ensures=[], body=e, params=[], ret="Unit", fail_type=None))):
                     # ToDo P2-6: ffi is fine when every extern it reaches is bound to C (both backends)
                     raise AxError("E_EFFECT", "tests may not perform io, or ffi through a Rust-only extern",
                                   f"test:{name}")
             except AxError as err: self.errors.append(err.d)
+            self.report_holes()
         self.in_test = False
         return ok
 
@@ -2220,7 +2460,8 @@ DEEP = 3000  # the depth limit until v0.87; a property-test case still this deep
 class Interp:
     MAX_DEPTH = 100000  # ToDo P2-5 (v0.88): was 3000
 
-    def __init__(self, mod, out=sys.stdout):
+    def __init__(self, mod, out=sys.stdout, world=None):
+        self.world = world  # v0.96; None: a new calm one at the first call
         self.mod, self.depth, self.out, self.stack = mod, 0, out, []
         self.tail_iters, self.tail_top = 0, (None, 0)  # ToDo P2-5: the longest self tail loop
 
@@ -2254,6 +2495,10 @@ class Interp:
             finally:
                 self.ev(e[4], env2, path + "/4")  # release runs on return and on fail
         if h == "loop": return self.loop(e, env, path)
+        if h == "??":
+            ty = self.mod.__dict__.get("hole_types", {}).get((path.split("/")[0], e[2] if len(e) > 2 else path), "?")
+            raise AxError("E_HOLE", "the program reached a hole" + (f": a value of type {ty} is needed here" if ty != "?" else ""),
+                          path, expected=ty, in_scope=scope_of(env, dshow), fix="replace `??` with an expression")
         if h == "nil": return []
         if h in ("and", "or"):
             stop = h == "or"  # short-circuit value
@@ -2329,6 +2574,14 @@ class Interp:
             return Con(h, vals) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
+        if h in WORLD:
+            a = [_flat(x) for x in a]
+            if h == "random_int" and a[0] > a[1]:
+                raise AxError("E_REQUIRES", "precondition of builtin 'random_int' violated: lo <= hi", path, args=[dshow(x) for x in a])
+            if self.world is None:
+                import axon_world
+                self.world = axon_world.Calm()
+            return self.world.call(h, a, path)
         if h in LIB:
             a = [_flat(x) for x in a]
             if h in ("contains", "find"):
@@ -2514,7 +2767,7 @@ class Interp:
         plan = plans[id(e)][1]
         nw = len(ws)
         names = [n for n, _, _, _ in lvars]
-        prev, prev_snap, step = None, None, 0
+        prev, prev_snap, step, no_measure = None, None, 0, unchecked(dec)
         while True:
             if _FIRED[0]: raise _Slow()
             for k, inv in enumerate(invs, 1):
@@ -2523,8 +2776,9 @@ class Interp:
                                   iteration=step, state=render(snap()), previous_state=render(prev_snap),
                                   fix="fix the initial values" if step == 0 else "fix (next ...) or the invariant")
             if self.ev(until, env2, f"{path}/{ui}/1"): return self.ev(res, env2, f"{path}/{ri}/1")
-            m = self.ev(dec, env2, f"{path}/{di}/1")
-            if m < 0 or (prev is not None and m >= prev):
+            m = None if no_measure else self.ev(dec, env2, f"{path}/{di}/1")
+            if no_measure: pass
+            elif m < 0 or (prev is not None and m >= prev):
                 why = f"is negative ({m})" if m < 0 else f"did not decrease ({prev} -> {m})"
                 raise AxError("E_DECREASES", f"loop measure {src_of(dec)} {why}: the loop may not terminate",
                               f"{path}/{di}/1", iteration=step, state=render(snap()),
@@ -2835,6 +3089,7 @@ class Hasher:
             sc2 = {**sc, e[1]: f"$l{len(sc)}"}
             return ["with-resource", self.c(e[2], sc, me), self.c(e[3], sc2, me), self.c(e[4], sc2, me)]
         if h == "nil": return ["nil", self.ty(parse_type(e[1], "", self.tparams))]
+        if h == "??": return ["??", self.ty(parse_type(e[1], "", self.tparams)) if len(e) > 1 and e[1] != "_" else "_"]
         if h == "lambda":
             sc2 = dict(sc)
             ps = lam_params(e)
@@ -3025,12 +3280,14 @@ def _shrink(mod, fn, args, code):
     """Minimize a counterexample: keep it valid (satisfies requires) and still raising the
     same error code, while making each value structurally smaller. Returns (args, error_dict)
     so the reported error matches the minimal input."""
+    import axon_world
     names = [p for p, _ in fn.params]
     types = [t for _, t in fn.params]
 
     def run(cand):
-        it = Interp(mod)
+        it = Interp(mod, world=axon_world.for_input(cand))
         env = dict(zip(names, cand))
+        arm(CASE_SECONDS)  # the precondition can run a loop without a termination measure (v0.94)
         try:
             if not all(it.ev(r, env, "") for r in fn.requires): return None
         except (AxError, AxFail): return None
@@ -3041,7 +3298,7 @@ def _shrink(mod, fn, args, code):
             it.call(fn.name, cand); return None
         except AxFail: return None
         except AxError as e:
-            return e.d if e.d.get("code") == code else None
+            return with_world(e, it).d if e.d.get("code") == code else None
         finally:
             disarm()
 
@@ -3070,9 +3327,54 @@ def _shrink(mod, fn, args, code):
     return cur, best
 
 
+TEST_SECONDS = 10.0
+
+
 def run_test_expr(mod, e, name):
+    """Loops have a checked measure and recursion a depth limit, so a test ends; only a loop without a
+    measure (v0.94) can run forever, so tests of a module that has one get a time limit."""
+    if not any("loop" in g for g in [*gaps(mod).values(), own_gaps(e, set())]): return _run_test_expr(mod, e, name)
+    old = signal.signal(signal.SIGALRM, _alarm)
+    arm(TEST_SECONDS)
+    try: return _run_test_expr(mod, e, name)
+    except _Slow:
+        raise AxError("E_TIMEOUT", f"the test was still running after {TEST_SECONDS:g} s, and it can run a loop whose "
+                      "termination is not checked", f"test:{name}",
+                      fix="add `decreases EXPR` to the loop: the error then shows the iteration that makes no progress") from None
+    finally: disarm(); signal.signal(signal.SIGALRM, old)
+
+
+def run_unit_test(mod, name, e, code):
+    """The report entry of one unit test."""
     try:
-        return Interp(mod).ev(e, {}, f"test:{name}")
+        ok = run_test_expr(mod, e, name)
+        if code is not None:  # ToDo R8: an expected-failure test passes iff the exact error is raised
+            return {"test": name, "status": "failed", "expected": code, "got": "a value (no error)"}
+        return {"test": name, "status": "passed"} if ok else {
+            "test": name, "status": "failed", **explain_failure(mod, e, name)}
+    except (AxError, AxFail) as err:
+        if isinstance(err, AxError) and err.d["code"] == "E_HOLE":
+            return {"test": name, "status": "incomplete", "error": err.d}
+        if code is None:
+            return {"test": name, "status": "error", "error": err.d if isinstance(err, AxError) else vshow(err.value)}
+        got = "fail" if isinstance(err, AxFail) else err.d["code"]
+        entry = {"test": name, "status": "passed" if got == code else "failed", "expected": code, "got": got}
+        if got != code and isinstance(err, AxError): entry["message"] = err.d["message"]
+        return entry
+    except Exception as ex:  # never leak a Python traceback
+        return {"test": name, "status": "error",
+                "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}}
+
+
+def _run_test_expr(mod, e, name):
+    import axon_world
+    trace = getattr(mod, "traces", {}).get(name)
+    it = Interp(mod, world=axon_world.Replay(trace) if trace else axon_world.Calm())
+    try:
+        r = it.ev(e, {}, f"test:{name}")
+        it.world.end()
+        return r
+    except AxError as err: raise with_world(err, it)
     except RecursionError:  # Python's own limit (e.g. a value nested deeper than it can show)
         raise AxError("E_DEPTH", "recursion too deep for the interpreter (Python's recursion limit)",
                       f"test:{name}") from None
@@ -3118,28 +3420,41 @@ def _prop_test(mod, fn, n, seed):
         disarm(); signal.signal(signal.SIGALRM, old)
 
 
+def with_world(err, it):
+    """The error with what the outside world answered on the way to it."""
+    if it.world is not None and it.world.log: err.d["world"] = it.world.shown()
+    return err
+
+
+def hole_input(env, err):
+    return {"input": {p: dshow(v) for p, v in env.items()}, "error": err.d}
+
+
 def _prop_loop(mod, fn, n, rnd, start):
-    tried = rejected = 0
+    import axon_world
+    tried = rejected = holes = 0
     while tried < n and rejected < n * 20:
         if time.time() - start > FN_SECONDS:
             return {"fn": fn.name, "status": "passed", "cases": tried, "warning": {
                 "code": "W_SLOW", "path": f"fn:{fn.name}", "message": f"time budget of {FN_SECONDS:.0f} s used up after "
                 f"{tried} cases", "fix": "bound the inputs with (domain (param LO HI)) or speed up the function"}}
         args = [gen_param(pn, t, fn, rnd) for pn, t in fn.params]
-        it = Interp(mod)
+        it = Interp(mod, world=axon_world.for_input(args))
         env = {p: v for (p, _), v in zip(fn.params, args)}
+        arm(CASE_SECONDS)
         try:
             if not all(it.ev(r, env, "") for r in fn.requires): rejected += 1; continue
-        except (AxError, AxFail): rejected += 1; continue
+        except (AxError, AxFail, _Slow): rejected += 1; continue
         tried += 1
         arm(CASE_SECONDS)
         try: it.call(fn.name, args)
         except AxFail: continue  # allowed: fn declares the fail effect (checker guarantees it)
         except AxError as err:
+            if err.d.get("code") == "E_HOLE": holes += 1; hole = hole_input(env, err); continue
             shrunk, sd = _shrink(mod, fn, args, err.d.get("code"))
             return {"fn": fn.name, "status": "counterexample",
                     "input": {p: dshow(v) for p, v in zip([n for n, _ in fn.params], shrunk)},
-                    "minimal": shrunk != args, "error": sd or err.d}
+                    "minimal": shrunk != args, "error": sd or with_world(err, it).d}
         except _Slow as slow:
             if getattr(slow, "deep", None):  # deeper than the old 3000-frame limit and still running
                 return {"fn": fn.name, "status": "counterexample",
@@ -3164,6 +3479,8 @@ def _prop_loop(mod, fn, n, rnd, start):
         finally:
             disarm()
     res = {"fn": fn.name, "status": "passed", "cases": tried}
+    if holes:  # v0.94: neither passed nor wrong; the cases that stayed clear of the hole did pass
+        res = {"fn": fn.name, "status": "incomplete", "cases": tried - holes, "reached_hole": holes, **hole}
     ratio = rejected / max(1, tried + rejected)
     if ratio > WEAK_COVERAGE or tried < n:
         res["warning"] = {
@@ -3227,6 +3544,7 @@ def header_sexpr(fn, hs):
              f"  (returns {tstr(fn.ret)}){effects_sexpr(fn)}"]
     if fn.requires: parts.append("  (requires " + " ".join(show(r) for r in fn.requires) + ")")
     if fn.ensures: parts.append("  (ensures " + " ".join(show(r) for r in fn.ensures) + ")")
+    if getattr(fn, "assumes", None): parts.append("  (assumes " + " ".join(ax_quote(a) for a in fn.assumes) + ")")
     if fn.doc: parts.append(f"  (doc {json.dumps(fn.doc)})")
     return "\n".join(parts) + f")  ; {hs.h(fn.name)}"
 
@@ -3340,27 +3658,45 @@ def verify_baseline_path(src_path):
 
 
 def load_baseline(path):
+    """(function hashes, test hashes) that passed. Version 1 files also recorded functions that failed
+    or were never tested, so they are not trusted."""
     try:
-        d = json.load(open(path))
-        return d.get("hashes", {}) if isinstance(d, dict) else {}
+        with open(path) as fh: d = json.load(fh)
+        if isinstance(d, dict) and d.get("version") == 2: return d.get("hashes", {}), d.get("tests", {})
     except (OSError, ValueError):
-        return {}
+        pass
+    return {}, {}
 
 
-def save_baseline(path, mod, hs):
-    json.dump({"version": 1, "module": mod.name,
-               "hashes": {n: hs.h(n) for n in mod.fns}}, open(path, "w"), indent=2)
+def save_baseline(path, mod, hashes, tests):
+    with open(path, "w") as fh:
+        json.dump({"version": 2, "module": mod.name, "hashes": hashes, "tests": tests}, fh, indent=2)
+
+
+def verdict(ok, errors, unit_tests, props):
+    """OK, FAIL, or INCOMPLETE when only holes stand in the way."""
+    bad = (errors or any(t["status"] not in ("passed", "skipped", "incomplete") for t in unit_tests)
+           or any(p["status"] == "counterexample" for p in props))
+    return "OK" if ok else "FAIL" if bad else "INCOMPLETE"
 
 
 def verify(mod, src_path, names=None):
     """Hash-keyed incremental verification. Content hashing embeds callee hashes, so the set
     of functions whose hash changed since the last verify is exactly the edited functions plus
     their transitive callers. Only that slice is re-tested; everything else is known-good.
+    The baseline only ever records what passed (v0.93): a failure is reported again until it is fixed.
     `names` (optional) focuses the report on those functions and their dependents."""
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)
     cur = {n: hs.h(n) for n in mod.fns}
-    base = load_baseline(verify_baseline_path(src_path))
+    base, base_tests = load_baseline(verify_baseline_path(src_path))
+    def recording(n):  # v0.96: a test also changes with the recording it replays
+        try:
+            with open(mod.traces[n], "rb") as fh: return [hashlib.sha256(fh.read()).hexdigest()]
+        except KeyError: return []
+        except OSError: return ["missing"]
+    cur_tests = {n: hashlib.sha256(json.dumps([hs.c(e, {}, ""), code, *recording(n)]).encode()).hexdigest()[:12]
+                 for n, e, code in mod.tests}
     changed = [n for n in sorted(mod.fns) if base.get(n) != cur[n]]
     removed = [n for n in base if n not in cur]
     if names:
@@ -3370,7 +3706,7 @@ def verify(mod, src_path, names=None):
             keep |= reach(callers, n)  # the function and everything that calls it
         changed = [n for n in changed if n in keep]
         removed = [n for n in removed if n in keep]
-    changed_set = set(changed)
+    changed_set, reached_by = set(changed), {}
     calls, callers = call_graph(mod)
     called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
     broken = set(mod.fns) - good
@@ -3395,8 +3731,9 @@ def verify(mod, src_path, names=None):
         callees = set()
         for d in (m for k, m in refs(e, set()) if k == "fn" and m in mod.fns):
             callees |= reach(calls, d)
-        if not (callees & changed_set):
-            continue
+        reached_by[name] = callees
+        if not (callees & changed_set) and (names or base_tests.get(name) == cur_tests[name]):
+            continue  # (a new or edited test runs even when no function changed)
         culprit = None
         seen, todo = set(), list(callees)
         while todo and culprit is None:
@@ -3410,52 +3747,41 @@ def verify(mod, src_path, names=None):
             ut.append({"test": name, "status": "skipped",
                        "reason": f"calls '{culprit}', which has errors"})
             continue
-        try:
-            ok = run_test_expr(mod, e, name)
-            if code is None:
-                entry = {"test": name, "status": "passed" if ok else "failed"}
-                if not ok:
-                    entry.update(explain_failure(mod, e, name))
-            else:  # ToDo R8: an expected-failure test passes iff the exact error is raised
-                entry = {"test": name, "status": "failed", "expected": code,
-                         "got": "a value (no error)"}
-            ut.append(entry)
-        except (AxError, AxFail) as err:
-            if code is None:
-                ut.append({"test": name, "status": "error",
-                           "error": err.d if isinstance(err, AxError) else vshow(err.value)})
-            else:
-                got = "fail" if isinstance(err, AxFail) else err.d["code"]
-                entry = {"test": name, "status": "passed" if got == code else "failed",
-                         "expected": code, "got": got}
-                if got != code and isinstance(err, AxError):
-                    entry["message"] = err.d["message"]
-                ut.append(entry)
-        except Exception as ex:
-            ut.append({"test": name, "status": "error",
-                       "error": {"code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
-    ok = (not ck.errors and all(t["status"] == "passed" for t in ut)
+        ut.append(run_unit_test(mod, name, e, code))
+    holes = [w for w in warnings if w["code"] == "W_HOLE"]
+    ok = (not ck.errors and not holes and all(t["status"] == "passed" for t in ut)
           and all(p["status"] != "counterexample" for p in props))
+    # What must be verified again next time: whatever failed, and whatever this run did not look at.
+    bad_tests = {t["test"] for t in ut if t["status"] != "passed"}
+    suspect = {p["fn"] for p in props if p["status"] in ("counterexample", "incomplete")} | broken
+    suspect |= {n for n, g in gaps(mod).items() if "hole" in g}
+    suspect |= {f for t in bad_tests for f in reached_by.get(t, ())}
+    ran = {t["test"] for t in ut}
+    save_baseline(verify_baseline_path(src_path), mod,
+                  {n: h for n, h in cur.items() if n not in suspect and (n in changed_set or base.get(n) == h)},
+                  {n: h for n, h in cur_tests.items()
+                   if n not in bad_tests and (n in ran or base_tests.get(n) == h)})
     changed_info = [{"fn": n, "old": base.get(n), "new": cur[n]} for n in changed]
     changed_info += [{"fn": n, "old": base.get(n), "new": None, "removed": True} for n in removed]
     cex = [p["fn"] for p in props if p["status"] == "counterexample"]
     tested = [p for p in props if p["status"] != "skipped"]
     skipped = sum(p["status"] == "skipped" for p in props)
-    if not changed and not removed:
-        summary = "OK: no changes since last verify" if ok else f"FAIL: {len(ck.errors)} errors"
+    if not changed and not removed and not ut:
+        summary = ("OK: no changes since last verify" if ok else f"FAIL: {len(ck.errors)} errors" if ck.errors
+                   else f"INCOMPLETE: {len(holes)} hole(s)")
     else:
-        summary = (f"{'OK' if ok else 'FAIL'}: {len(changed)} changed; "
+        summary = (f"{verdict(ok, ck.errors, ut, props)}: {len(changed)} changed; "
                    f"{sum(p['status'] == 'passed' for p in tested)}/{len(tested)} functions passed"
                    + (f", {skipped} skipped" if skipped else "")
                    + f", {sum(t['status'] == 'passed' for t in ut)}/{len(ut)} tests"
-                   + (f", counterexamples in {', '.join(cex)}" if cex else ""))
+                   + (f", counterexamples in {', '.join(cex)}" if cex else "")
+                   + (f", {len(holes)} hole(s)" if holes else ""))
     out = {"summary": summary, "ok": ok, "changed": changed_info, "errors": ck.errors,
            "warnings": warnings,
            "counterexamples": [p for p in props if p["status"] == "counterexample"],
-           "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")]}
+           "failed_tests": [{**t, "path": f"test:{t['test']}"} for t in ut if t["status"] not in ("passed", "skipped")]}
     out = {k: v for k, v in out.items() if v or k in ("ok", "changed")}
-    save_baseline(verify_baseline_path(src_path), mod, hs)
-    return out
+    return with_assumptions(out, mod)
 
 
 # ---------------------------------------------------------------- symbolic proof (linear arithmetic)
@@ -4173,6 +4499,7 @@ def prove(mod, names, budget=200_000):
     proved (all inputs checked), refuted (a counterexample), or unbounded (add (domain ...)).
     This is bounded model checking, the deterministic precursor to an SMT backend."""
     import axon_smt  # ToDo R10: fix hints for the reported reasons
+    import axon_evidence
     from itertools import product
     ck = Checker(mod); good = ck.check()
     if ck.errors:
@@ -4182,11 +4509,15 @@ def prove(mod, names, budget=200_000):
     # callee is already proved. Mutual recursion (a cycle of length > 1) stays unknown.
     calls, _callers = call_graph(mod)
     smt_status, visiting = {}, set()
+    gap = {n: ((f"reaches a hole in '{g['hole']}'", "replace `??` with an expression") if "hole" in g else
+               (f"termination is unchecked: a loop in '{g['loop']}' has no measure", "add `decreases EXPR` to that loop"))
+           for n, g in gaps(mod).items()}  # v0.94: decided before any prover sees the function
 
     def deps_status(name):
         """(status, cex, how) of the fn after its callees have been decided; memoized."""
         if name in smt_status:
             return smt_status[name]
+        if name in gap: return "unbounded", gap[name][0], None
         if name in visiting:  # a cycle: both fns stay unknown
             return "unbounded", f"mutual recursion with {name}", None
         visiting.add(name)
@@ -4203,10 +4534,14 @@ def prove(mod, names, budget=200_000):
 
     for name in names:
         fn = mod.fns[name]
-        if fn.effects & {"io", "ffi"} or name not in good or not (fn.requires or fn.ensures):
+        if fn.effects & OUTSIDE or name not in good or not (fn.requires or fn.ensures):
             results.append({"fn": name, "status": "skipped",
                             "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
+                                      "depends on the outside world" if fn.effects & OUTSIDE else
                                       ("does not type-check" if name not in good else "no contracts")})
+            continue
+        if name in gap:
+            results.append({"fn": name, "status": "unbounded", "reason": gap[name][0], "fix": gap[name][1]})
             continue
         bounds, total = _domain_bounds(fn)
         if bounds is None and total is not None:
@@ -4231,6 +4566,8 @@ def prove(mod, names, budget=200_000):
             else:
                 entry = {"fn": name, "status": "unbounded",
                          "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"}
+                if axon_smt.z3 is None:
+                    entry["fix"] = f"{axon_evidence.solver_fix()}; or " + entry["fix"]
                 if isinstance(cex, str) and cex:  # the SMT's reason, e.g. `internal: ...` (ToDo R1)
                     entry["reason"] = cex
                     hint = axon_smt.fix_hint(cex)  # ToDo R10: a fix hint for the reason
@@ -4265,13 +4602,19 @@ def prove(mod, names, budget=200_000):
         else:
             results.append({"fn": name, "status": "proved", "cases": tried, "rejected": rejected})
     ref = [r for r in results if r["status"] == "refuted"]
-    summary = (f"{'OK' if not ref else 'FAIL'}: "
-               f"{sum(r['status'] == 'proved' for r in results)} proved, "
+    done, left = (sum(r["status"] == s for r in results) for s in ("proved", "unbounded"))
+    # v0.93: "OK" means every contract was proved. A run that proved nothing is not a success either
+    # (without z3 it used to be "OK: 0 proved"), so it is not `ok`.
+    word = "FAIL" if ref else "OK" if not left else "INCOMPLETE" if done else "NOTHING PROVED"
+    summary = (f"{word}: "
+               f"{done} proved, "
                f"{len(ref)} refuted, "
-               f"{sum(r['status'] == 'unbounded' for r in results)} unbounded, "
+               f"{left} unbounded, "
                f"{sum(r['status'] == 'skipped' for r in results)} skipped"
                + (f", refuted: {', '.join(r['fn'] for r in ref)}" if ref else ""))
-    return {"ok": not ref, "summary": summary, "functions": results}
+    out = {"ok": word in ("OK", "INCOMPLETE"), "complete": word == "OK", "summary": summary, "functions": results}
+    if left and axon_evidence.solver_note(): out["note"] = axon_evidence.solver_note()
+    return with_assumptions(out, mod)
 
 
 # ---------------------------------------------------------------- mutation testing
@@ -4340,13 +4683,16 @@ def mutation_test(mod, names, n=40):
         for sp, desc, body in mutants(fn.body, f"fn:{name}/body"):
             if time.time() - t_start > MUTATE_SECONDS:
                 skipped_budget += 1; continue
-            m = Module(mod.name, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})}, mod.tests, mod.types)
+            m = copy_module(mod, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})})
             ck = Checker(m); mgood = ck.check()
             if ck.errors: static += 1; continue
             dead = False
-            for tn, te in m.tests:
-                try: dead = not Interp(m).ev(te, {}, "")
-                except (AxError, AxFail): dead = True
+            for tn, te, code in m.tests:  # ToDo R8: a test may expect an error code
+                try:
+                    v = run_test_expr(m, te, tn)
+                    dead = code is not None or not v
+                except AxError as err: dead = err.d["code"] != code
+                except AxFail: dead = code != "fail"
                 if dead: break
             for j in judges:
                 if dead: break
@@ -4387,6 +4733,7 @@ def rx(e):
     if h == "let": return f"(let {e[1]} = {rx(e[2])} in {rx(e[3])})"
     if h == "list": return "[" + ", ".join(rx(x) for x in e[1:]) + "]"
     if h == "nil": return f"[]: {_type_text(e[1])}"
+    if h == "??": return "??" if len(e) == 1 or e[1] == "_" else f"(?? : {_type_text(e[1])})"
     if h == "get": return f"{rx(e[1])}[{rx(e[2])}]"
     if h == "set": return f"{rx(e[1])}[{rx(e[2])} := {strip(rx(e[3]))}]"
     if h == "lambda":
@@ -4428,7 +4775,8 @@ def rs(e, ind, tail, out):
         out.append(f"{pad}loop " + ", ".join((f"{n} = " if t == "_" else f"{n}: {_type_text(t)} = ") + strip(rx(i))
                                              for n, t, i, _ in lvars) + ":")
         for inv in cl.get("invariant", (0, []))[1]: out.append(f"{pad}    invariant {strip(rx(inv))}")
-        out.append(f"{pad}    decreases {strip(rx(cl['decreases'][1][0]))}")
+        dec = cl["decreases"][1][0]
+        out.append(f"{pad}    decreases " + ("(unchecked)" if unchecked(dec) else strip(rx(dec))))
         out.append(f"{pad}    until {strip(rx(cl['until'][1][0]))} -> "
                    f"{'return ' if tail else ''}{strip(rx(cl['result'][1][0]))}")
         for wn, wx in cl.get("with", (0, []))[1]: out.append(f"{pad}    with {wn} = {strip(rx(wx))}")
@@ -4458,6 +4806,7 @@ def render(mod):
         out.append(f"type {tn}" + (f"<{', '.join(tps)}>" if tps else "") + " = " + " | ".join(
             f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" for c, fs in ctors.items()))
     if mod.types: out.append("")
+    for a in getattr(mod, "assumed", []): out += [f"assume {ax_quote(a['text'])}", ""]
     for fn in mod.fns.values():
         if fn.doc: out.append(f"# {fn.doc}")
         ps = ", ".join(f"{p}: {tstr(t)}" for p, t in fn.params)
@@ -4468,12 +4817,11 @@ def render(mod):
         out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}" + (f"   [{effs}]" if effs else "") + f"   {hs.h(fn.name)}")
         for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
         for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
+        for a in getattr(fn, "assumes", None) or []: out.append(f"    assume   {ax_quote(a)}")
         rs(fn.body, 1, True, out); out.append("")
     for name, e, code in mod.tests:
-        if code:  # ToDo R8
-            out.append(f"test {name} fails {code}: {strip(rx(e))}")
-        else:
-            out.append(f"test {name}: {strip(rx(e))}")
+        t = getattr(mod, "traces", {}).get(name)
+        out.append(f"test {name}" + (f" replay {ax_quote(t)}" if t else "") + (f" fails {code}" if code else "") + f": {strip(rx(e))}")
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -4512,14 +4860,20 @@ def emit(obj):
 
 
 def main(argv):
-    usage = "usage: axon.py (check|test|verify|prove|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    usage = ("usage: axon.py (check|test|verify|prove|evidence|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]\n"
+             "       axon.py diff OLD NEW [FN...] | diff FILE --rev REV [FN...]")
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
+    if cmd == "diff":
+        import axon_diff  # noqa: E402  (shares this module's state: see sys.modules alias below)
+        r = axon_diff.cli(argv[1:])
+        emit(r); return 0 if r["ok"] else 1
     try:
         mod = load_file(path)
         src = mod.modules.get("", {}).get("src", "")
     except AxError as err:
-        emit({"summary": f"FAIL: cannot load module: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
+        where = f" (in {err.d['file']})" if err.d.get("file") else ""
+        emit({"summary": f"FAIL: cannot load module{where}: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     CURRENT["mod"] = mod
     if cmd == "render": sys.stdout.write(undecorate(render(mod), mod)); return 0
     ck = Checker(mod); good = ck.check()
@@ -4563,9 +4917,20 @@ def main(argv):
                                            "fix": suggest(bad[0], mod.fns)}]}); return 1
         r = prove(mod, names or list(mod.fns))
         emit(r); return 0 if r["ok"] else 1
+    if cmd == "evidence":
+        import axon_evidence  # noqa: E402
+        bad = [n for n in argv[2:] if n not in mod.fns]
+        if bad:
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
+                                           "fix": suggest(bad[0], mod.fns)}]}); return 1
+        r = axon_evidence.evidence(mod, argv[2:])
+        emit(r); return 0 if r["ok"] else 1
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
         names = [a for a in argv[2:] if a != "--full"] or list(mod.fns)
+        if any(w["code"] == "W_HOLE" for w in ck.warnings):
+            emit({"ok": False, "errors": [{"code": "E_HOLE", "message": "a module with holes cannot be mutation-tested",
+                                           "fix": "fill the holes first (`check` lists them)"}]}); return 1
         bad = [n for n in names if n not in mod.fns]
         if bad: emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                                "fix": suggest(bad[0], mod.fns)}]}); return 1
@@ -4587,9 +4952,12 @@ def main(argv):
         emit({"hashes": {n: hs.h(n) for n in mod.fns},
               "duplicates": [v for v in by.values() if len(v) > 1]}); return 0
     if cmd == "check":
-        emit({"summary": f"{'OK' if not ck.errors else 'FAIL'}: {len(ck.errors)} errors, {len(ck.warnings)} warnings, "
-                         f"{len(good)}/{len(mod.fns)} functions check", "ok": not ck.errors, "errors": ck.errors,
-              "warnings": ck.warnings, "functions": {n: hs.h(n) for n in sorted(good)}})
+        nh = sum(w["code"] == "W_HOLE" for w in ck.warnings)
+        emit(with_assumptions({
+            "summary": f"{'OK' if not ck.errors else 'FAIL'}: {len(ck.errors)} errors, {len(ck.warnings)} warnings, "
+                       f"{len(good)}/{len(mod.fns)} functions check" + (f", {nh} hole(s) to fill" if nh else ""),
+            "ok": not ck.errors, "errors": ck.errors,
+            "warnings": ck.warnings, "functions": {n: hs.h(n) for n in sorted(good)}}, mod))
         return 0 if not ck.errors else 1
     if cmd == "test":
         names = [a for a in argv[2:] if a != "--full"]
@@ -4615,29 +4983,7 @@ def main(argv):
             if b:
                 res["unit_tests"].append({"test": name, "status": "skipped",
                                           "reason": f"calls '{b}', which has errors (see errors)"}); continue
-            try:
-                ok = run_test_expr(mod, e, name)
-                if code is None:
-                    entry = {"test": name, "status": "passed" if ok else "failed"}
-                    if not ok: entry.update(explain_failure(mod, e, name))
-                else:  # ToDo R8: an expected-failure test passes iff the exact error is raised
-                    entry = {"test": name, "status": "failed", "expected": code,
-                             "got": "a value (no error)"}
-                res["unit_tests"].append(entry)
-            except (AxError, AxFail) as err:
-                if code is None:
-                    res["unit_tests"].append({"test": name, "status": "error",
-                                              "error": err.d if isinstance(err, AxError) else vshow(err.value)})
-                else:
-                    got = "fail" if isinstance(err, AxFail) else err.d["code"]
-                    entry = {"test": name, "status": "passed" if got == code else "failed",
-                             "expected": code, "got": got}
-                    if got != code and isinstance(err, AxError):
-                        entry["message"] = err.d["message"]
-                    res["unit_tests"].append(entry)
-            except Exception as ex:  # never leak a Python traceback
-                res["unit_tests"].append({"test": name, "status": "error", "error": {
-                    "code": "E_INTERNAL", "message": f"{type(ex).__name__}: {ex}"}})
+            res["unit_tests"].append(run_unit_test(mod, name, e, code))
         called = {m for f, g in mod.fns.items() for k, m in fn_refs(g) if k == "fn" and m != f}
         for n in mod.fns:
             if names and n not in names:
@@ -4651,60 +4997,86 @@ def main(argv):
                 p = prop_test(mod, mod.fns[n])
                 if "warning" in p: res["warnings"].append(p.pop("warning"))
                 res["properties"].append(p)
-        res["ok"] = (not ck.errors and all(t["status"] == "passed" for t in res["unit_tests"])
+        nh = sum(w["code"] == "W_HOLE" for w in ck.warnings)
+        res["ok"] = (not ck.errors and not nh and all(t["status"] == "passed" for t in res["unit_tests"])
                      and all(p["status"] != "counterexample" for p in res["properties"]))
         ut, pr = res["unit_tests"], res["properties"]
         cex = [p["fn"] for p in pr if p["status"] == "counterexample"]
-        summary = (f"{'OK' if res['ok'] else 'FAIL'}: {len(ck.errors)} errors, "
+        summary = (f"{verdict(res['ok'], ck.errors, ut, pr)}: {len(ck.errors)} errors, "
                    f"{sum(t['status'] == 'passed' for t in ut)}/{len(ut)} unit tests passed, "
                    f"{sum(p['status'] == 'passed' for p in pr)}/{len(pr)} functions property-tested"
                    + (f", counterexamples in {', '.join(cex)}" if cex else "")
-                   + (f", {len(res['warnings'])} warnings" if res["warnings"] else ""))
+                   + (f", {len(res['warnings'])} warnings" if res["warnings"] else "")
+                   + (f", {nh} hole(s) to fill" if nh else ""))
         if "--full" not in argv:  # compact: only what needs attention
             res = {"ok": res["ok"], "errors": res["errors"], "warnings": res["warnings"],
-                   "failed_tests": [t for t in ut if t["status"] not in ("passed", "skipped")] +
+                   "failed_tests": [{**t, "path": f"test:{t['test']}"} for t in ut if t["status"] not in ("passed", "skipped")] +
                                    [t for t in ut if t["status"] == "skipped"],
-                   "counterexamples": [p for p in pr if p["status"] == "counterexample"]}
+                   "counterexamples": [p for p in pr if p["status"] == "counterexample"],
+                   "incomplete": [p for p in pr if p["status"] == "incomplete"]}
             res = {k: v for k, v in res.items() if v or k == "ok"}
-        emit({"summary": summary, **res}); return 0 if res["ok"] else 1
+        emit(with_assumptions({"summary": summary, **res}, mod)); return 0 if res["ok"] else 1
     if cmd == "run":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1
         if len(argv) < 3 or argv[2] not in mod.fns:
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": "name a function to run",
                                            "fix": suggest(argv[2] if len(argv) > 2 else "", mod.fns)}]}); return 1
+        import axon_world
         fn = mod.fns[argv[2]]
+        rest, opts = [], {"--allow": None, "--record": None, "--replay": None}
+        todo = argv[3:]
+        while todo:
+            x = todo.pop(0)
+            if x in opts and todo: opts[x] = todo.pop(0)
+            else: rest.append(x)
+        allow = {x for x in (opts["--allow"] or "").split(",") if x}
+        if allow - {"fs", "net"} or any(x in opts for x in rest) or (opts["--record"] and opts["--replay"]):
+            emit({"ok": False, "errors": [{"code": "E_USAGE", "message":
+                                           "usage: run FILE FN [ARG...] [--allow fs,net] [--record FILE | --replay FILE]"}]}); return 1
+        world, about = None, {}
         try:
-            exprs = [parse(a)[0] for a in argv[3:]]
+            world = axon_world.Replay(opts["--replay"]) if opts["--replay"] else axon_world.Real(allow)
+            if opts["--record"]: world = axon_world.Recorder(world); about = {"trace": opts["--record"]}
+            exprs = [parse(a)[0] for a in rest]
             if len(exprs) != len(fn.params):
                 raise AxError("E_ARITY", f"'{fn.name}' takes {len(fn.params)} argument(s)", "<cli>")
             for i, (x, (pn, pt)) in enumerate(zip(exprs, fn.params)):
                 t, _ = ck.tc(x, {}, f"<cli>/{i}"); ck.want(t, pt, f"<cli>/{i}", f"argument '{pn}'")
-            it = Interp(mod)
+            it = Interp(mod, world=world)
             r = it.call(fn.name, [it.ev(x, {}, "<cli>") for x in exprs])
-            emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret)}); return 0
+            world.end()
+            emit({"ok": True, "result": vshow(r), "type": tstr(fn.ret), **about}); return 0
         except AxFail as f:
-            emit({"ok": False, "failed": vshow(f.value)}); return 1
+            emit({"ok": False, "failed": vshow(f.value), **about}); return 1
         except AxError as err:
-            emit({"ok": False, "errors": [err.d]}); return 1
+            emit({"ok": False, "errors": [err.d], **about}); return 1
+        finally:  # also after an error: that is the run worth replaying
+            if about: world.save(opts["--record"], fn=argv[2], input=rest)
     print(usage, file=sys.stderr); return 2
 
 
 def explain_failure(mod, e, name):
     """For a failed test, show which conjunct failed and, for `a == b`, both values."""
+    import axon_world
+    trace, outside = getattr(mod, "traces", {}).get(name), name in getattr(mod, "world_tests", ())
+    fresh = lambda: Interp(mod, world=axon_world.Replay(trace) if trace else axon_world.Calm())
+
     def walk(x):
         if isinstance(x, list) and x and x[0] == "and":
+            if outside: return None  # an earlier part changed the world the later ones see
             for c in x[1:]:
                 r = walk(c)
                 if r: return r
             return None
-        try: ok = Interp(mod).ev(x, {}, f"test:{name}")
+        try: ok = fresh().ev(x, {}, f"test:{name}")
         except (AxError, AxFail): return None
         if ok: return None
         out = {"failing": src_of(x)}
         if isinstance(x, list) and len(x) == 3 and x[0] == "=":
             try:
-                out["got"] = vshow(Interp(mod).ev(x[1], {}, f"test:{name}"))
-                out["expected"] = vshow(Interp(mod).ev(x[2], {}, f"test:{name}"))
+                it = fresh()
+                out["got"] = vshow(it.ev(x[1], {}, f"test:{name}"))
+                out["expected"] = vshow(it.ev(x[2], {}, f"test:{name}"))
             except (AxError, AxFail): pass
         return out
     return walk(e) or {}

@@ -999,6 +999,8 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     names = [n for n, _, _, _ in lvars]
     invs = cl.get("invariant", (0, []))[1]
     dec = cl["decreases"][1][0]
+    if A.unchecked(dec):  # v0.94 (`prove` already stops before this; direct callers must not get past it)
+        return "unknown", "termination is unchecked: the loop has no decreases measure"
     until = cl["until"][1][0]
     ws = cl.get("with", (0, []))[1]
     nexts = cl["next"][1]

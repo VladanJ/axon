@@ -10,9 +10,9 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os, re
-from axon import (Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
+from axon import (unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
-                  HOF, LIB, ctors_of, U64, is_lambda, lam_names)
+                  HOF, LIB, WORLD, ctors_of, U64, is_lambda, lam_names)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
 mod move mut pub ref return self Self static struct super trait true type unsafe use where while async
@@ -355,6 +355,37 @@ impl<F: FnMut()> Drop for AxGuard<F> {{ fn drop(&mut self) {{ (self.f)() }} }}
 pub fn ax_fib(n: i64) -> i64 {{
     if n <= 1 {{ n }} else {{ ax_fib(n - 1) + ax_fib(n - 2) }}
 }}
+'''
+
+# v0.96: appended only to crates that use it
+WORLD_RUST = r'''
+// --- the outside world (v0.96). Unit tests call ax_simulate(): the same calm world as in the interpreter
+#[derive(Default)]
+struct AxSim { clock: i64, state: u64, files: std::collections::HashMap<String, String> }
+thread_local! { static AX_SIM: std::cell::RefCell<Option<AxSim>> = std::cell::RefCell::new(None); }
+pub fn ax_simulate() { AX_SIM.with(|s| *s.borrow_mut() = Some(AxSim::default())); }
+fn ax_sim<T>(f: impl FnOnce(&mut AxSim) -> T) -> Option<T> { AX_SIM.with(|s| s.borrow_mut().as_mut().map(f)) }
+pub fn ax_now_ms() -> i64 {
+    ax_sim(|s| { s.clock += 1; s.clock }).unwrap_or_else(|| std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0))
+}
+pub fn ax_random_int(lo: i64, hi: i64) -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    if lo > hi { panic!("precondition of builtin 'random_int' violated: lo <= hi"); }
+    let x = ax_sim(|s| {
+        s.state = s.state.wrapping_add(0x9E3779B97F4A7C15);
+        let z = (s.state ^ (s.state >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }).unwrap_or_else(|| std::collections::hash_map::RandomState::new().build_hasher().finish());
+    (lo as i128 + (x as i128) % (hi as i128 - lo as i128 + 1)) as i64
+}
+pub fn ax_read_file(path: &str) -> Option<Rc<str>> {
+    ax_sim(|s| s.files.get(path).cloned()).unwrap_or_else(|| std::fs::read_to_string(path).ok()).map(Rc::from)
+}
+pub fn ax_write_file(path: &str, text: &str) -> bool {
+    ax_sim(|s| { s.files.insert(path.to_string(), text.to_string()); true }).unwrap_or_else(|| std::fs::write(path, text).is_ok())
+}
 '''
 
 CARGO = '''[package]
@@ -848,6 +879,13 @@ class RustGen:
             get = f"(**{vs[k]}).clone()" if is_boxed(raw_fields[k][1]) else f"{vs[k]}.clone()"
             return f"(match {scrut} {{ {st[1].replace('.', '::')}::{cname.rpartition('.')[2] or cname}({', '.join(vs)}) => {get} }})", ft
         if h in HOF and h not in self.mod.fns: return self.emit_hof(e, env, mv)
+        if h in WORLD and callee_params(self.mod, h) is None:
+            argt, ret, eff = WORLD[h]
+            if eff == "net":
+                raise AxError("E_RUST_UNSUPPORTED", f"'{h}' is not available in compiled code yet", fix="run it with "
+                              "`axon.py run ... --allow net`, or call an HTTP crate through (extern ... (rust ...))")
+            self.outside = True
+            return f"ax_{h}(" + ", ".join((self.ref if t == "Str" else self.emit)(x, env, mv)[0] for x, t in zip(e[1:], argt)) + ")", ret
         if h in LIB and h not in self.mod.fns: return self.emit_lib(e, env, mv)
         if h == "+":
             t1 = self.ref(e[1], env, mv)[1]
@@ -1124,7 +1162,8 @@ class RustGen:
         lines.append(f"if {until} {{ break {res}; }}")
         dec = cl["decreases"][1][0]
         m = self.fresh("m")
-        lines.append(f"if ax_contracts() {{ let {m}: i64 = {self.emit(dec, env2, set())[0]}; "
+        if unchecked(dec): lines.remove(f"let mut {prev}: Option<i64> = None;")  # v0.94: nothing to check
+        else: lines.append(f"if ax_contracts() {{ let {m}: i64 = {self.emit(dec, env2, set())[0]}; "
                      f"if {m} < 0 || {prev}.map_or(false, |p| {m} >= p) {{ "
                      f"panic!(\"loop measure {undecorate(show(dec))} did not decrease: {{:?}} -> {{}}\", {prev}, {m}); }} "
                      f"{prev} = Some({m}); }}")
@@ -1142,6 +1181,8 @@ class RustGen:
         env3, bound = dict(env2), []
         for k, (wn, wx) in enumerate(withs):
             c, wt = self.emit(wx, env3, mv_at(k, names + bound))
+            if _vars_of(wt) - set(self.tparams):  # v0.95: a generic result; the checker knows the instance
+                wt = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(str(wn), wt)
             env3[wn] = wt; bound.append(wn)
             lines.append(f"let {ident(wn)}: {rty(wt)} = {c};")
         tmps = []
@@ -1387,6 +1428,12 @@ class RustGen:
                             "        AxResult::Ok(())", "    }"]
             finally:
                 for k in loc: _RN.pop(k, None)
+            if name in getattr(self.mod, "traces", {}):  # v0.96
+                k = max(i for i, x in enumerate(out) if x == "    #[test]")
+                out.insert(k + 1, '    #[ignore = "replays a recording: only in the interpreter"]')
+            elif name in getattr(self.mod, "world_tests", ()):
+                k = max(i for i, x in enumerate(out) if x.startswith(f"    fn t_{ident(name)}()"))
+                out.insert(k + 1, "        ax_simulate();")
         return "\n".join(out + ["}"]) + "\n"
 
     def crate(self):
@@ -1420,6 +1467,7 @@ class RustGen:
         parts += [self.emit_c_extern(ex) for ex in getattr(self.mod, "externs", {}).values()
                   if getattr(ex, "c", None) is not None]
         parts.append(self.emit_tests())
+        if getattr(self, "outside", False): parts.insert(1, WORLD_RUST)
         return "\n".join(parts)
 
 
@@ -1431,6 +1479,14 @@ RUST_MIN_STACK = "1073741824"
 
 
 def transpile(mod, outdir):
+    from axon import own_gaps
+    for kind, items in (("fn", [(n, [f.body, *f.requires, *f.ensures]) for n, f in mod.fns.items()]),
+                        ("test", [(n, e) for n, e, _ in mod.tests]),
+                        ("extern", [(n, [*x.requires, *x.ensures]) for n, x in mod.externs.items()])):
+        for n, e in items:
+            if "hole" in own_gaps(e, set()):
+                raise AxError("E_HOLE", f"{kind} '{n}' has a hole: it cannot be compiled", f"{kind}:{n}",
+                              fix="replace `??` with an expression (`check` says what is needed there)")
     crate = ident(mod.name).lower().replace("__", "_").strip("_") or "axon_module"
     if crate in ("std", "core", "alloc", "proc_macro", "test"):  # names that clash with Rust's own crates
         crate += "_ax"

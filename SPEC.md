@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.90)
+# Axon language specification (prototype, v0.97)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -35,6 +35,7 @@
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
+| `(assumes STRING...)` | no | Unconfirmed assumptions (§9.3); not part of the hash |
 | `(doc STRING)` | no | Not part of the hash |
 | `(pub)` | no | The function is importable from other modules; without it, references from outside its module are `E_PRIVATE` (the surface writes `pub fn ...`) |
 | `(body EXPR)` | yes | Exactly one expression |
@@ -220,7 +221,7 @@ All string operations work on Unicode code points, never bytes, so slicing can n
 (loop
   (vars (NAME TYPE INIT)...)     ; required; INIT evaluated in the enclosing scope
   (invariant EXPR...)            ; optional; pure Bool
-  (decreases EXPR)               ; required; pure Int measure
+  (decreases EXPR)               ; required; pure Int measure, or `_`: termination unchecked (v0.94)
   (until EXPR)                   ; required; Bool
   (with (NAME EXPR)...)          ; optional; sequential per-iteration bindings, visible only in next
   (next EXPR...)                 ; required; exactly one new value per var, assigned simultaneously
@@ -229,7 +230,9 @@ All string operations work on Unicode code points, never bytes, so slicing can n
 
 Each iteration: (1) check every invariant; on failure `E_INVARIANT`. (2) If `until` holds, evaluate `result` and stop. (3) Evaluate the measure; it must be ≥ 0 and strictly smaller than in the previous iteration, otherwise `E_DECREASES`. (4) Evaluate `with`, then all `next` values, then rebind the vars. There is no mutation, `break` or `continue`. Loop and `with` names follow the no-shadowing rule. Diagnostics include `iteration`, `state` and `previous_state`.
 
-Because of rule (3), every loop provably terminates once the check passes: a non-terminating loop is caught at the first iteration that fails to make progress.
+Because of rule (3), a non-terminating loop is caught at the first iteration that fails to make progress.
+
+**Loops without a measure (v0.94).** `(decreases _)`, which is also what a surface `while` means when no measure is given and none can be inferred, skips rule (3). `check` reports `W_TERMINATION_UNCHECKED`; `prove` never reports a contract as proved if the function can reach such a loop; a unit test that can reach one is stopped after 10 s with `E_TIMEOUT`.
 
 ### 4.2 Named arguments
 
@@ -254,13 +257,13 @@ It is a warning rather than an error because the author of a module wrote both t
 
 - The scrutinee must have a declared type.
 - Each constructor of that type must appear **exactly once**. A missing constructor is `E_NONEXHAUSTIVE`, with a `fix` listing skeleton cases that use the field names as binders. A duplicate is `E_REDUNDANT_CASE`. An unknown constructor is `E_TYPE`, listing the valid `constructors`.
-- There is **no catch-all / default case**, by design: adding a constructor to a type makes every `match` on it fail until it is updated.
+- Adding a constructor to a type therefore makes every `match` on it fail until it is updated. A last case `(case (_) BODY)` (surface: `_ => ...`) is accepted since v0.94 as shorthand: it is expanded to the missing constructors when the module loads, so it hashes like the written-out match, and `W_WILDCARD` lists the constructors it hides, because a later one would be hidden silently.
 - A pattern binds every field positionally. Use `_` to ignore a field. Binders follow the no-shadowing rule.
 - All case bodies must have the same type (`Never` is compatible).
 
 ## 5. Effects
 
-Effects: `io`, `fail`, `ffi`. Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
+Effects: `io`, `fail`, `ffi`, and since v0.96 `clock`, `random`, `fs`, `net` (§5.1). Purity is the default: an omitted `(effects ...)` clause means pure. For every function, *inferred effects(body)* must be a subset of the *declared effects*. A user call contributes the callee's **declared** set. Contracts must be pure, and tests may not use `io`. A declared effect that is never performed produces warning `W_UNUSED_EFFECT`.
 
 `ffi` is contributed by calling an `(extern ...)`. A foreign **Rust** function, declared with `(rust "path")`, type-checks and compiles to Rust but cannot run in the interpreter (`E_FFI`).
 
@@ -271,6 +274,33 @@ A foreign **C** function (v0.82, ToDo P2-6), declared with `(c "symbol" "library
 - **Effects:** `ffi` stays explicit in every caller. A function or test whose externs are all C-bound is property-tested and difftested like a pure one.
 
 `fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
+
+### 5.1 The outside world (v0.96)
+
+| Operation | Type | Effect | Meaning |
+|---|---|---|---|
+| `(now_ms)` | Int | `clock` | Milliseconds since 1970 |
+| `(random_int LO HI)` | Int | `random` | Uniform in LO..=HI; `E_REQUIRES` if LO > HI |
+| `(read_file PATH)` | (Option Str) | `fs` | The UTF-8 text, or `None` if it cannot be read |
+| `(write_file PATH TEXT)` | Bool | `fs` | Creates or replaces the file; false if that fails |
+| `(http_get URL)` | (Option Str) | `net` | The body of a successful GET (10 s, at most 10 MB), else `None` |
+
+A function of the module with the same name takes precedence. Who answers depends on who runs the program:
+
+- **Unit tests** (both backends): an empty file system that keeps what is written, a clock that ticks 1 ms per call, a
+  fixed random sequence, no network.
+- **Property tests and `diff`:** arbitrary answers, including failing reads and writes, that depend only on the arguments of
+  the tested function. A counterexample lists them under `world`. `diff` also compares the files written.
+- **`run`:** the real world. `fs` and `net` need `--allow fs,net`, otherwise `E_CAPABILITY`. `io` (`open`, `print`) predates
+  this and is not restricted, so `--allow` is not a sandbox for modules that declare `io` or `ffi`.
+- **Compiled Rust:** the real world outside tests; `net` is not available (`E_RUST_UNSUPPORTED`).
+
+`run ... --record FILE` writes every operation and its answer to a JSON file, also when the run fails; the file contains
+whatever was read, so do not commit one with secrets in it. `run ... --replay FILE`, and
+`(test NAME (replay "FILE") EXPR)`, in the surface `test NAME replay "FILE": EXPR` with FILE relative to the module,
+give the same answers again. A call that differs from the recording, or is missing, is `E_REPLAY`. In Rust such tests are ignored.
+
+`prove` skips functions with any of these effects: equal arguments do not mean equal results.
 
 ## 6. Contracts and testing
 
@@ -322,7 +352,7 @@ and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder loc
 All tool output is JSON (except `context` and `render`), and starts with a one-line `summary` field, such as `"OK: 0 errors, 10/10 unit tests passed, 8/8 functions property-tested"`. Mutation survivors are reported as source snippets: `"(< n 0) -> (<= n 0)"`. A diagnostic is:
 
 ```json
-{"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "...": "extra fields"}
+{"code": "E_...", "message": "...", "path": "fn:NAME/body/3/1", "fix": "...", "line": 12, "file": "...", "...": "extra fields"}
 ```
 
 A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where each integer is a child index into the S-expression (index 0 = head). For named calls, the path of an argument points to its value, not its keyword.
@@ -344,8 +374,15 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
+| `E_HOLE` | The program reached a hole, with the type needed (`expected`) and the values `in_scope` (§9.3) |
+| `E_CAPABILITY` | `run` without `--allow` for an operation that needs it |
+| `E_REPLAY` | A recording is unusable, or the program called the outside differently than recorded |
+| `E_TIMEOUT` | A unit test ran for 10 s in code that can reach a loop without a measure |
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
 | `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` (use `U64` and a `u64` literal for unsigned 64-bit values) |
+| `W_HOLE` | A hole: the type it needs and the names in scope |
+| `W_TERMINATION_UNCHECKED` | A loop without a measure |
+| `W_WILDCARD`, `W_RUST_SYNTAX` | `_` in a match and what it hides / `let mut` read as `var` |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
 | `W_SLOW` | A property-test case or function exceeded its time limit |
@@ -357,14 +394,76 @@ axon.py check   FILE              static checks -> {ok, errors, warnings, functi
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/test only what changed since the last verify
 axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
+axon.py evidence FILE [FN...]    how well each contract is established: proved | proved_in_domain | tested | assumed | unchecked | refuted, with the weakest link (§9.2)
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
+axon.py diff    OLD NEW [FN...]   what an edit changed: the smallest input on which the two versions of a function differ, contracts/tests/domains that got weaker (§9.1); `diff FILE --rev REV` compares with a git revision
 axon.py impact  FILE [FN]         what an edit to FN would break: transitive dependents, affected tests, contracts at risk (the whole call graph when FN is omitted)
-axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional
+axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional; [--allow fs,net] [--record FILE | --replay FILE] (§5.1)
 axon.py hash    FILE              {hashes, duplicates}
 axon.py render  FILE              optional human-readable view (not parseable)
 axon.py rust    FILE OUTDIR       transpile to a Cargo crate (see RUST_BACKEND.md); only checked modules
 ```
+
+### 9.1 `diff` output (v0.92)
+
+`diff OLD NEW [FN...]` or `diff FILE --rev REV [FN...]`; options `--cases N` (300), `--seconds S` per function (10),
+`--spec-gate`. Functions are matched by name, and a function that only changed its name by content hash (`renamed`).
+Every function whose hash changed gets one entry in `functions`:
+
+| `status` | Meaning |
+|---|---|
+| `changed` | `input` is a minimized input on which the versions differ, `old` and `new` are the outcomes (a value, `fail(...)`, an error code, printed text), `differs` is `k/n` cases |
+| `no_difference_found` | `cases` inputs gave equal outcomes. This is a sample, **not** a proof of equivalence |
+| `not_compared` | the `reason`: the signature changed, it takes a function value, reads files, or does not check |
+
+`edited` is true if the function's own text changed (then `affects` lists its dependents) and false if only a callee
+did (then `via` names the edited ones). `now_rejected` / `now_accepted` is an input that only the old / only the new
+precondition admits. Inputs are random, biased toward the constants of the changed code, plus the arguments of
+unit tests; both preconditions must hold. A generic function is compared at `Int`.
+
+`contracts` compares `requires` and `ensures` clause by clause. The verdict (`weakened`, `strengthened`, `narrowed`,
+`widened`, `equivalent`, `different`) comes from set inclusion, from an example (`now_allowed`: a result the new
+`ensures` accepts and the old one did not), or from the SMT backend; without either it is `changed, review it`.
+`spec_review` lists what may have made checks pass by asking for less: `ensures` not shown to be at least as
+strong, `requires` not shown to accept at least as much, removed or changed tests, narrowed domains, removed
+functions with contracts. With `--spec-gate` a non-empty list fails the command (exit 1): run it in CI against the
+approved revision, where the author of the edit cannot change the baseline.
+
+### 9.2 How certain is a result? (v0.93)
+
+`evidence FILE [FN...]` gives every contract the strongest level this run reached:
+
+| Level | Meaning |
+|---|---|
+| `proved` | holds for all inputs (SMT) |
+| `proved_in_domain` | holds for every input inside the declared `domain`, not outside it |
+| `tested` | held on `cases` random inputs; `not_proved` says why there is no proof, `weak` that few inputs qualified |
+| `assumed` | the contract of an `extern`: a statement about foreign code |
+| `unchecked` | nothing ran |
+| `refuted` | an input breaks it (the command fails) |
+
+A function without a contract is `no_contract`. `weakest_link` names the weakest function among its transitive callees
+if that is weaker than the function's own level.
+
+`prove` summaries start with `OK` only if every contract was proved (`complete: true`), with `INCOMPLETE` if some
+were, and with `NOTHING PROVED` if none was; the last is not `ok` (exit 1). `verify` records only what passed, so a
+failure is reported on every run until it is fixed, and a test runs again when its own text changes.
+
+### 9.3 Explicit unknowns (v0.94)
+
+**Holes.** `(??)` or `(?? TYPE)`, in the surface `??` or `?? : TYPE`, stands for an expression that is not written yet. It
+type-checks; its type comes from the context, or is stated. `check` succeeds and lists every hole (`W_HOLE`) with the
+type needed and the names in scope. Everything that does not reach the hole runs as usual: `test` and `verify` report
+`INCOMPLETE` (exit 1) with, per function, the number of cases that passed and that reached a hole; evaluating a hole
+is `E_HOLE`. A function that can reach a hole is never `proved`, and a module with holes cannot be compiled or
+mutation-tested.
+
+**Assumptions.** `assume "TEXT"` in the surface (at the top level, among the clauses of a function, or as a statement,
+where it belongs to the enclosing function); in the core `(assume "TEXT")` or the clause `(assumes "TEXT"...)`. It
+records something the author believes but nobody confirmed. It has no runtime effect and is not part of the content hash;
+`check`, `test`, `verify`, `prove` and `evidence` list it under `assumptions`, `evidence` also per function (`assumes`,
+including those of its callees), and `diff` reports added and removed ones. The tools do not judge whether it is true.
 
 ### `context` output
 

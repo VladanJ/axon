@@ -47,7 +47,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
 test name: expression                        // or: test name { statements; final Bool expression }
 ```
 
-Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module
+Types are always importable (`pub type` is accepted and means the same). Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module
 references to non-`pub` functions are `E_PRIVATE`; import cycles are `E_IMPORT_CYCLE`; a missing
 module is `E_IMPORT`; an import name that clashes with a local function or type is `E_DUPLICATE`.
 Imports resolve relative to the importing file first, then the working directory; a module imported
@@ -66,13 +66,16 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | `xs[i] = e` | Replace element i of a `var` list (in place in compiled code) |
 | `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last |
 | `if c { ... } else if d { ... } else { ... }` | Statement or expression |
-| `match e { Ctor(a, b) => ..., Other => ... }` | Must list **every** constructor; no catch-all `_ =>` arm |
+| `match e { Ctor(a, b) => ..., Other => ... }` | Lists **every** constructor. A last `_ => ...` stands for those not listed and warns which it hides (`W_WILDCARD`) |
 | `while cond { ... }` | Optionally followed by `invariant e` and `decreases e` lines before `{` |
 | `for i in a..b { ... }` | i = a, a+1, ..., b-1 (bounds evaluated once) |
 | `for x in xs { ... }` | Each element of a list |
 | `return e` | Anywhere, including inside nested loops |
 | `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
 | `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
+| `assume "text"` | Records an unconfirmed assumption; no runtime effect, listed in every report (also at the top level or as a clause) |
+| `??` / `?? : T` | A hole, usable wherever an expression is: `check` says which type is needed, running it is `E_HOLE` |
+| `test t replay "FILE": e` | Top level: a test whose clock, files, ... answer as recorded (SPEC §5.1) |
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).
@@ -84,13 +87,17 @@ There are **no reserved identifiers** beyond the keywords (`fn let var if else w
 match type test requires ensures invariant decreases domain effects doc true false forall exists module`): names
 like `rem`, `len`, `max`, `take` or `set` are fine as variables.
 
+**Effects.** Every effectful call runs exactly once, in the order written (v0.95, checked against Python by
+`tools/check_effects.py`).
+
 ### Loops and termination
 
-Every loop must provably terminate. For `for` loops this is automatic. For `while`, a **measure** is
+Every loop should have a termination measure. For `for` loops this is automatic. For `while`, a **measure** is
 inferred from the first comparison in the condition (`a < b` → `b - a`, `a <= b` → `b - a + 1`,
 `a > b` → `a - b`, `a >= b` → `a - b + 1`). Each iteration checks that the measure is ≥ 0 and strictly
 decreases, so an infinite loop is reported at the first stuck iteration, with the loop state. If the condition
-has no usable comparison (e.g. `while i != n` or `while !done`), write one explicitly:
+has no usable comparison (e.g. `while i != n` or `while !done`), write one explicitly. Without one the loop still
+runs, with `W_TERMINATION_UNCHECKED`, and no contract that relies on it can be proved (v0.94):
 
 ```rust
 while !done && i < xs.len() { ... }          // inferred from `i < xs.len()`

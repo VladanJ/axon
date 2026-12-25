@@ -172,7 +172,8 @@ The first `bsearch` returned `-1` for "not found": a C habit where nothing force
 ```
 
 - `match` must list **every** constructor exactly once (`E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE`). The fix lists skeleton cases with field names as binders.
-- There is **deliberately no catch-all case**. A default branch would silently absorb a newly added constructor, which is the exact moment when I'm most likely to forget a call site. Without one, adding `Denied` to `Reply` breaks every `match` on `Reply` until it is handled.
+- There was **deliberately no catch-all case** until v0.94 (see the end of this section). A default branch would silently absorb a newly added constructor, which is the exact moment when I'm most likely to forget a call site. Without one, adding `Denied` to `Reply` breaks every `match` on `Reply` until it is handled.
+- Since v0.94 a last `_` is accepted, because models write it by habit and an error costs them a turn. It is expanded to the missing constructors, and `W_WILDCARD` names them. The guarantee is weaker for those matches: a new constructor shows up as a changed warning, not as an error.
 - Constructors follow the named-argument rule, so `(Node :left a :value 1 :right b)` can't swap the two subtrees.
 - Property testing generates values of user types automatically, with recursion depth bounded.
 
@@ -222,7 +223,7 @@ v0.8 separates the two:
 - **Diagnostics speak the surface language:** errors carry surface line numbers, contract violations are printed in
   surface notation, and fixes are written as surface code.
 
-What stayed: contracts, effects, exhaustive `match` with no catch-all, no shadowing, checked preconditions,
+What stayed: contracts, effects, exhaustive `match` (a catch-all is only shorthand since v0.94), no shadowing, checked preconditions,
 mandatory termination (now usually inferred), content hashing.
 
 ## 15. What was deliberately left out (for now) and why
@@ -232,7 +233,7 @@ mandatory termination (now usually inferred), content hashing.
 | Sum types + exhaustive match | **done** (§11) | |
 | `Option`, records | **done** (v0.8) | |
 | User-defined generic functions and types | functions **done** (v0.33), types planned | Generic functions (`fn f<T>(xs: List<T>)`) instantiate at call sites; sum types cannot be parameterized yet |
-| Catch-all `match` case | **never** | Absorbs new constructors silently (§11) |
+| Catch-all `match` case | **as shorthand** (v0.94) | Expanded, with a warning that names the constructors it hides (§11) |
 | Higher-order functions | **partly done** (v0.8) | Lambdas as arguments of library functions only; their effects flow to the call. First-class functions: not yet |
 | Mutation | maybe never in the core | Replace with a `state` effect plus linear/unique types |
 | Macros | **never** | They destroy locality: code means something other than what it says |
@@ -287,7 +288,16 @@ translation is not yet written), modular verification of calls to other function
 verification for NaN inputs (IEEE NaN breaks `==`-reflexivity, so no equality contract can hold for
 NaN; proofs assume non-NaN Float inputs), and string indexing builtins.
 
-## 17. The trade-offs I'm least sure about
+## 17. Did the edit change more than I meant? (v0.92)
+
+`impact` predicts what an edit *may* break; `diff` shows what it *did* change. It needs no annotations and helps
+even where contracts are weak: both versions run on the same inputs, and the smallest disagreement is the report.
+The second half guards the checks themselves. A model under pressure to get to green can loosen an `ensures`,
+tighten a `requires` or edit an expected value, and every other tool then reports success. `diff` lists such edits
+separately, and `--spec-gate` turns the list into a failure. The approved spec is a git revision, not a marker in the
+file: a marker the author can edit protects nothing.
+
+## 18. The trade-offs I'm least sure about
 
 - **Training data:** a new language starts with none. Mitigation: a familiar S-expression core; synthetic corpora from translating existing code.
 - **Verbosity:** mandatory headers cost tokens. I bet that one header token saves many tokens of reading bodies and debugging.

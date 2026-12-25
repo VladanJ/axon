@@ -4,6 +4,112 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.97: a maintenance benchmark; errors that name their file
+
+- **`maintenance/`:** the benchmark that BENCHMARK.md asks for before more language work. One program in Axon and in Rust, 20 change
+  requests, 1,180 hidden test sessions computed by a Python reference, and an agent loop with tools on or off *in both languages*,
+  to tell the language apart from its tools. The new tool in both is a behavioural diff of the whole program.
+  `maintenance/bench.py selftest` shows that each request can be solved as worded, and that the tests notice when it is not.
+  **No model has run it yet**, so there is no result. The programs have about 670 and 850 lines, less than the 2-5k planned.
+- **Fixed: lines in programs with imports.** An error in the main module had no line at all, and one in an imported module had a line but
+  no file, so it looked like a line of the main module. Now each has its `line`, and those in imported modules their `file`.
+  Failed unit tests have a `line` too; they never had one.
+- **Accepted:** a line that starts with `&&`, `||`, `==`, `!=`, `<=`, `>=`, `+` or `%` continues the previous one (rustfmt's layout),
+  and `pub type`. All were syntax errors before, so no working program changes. Both problems, and the lines above,
+  came up while the 9 modules of the benchmark were written. One archived model solution (`date_add`, round 7) that failed to load now does.
+- **Not done, on purpose:** state, async and tuples wait for a benchmark result that asks for them.
+- **Gate steps `lines`** (`python3 tools/check_lines.py`) **and `maintenance`** (4 requests in the quick gate, all 20 in the full one).
+
+## v0.96: the outside world — `clock`, `random`, `fs`, `net`, simulated in tests, recorded and replayed
+
+- **Four effects and five operations:** `now_ms`, `random_int`, `read_file`, `write_file`, `http_get` (SPEC §5.1).
+  Until now such code needed `io`, which is neither tested nor compared by any tool.
+- **Tests control the world.** Unit tests get a calm one, the same in both backends; property tests and `diff` get
+  arbitrary answers, so a contract that forgets that a write can fail gets a counterexample, with the
+  answers that led to it.
+- **`run --allow fs,net`, `--record FILE`, `--replay FILE`,** and `test NAME replay "FILE": EXPR`. A run that fails in the
+  real world becomes a test that fails in the same way. `verify` runs such a test again when its recording changes.
+- `prove` skips functions with these effects, also over a domain.
+- The lines of tests and types in surface modules are recorded (used by the diagnostics of v0.97).
+- **Not done:** mutable state and async, which the plan makes depend on the maintenance benchmark; `net` in Rust; anything but
+  GET. `io` and `ffi` stay outside this mechanism, so `--allow` is no sandbox.
+- **Gate step `world`** (`python3 tools/check_world.py`, 46 checks) and `examples/outside.axs`.
+
+## v0.95: fix effects that ran twice, or not at all
+
+- **Fixed: the surface translation repeated or dropped effects** (as far back as `var` merging goes). A branch that assigns
+  several variables was translated once per variable, so in `if c { let t = noisy(1); a = t; b = t + 1 }` the call ran
+  twice; `if c { let t = noisy(5) }` never ran it. The same held inside loop bodies, for branch conditions, and for a
+  call whose only effect is `fail`. Such a body is now translated once, to a generated record (`Merge__N`) with the new value of
+  every variable. Which calls have effects comes from the declared effects, also those of imported modules.
+- `while` conditions with an effect are allowed (termination unchecked, v0.94); `xs[f()] += 1` with an effect in the
+  index is an error, because it would run twice.
+- **Rust backend:** a generic value bound inside a loop body no longer gets an unresolved type parameter.
+- **Gate step `effects`** (`python3 tools/check_effects.py`): 600 random programs with effectful and failing calls in every
+  position, compared with Python on trace and outcome; `--rust` does the same for 150 compiled programs (full gate).
+  Negative control: with `AXON_ROOT` at v0.94, 235 of the 600 differ. Beyond the gate, 12,000 programs
+  (`-n 3000 --seed 1..4`) agree.
+- **No hash changed** in the 312 modules under `examples/`, `bench/` and `benchmark/`: only code with such calls is
+  translated differently, and no module in the repository has any where it matters, which is why nothing noticed.
+
+## v0.94: explicit unknowns — holes, assumptions, unchecked loops; two Rust habits accepted
+
+- **Holes: `??`, `?? : T`.** `check` passes and names the type needed and what is in scope; the rest of the module still
+  runs; reaching one is `E_HOLE` with the values in scope. `test` and `verify` say `INCOMPLETE` (exit 1) and count how
+  many cases passed and how many reached a hole. `prove` refuses anything that can reach one, before any prover sees
+  it; `rust` and `mutate` refuse the module.
+- **`assume "..."`** at the top level, as a clause or as a statement. No runtime effect, not hashed, listed by `check`,
+  `test`, `verify`, `prove`, `evidence` and `diff`. The tools cannot tell whether an assumption is true.
+- **A `while` without an inferable measure is no longer an error** (`E_MISSING_DECREASES` is gone) but
+  `W_TERMINATION_UNCHECKED`. Such a loop is never proved to end, so no contract that relies on it is ever `proved`. Until now
+  every unit test was sure to end; one that can reach such a loop now has a limit of 10 s (`E_TIMEOUT`).
+- **Accepted with a warning:** `let mut x` (as `var x`) and a last `_ =>` arm. `_` is expanded when the module loads, so
+  the hash and both backends see the exhaustive match, and `W_WILDCARD` names what it hides. This gives up "a new
+  constructor breaks every match" for matches that use `_`; `check` still shows them.
+- **Tuples stay out.** They were the habit that kept DeepSeek-V3 stuck in the benchmark, but they need a decision about
+  types, patterns, hashing and the Rust backend. The error now shows the record to write instead.
+- Property tests also put their time limit on evaluating `requires`, which can run a loop without a measure.
+- **Gate step `unknowns`** (`python3 tools/check_unknowns.py`: 57 checks with z3), and `examples/unknowns.axs` runs through
+  every example step, including `cargo test`. Whether any of this helps a model has not been measured.
+
+## v0.93: the tools claim no more than they checked — `evidence`, honest `prove`, `verify` that remembers failures
+
+- **Fixed: `verify` forgot failures.** It saved the new hashes even when a test or property failed, so running it
+  again on the same broken module said "OK: no changes since last verify" (since `verify` exists). With a function
+  filter it also recorded functions it had never tested. The baseline now holds only what passed, and also the hash of
+  each unit test, so an edited expected value runs again. Old baseline files are ignored once (format version 2).
+- **`prove` no longer says "OK: 0 proved".** `OK` means every contract was proved (`complete`), `INCOMPLETE` that some
+  were, `NOTHING PROVED` that none was; the last one exits 1. Without z3 the `fix` says how to install it, and a
+  `note` says that only the bounded prover ran.
+- **`axon.py evidence FILE [FN...]`** (`axon_evidence.py`, SPEC §9.2): per contract `proved`, `proved_in_domain`,
+  `tested` (with the number of cases and the reason there is no proof), `assumed` (externs), `unchecked` or
+  `refuted`, plus the weakest link among the callees. On `binsearch.ax`: 5 tested, 0 proved, 5 functions without a
+  contract.
+- **Gate step `trust`** (`tools/check_trust.py`). Negative control: on v0.92 the second `verify` of the failing module
+  answers "OK: no changes since last verify".
+
+## v0.92: `diff` — what did an edit change?; `mutate` works again on modules with tests
+
+- **`axon.py diff OLD NEW` / `diff FILE --rev REV`** (`axon_diff.py`, SPEC §9.1). For every function whose content
+  hash changed, both versions run on the same inputs, and the smallest input on which they differ is reported, with
+  both outcomes. Without a found difference the answer is `no_difference_found` with the number of cases, never
+  "equivalent".
+  - Inputs are biased toward the constants of the changed code: `n <= 100` -> `n < 100` differs at one value.
+  - The two versions keep separate type tables, so an old and a new type of the same name do not mix.
+- **Weakened specs are a separate list** (`spec_review`): looser `ensures`, stricter `requires`, removed or edited
+  tests, narrowed domains. The verdict is decided by clause inclusion, by an example, or by z3. `--spec-gate` makes
+  a non-empty list fail.
+- **Fixed: `mutate` ended in `E_INTERNAL` ("too many values to unpack") on every module with a unit test**, since
+  v0.73 added the expected code to tests. No gate step ran `mutate`. Expected-failure tests now also judge mutants, and
+  mutants keep the module's externs.
+- **Gate step `diff`** (`tools/check_diff.py`): 17 planted edits with the report each must produce (among them a rename
+  and an equivalent rewrite, which must stay quiet); every example against itself must report nothing; recall on
+  mutants that a unit test kills: **255 of 256** found (`python3 tools/check_diff.py`; the gate fails below 95%);
+  `mutate` runs on a module with tests. Negative control: `mutate examples/basics.ax` fails on v0.91.
+- **`tools/check_all.py --jobs N`** runs independent commands ahead, N at a time. The checks and the default (1) are
+  unchanged.
+- Limits: a function whose signature changed, or that reads files, is not compared.
+
 ## v0.91: the surface parser reports every syntax error in one pass
 
 The benchmark sweep (rounds 3–9, BENCHMARK.md) measured the feedback loop with real models: even
