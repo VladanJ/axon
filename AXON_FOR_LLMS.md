@@ -10,6 +10,7 @@ intermediate form for tools: read them, don't write them.
 python3 axon.py check  f.axs        # types, effects, exhaustiveness -> JSON (errors carry a "fix")
 python3 axon.py test   f.axs        # unit tests + property tests of every contract
 python3 axon.py prove  f.axs        # proved / refuted (with a counterexample) / unbounded (with a reason)
+python3 axon.py diff   f.axs --rev HEAD   # what your edit changed (smallest input old/new differ on), specs you weakened
 python3 axon.py run    f.axs fn 1 2 # call one function
 python3 axon.py render f.axs        # readable view;  context f.axs fn / impact f.axs fn: what an edit touches
 python3 axon.py rust   f.axs out/   # compile to a Rust crate (same semantics; cargo test runs the tests)

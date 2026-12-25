@@ -69,6 +69,7 @@ python3 axon.py verify  examples/binsearch.ax       # re-verify only what change
 python3 axon.py prove   examples/v06.ax             # prove contracts exhaustively over their (domain ...)
 python3 axon.py mutate  examples/basics.ax          # are the contracts strong enough? (mutation score)
 python3 axon.py context examples/binsearch.ax sort  # minimal text needed to edit `sort`
+python3 axon.py diff    examples/csv.axs --rev HEAD~1   # what an edit changed: smallest differing input, weakened specs
 python3 axon.py impact  examples/binsearch.ax sort  # what an edit to `sort` would break (dependents, tests)
 python3 axon.py run     examples/basics.ax gcd 12 18
 python3 axon.py hash    examples/dedup.ax           # content hashes, duplicate detection
@@ -156,6 +157,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `W_WEAK_COVERAGE` | "Passed" tests that tested almost nothing |
 | `context`: minimal headers for an edit | Reading whole files |
 | `impact`: what an edit breaks (transitive dependents, affected tests) | Not knowing the blast radius of a change |
+| `diff`: the smallest input on which old and new code differ, and contracts or tests that got weaker | Unnoticed behaviour changes; passing a check by weakening it |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, recursion, loops) | Sampling instead of knowing a contract holds |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |

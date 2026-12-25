@@ -724,6 +724,15 @@ class Module:
         self.infer_lets = {}  # ToDo R7: resolved `?`-let types per fn, for the Rust backend
 
 
+def copy_module(mod, fns):
+    """The same module with another function table (a mutant, a synthetic function). The per-module
+    caches are keyed by AST node identity, so the copy starts with empty ones."""
+    m = Module(mod.name, fns, mod.tests, mod.types, mod.externs)
+    m.__dict__.update({k: v for k, v in mod.__dict__.items()
+                       if k not in ("fns", "argcache", "inplace_plans", "lambda_types", "infer_lets")})
+    return m
+
+
 def suggest(name, cands):
     m = difflib.get_close_matches(str(name), [str(c) for c in cands], n=1)
     return f"did you mean '{m[0]}'?" if m else None
@@ -4340,13 +4349,16 @@ def mutation_test(mod, names, n=40):
         for sp, desc, body in mutants(fn.body, f"fn:{name}/body"):
             if time.time() - t_start > MUTATE_SECONDS:
                 skipped_budget += 1; continue
-            m = Module(mod.name, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})}, mod.tests, mod.types)
+            m = copy_module(mod, {**mod.fns, name: Fn(**{**fn.__dict__, "body": body})})
             ck = Checker(m); mgood = ck.check()
             if ck.errors: static += 1; continue
             dead = False
-            for tn, te in m.tests:
-                try: dead = not Interp(m).ev(te, {}, "")
-                except (AxError, AxFail): dead = True
+            for _, te, code in m.tests:  # ToDo R8: a test may expect an error code
+                try:
+                    v = Interp(m).ev(te, {}, "")
+                    dead = code is not None or not v
+                except AxError as err: dead = err.d["code"] != code
+                except AxFail: dead = code != "fail"
                 if dead: break
             for j in judges:
                 if dead: break
@@ -4512,9 +4524,14 @@ def emit(obj):
 
 
 def main(argv):
-    usage = "usage: axon.py (check|test|verify|prove|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]"
+    usage = ("usage: axon.py (check|test|verify|prove|mutate|context|impact|run|hash|render|rust) FILE [FN [ARGS...] | OUTDIR]\n"
+             "       axon.py diff OLD NEW [FN...] | diff FILE --rev REV [FN...]")
     if len(argv) < 2: print(usage, file=sys.stderr); return 2
     cmd, path = argv[0], argv[1]
+    if cmd == "diff":
+        import axon_diff  # noqa: E402  (shares this module's state: see sys.modules alias below)
+        r = axon_diff.cli(argv[1:])
+        emit(r); return 0 if r["ok"] else 1
     try:
         mod = load_file(path)
         src = mod.modules.get("", {}).get("src", "")

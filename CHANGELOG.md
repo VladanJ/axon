@@ -4,6 +4,28 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.92: `diff` — what did an edit change?; `mutate` works again on modules with tests
+
+- **`axon.py diff OLD NEW` / `diff FILE --rev REV`** (`axon_diff.py`, SPEC §9.1). For every function whose content
+  hash changed, both versions run on the same inputs, and the smallest input on which they differ is reported, with
+  both outcomes. Without a found difference the answer is `no_difference_found` with the number of cases, never
+  "equivalent".
+  - Inputs are biased toward the constants of the changed code: `n <= 100` -> `n < 100` differs at one value.
+  - The two versions keep separate type tables, so an old and a new type of the same name do not mix.
+- **Weakened specs are a separate list** (`spec_review`): looser `ensures`, stricter `requires`, removed or edited
+  tests, narrowed domains. The verdict is decided by clause inclusion, by an example, or by z3. `--spec-gate` makes
+  a non-empty list fail.
+- **Fixed: `mutate` ended in `E_INTERNAL` ("too many values to unpack") on every module with a unit test**, since
+  v0.73 added the expected code to tests. No gate step ran `mutate`. Expected-failure tests now also judge mutants, and
+  mutants keep the module's externs.
+- **Gate step `diff`** (`tools/check_diff.py`): 17 planted edits with the report each must produce (among them a rename
+  and an equivalent rewrite, which must stay quiet); every example against itself must report nothing; recall on
+  mutants that a unit test kills: **255 of 256** found (`python3 tools/check_diff.py`; the gate fails below 95%);
+  `mutate` runs on a module with tests. Negative control: `mutate examples/basics.ax` fails on v0.91.
+- **`tools/check_all.py --jobs N`** runs independent commands ahead, N at a time. The checks and the default (1) are
+  unchanged.
+- Limits: a function whose signature changed, or that reads files, is not compared.
+
 ## v0.91: the surface parser reports every syntax error in one pass
 
 The benchmark sweep (rounds 3–9, BENCHMARK.md) measured the feedback loop with real models: even

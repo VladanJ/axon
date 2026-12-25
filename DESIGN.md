@@ -287,7 +287,16 @@ translation is not yet written), modular verification of calls to other function
 verification for NaN inputs (IEEE NaN breaks `==`-reflexivity, so no equality contract can hold for
 NaN; proofs assume non-NaN Float inputs), and string indexing builtins.
 
-## 17. The trade-offs I'm least sure about
+## 17. Did the edit change more than I meant? (v0.92)
+
+`impact` predicts what an edit *may* break; `diff` shows what it *did* change. It needs no annotations and helps
+even where contracts are weak: both versions run on the same inputs, and the smallest disagreement is the report.
+The second half guards the checks themselves. A model under pressure to get to green can loosen an `ensures`,
+tighten a `requires` or edit an expected value, and every other tool then reports success. `diff` lists such edits
+separately, and `--spec-gate` turns the list into a failure. The approved spec is a git revision, not a marker in the
+file: a marker the author can edit protects nothing.
+
+## 18. The trade-offs I'm least sure about
 
 - **Training data:** a new language starts with none. Mitigation: a familiar S-expression core; synthetic corpora from translating existing code.
 - **Verbosity:** mandatory headers cost tokens. I bet that one header token saves many tokens of reading bodies and debugging.

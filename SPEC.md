@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.90)
+# Axon language specification (prototype, v0.92)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -359,12 +359,38 @@ axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/
 axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
+axon.py diff    OLD NEW [FN...]   what an edit changed: the smallest input on which the two versions of a function differ, contracts/tests/domains that got weaker (§9.1); `diff FILE --rev REV` compares with a git revision
 axon.py impact  FILE [FN]         what an edit to FN would break: transitive dependents, affected tests, contracts at risk (the whole call graph when FN is omitted)
 axon.py run     FILE FN ARG...    ARG are Axon expressions, e.g. "(list 1 2 3)"; positional
 axon.py hash    FILE              {hashes, duplicates}
 axon.py render  FILE              optional human-readable view (not parseable)
 axon.py rust    FILE OUTDIR       transpile to a Cargo crate (see RUST_BACKEND.md); only checked modules
 ```
+
+### 9.1 `diff` output (v0.92)
+
+`diff OLD NEW [FN...]` or `diff FILE --rev REV [FN...]`; options `--cases N` (300), `--seconds S` per function (10),
+`--spec-gate`. Functions are matched by name, and a function that only changed its name by content hash (`renamed`).
+Every function whose hash changed gets one entry in `functions`:
+
+| `status` | Meaning |
+|---|---|
+| `changed` | `input` is a minimized input on which the versions differ, `old` and `new` are the outcomes (a value, `fail(...)`, an error code, printed text), `differs` is `k/n` cases |
+| `no_difference_found` | `cases` inputs gave equal outcomes. This is a sample, **not** a proof of equivalence |
+| `not_compared` | the `reason`: the signature changed, it takes a function value, reads files, or does not check |
+
+`edited` is true if the function's own text changed (then `affects` lists its dependents) and false if only a callee
+did (then `via` names the edited ones). `now_rejected` / `now_accepted` is an input that only the old / only the new
+precondition admits. Inputs are random, biased toward the constants of the changed code, plus the arguments of
+unit tests; both preconditions must hold. A generic function is compared at `Int`.
+
+`contracts` compares `requires` and `ensures` clause by clause. The verdict (`weakened`, `strengthened`, `narrowed`,
+`widened`, `equivalent`, `different`) comes from set inclusion, from an example (`now_allowed`: a result the new
+`ensures` accepts and the old one did not), or from the SMT backend; without either it is `changed, review it`.
+`spec_review` lists what may have made checks pass by asking for less: `ensures` not shown to be at least as
+strong, `requires` not shown to accept at least as much, removed or changed tests, narrowed domains, removed
+functions with contracts. With `--spec-gate` a non-empty list fails the command (exit 1): run it in CI against the
+approved revision, where the author of the edit cannot change the baseline.
 
 ### `context` output
 

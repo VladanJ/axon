@@ -104,7 +104,26 @@ def step_timeout(cmd, timeout=None):
     return timeout * scale
 
 
+CACHE = {}  # --jobs: results of commands that ran ahead of the step that reports them
+
+
+def cache_key(cmd, cwd, env):
+    return tuple(cmd), cwd, (env or os.environ).get("AXON_NO_Z3")
+
+
+def prefetch(cmds, jobs):
+    """--jobs N: run independent commands (cmd, env, timeout) N at a time and keep their results for
+    the steps below, which stay sequential and unchanged. N should stay well below the number of
+    cores: the prover's time limits are wall-clock."""
+    if jobs <= 1: return
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(jobs) as pool:
+        for (cmd, env, _), res in zip(cmds, pool.map(lambda c: sh(c[0], env=c[1], timeout=c[2]), cmds)):
+            CACHE[cache_key(cmd, None, env)] = res
+
+
 def sh(cmd, cwd=None, timeout=None, env=None):
+    if cache_key(cmd, cwd, env) in CACHE: return CACHE[cache_key(cmd, cwd, env)]
     timeout = step_timeout(cmd, timeout)
     # own process group: on a timeout the whole tree dies (a hung solver, cargo under difftest),
     # and nothing keeps the pipes open
@@ -205,6 +224,7 @@ def main(argv):
                     help="record the prove_soundness report for the running z3 version in tools/r10_snapshot.json")
     ap.add_argument("--r10-only", action="store_true",
                     help="run only the R10 snapshot step (with --update-r10: re-record one z3 version)")
+    ap.add_argument("--jobs", type=int, default=1, help="run independent commands N at a time")
     a = ap.parse_args(argv)
     # SIGTERM becomes an exception, so `sh` kills the running command's process group on the way out
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
@@ -218,6 +238,18 @@ def main(argv):
                       summary="FAIL: " + "; ".join(failures) if failures else "OK: r10 snapshot step green")
         print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False))
         return 1 if failures else 0
+
+    no_z3 = dict(os.environ, AXON_NO_Z3="1")
+    ahead = [(["python3", "axon.py", c, p], None, None) for c in ("prove", "test", "check", "render", "hash")
+             for p in examples()]
+    ahead += [(["python3", "axon.py", "prove", p], no_z3, None) for p in examples()]
+    ahead += [(["python3", f"tools/{t}.py"], None, None) for t in (
+        "prove_mutants", "adversarial", "pyoracle", "replay_refutations", "check_modules_bad", "check_generic_bad",
+        "check_must_not")]
+    ahead.append((["python3", "tools/prove_fuzz.py", "--quick", "--seed", "42"], None, 600))
+    if not a.quick and shutil.which("cargo"):
+        ahead += [(["python3", "tools/difftest.py", p, str(a.difftest_cases)], None, 1500) for p in difftest_list()]
+    prefetch(ahead, a.jobs)
 
     # 1. test
     tests = {}
@@ -336,6 +368,11 @@ def main(argv):
     report["steps"]["multi_syntax"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
     if not (isinstance(j, dict) and j.get("ok")):
         failures.append("multi_syntax: one-pass syntax-error reporting failed")
+    # v0.92: behavioural diff (planted edits, no false alarms, recall) and `mutate` on a module with tests
+    rc, j = run(["python3", "tools/check_diff.py"] + (["--quick"] if a.quick else []))
+    report["steps"]["diff"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
+    if not (isinstance(j, dict) and j.get("ok")):
+        failures.append(f"diff: {j.get('summary') if isinstance(j, dict) else j}")
     # ToDo P1-4 parts 2-3: function-value and constraint must-not suites (expected code per file)
     rc, j = run(["python3", "tools/check_must_not.py"])
     report["steps"]["must_not"] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
@@ -445,19 +482,21 @@ def main(argv):
             report["steps"]["cargo_test"]["cargo_available"] = have_cargo
             if not have_cargo:  # ToDo R11: skip only the Rust steps, with a message — never a failure
                 report["steps"]["cargo_test"]["skipped"] = "cargo is not in PATH"
-            for p in transpilable():
-                b = key(p)
+            def cargo_test(p):
                 if not have_cargo:
-                    report["steps"]["cargo_test"]["per_file"][b] = {"ok": True, "skipped": "no cargo"}
-                    continue
+                    return {"ok": True, "skipped": "no cargo"}
                 with tempfile.TemporaryDirectory() as d:
                     rc, _ = run(["python3", "axon.py", "rust", p, d], timeout=300)
                     if rc == 0:
                         rc2, _ = run(["cargo", "test", "-q"], cwd=d, timeout=300)
-                        ok = rc2 == 0
-                    else:
-                        ok = False
-                report["steps"]["cargo_test"]["per_file"][b] = {"ok": ok}
+                        return {"ok": rc2 == 0}
+                return {"ok": False}
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max(1, a.jobs)) as pool:
+                results = list(pool.map(cargo_test, transpilable()))
+            for p, res in zip(transpilable(), results):
+                b, ok = key(p), res["ok"]
+                report["steps"]["cargo_test"]["per_file"][b] = res
                 if not ok and not is_expected_fail(b):
                     failures.append(f"cargo test: {b}")
 
