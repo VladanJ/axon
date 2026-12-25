@@ -106,7 +106,7 @@ def same():
     for p in sorted(os.listdir("examples")):
         if not p.endswith((".ax", ".axs")): continue
         r = D.diff("examples/" + p, "examples/" + p)
-        if r["summary"].removeprefix("FAIL: ") != "OK: no semantic change": bad.append({"file": p, "summary": r["summary"]})
+        if not r["summary"].removeprefix("FAIL: ").removeprefix("OK: ").startswith("no semantic change"): bad.append({"file": p, "summary": r["summary"]})
     return bad
 
 

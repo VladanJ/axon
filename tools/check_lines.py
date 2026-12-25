@@ -100,9 +100,36 @@ def main():
         j = axon("verify", p); expect("verify again: still not OK", not j["ok"], j)
         write("base2.axs", "pub fn bad(x: Int) -> Int\nrequires x > 0\n{ x - 1 }\n")
         j = axon("verify", p); expect("verify after the repair: the skipped callers are tested now", len(j.get("counterexamples", [])) == 2, j)
+        # v0.101: names in an imported module. A parameter hides a function of the module; a function used as a value is found; a private one is not
+        write("lib.axs", "fn twice(x: Int) -> Int { x * 2 }\npub fn go(xs: List<Int>, twice: Fn(Int) -> Int) -> List<Int> { xs.map(|x| twice(x)) }\n"
+              "pub fn doubled(xs: List<Int>) -> List<Int> { xs.map(twice) }\npub type R { twice: Int }\npub fn part(r: R) -> Int { r.twice }\n"
+              "pub fn same(twice: Int) -> Int\nrequires twice < 9\nensures result == twice\n{ twice }\n")
+        for what, e in [("a parameter named like a function of its module", "lib.go([1], |x| x + 5) == [6]"), ("a function of the module as a value", "lib.doubled([1, 2]) == [2, 4]"),
+                        ("a field named like a function", "lib.part(lib.R(twice: 7)) == 7"), ("... and in contracts", "lib.same(3) == 3")]:
+            write("one.axs", f"import lib\ntest t: {e}\n")
+            j = axon("test", p); expect(f"imported module: {what}", not j.get("errors") and not j.get("failed_tests"), j)
+        write("one.axs", "import lib\ntest t: [1].map(lib.twice) == [2]\n")
+        j = axon("check", p); expect("a private function as a value is refused", j.get("errors", [{}])[0].get("code") == "E_PRIVATE", j)
+        # v0.101: the hash of a function depends on every function that it reaches, also in a cycle, and on nothing else
+        def hashes(a="1", order="ab", names=("a", "b", "c")):
+            x, y, z = names
+            f = {"a": f"fn {x}(n: Int) -> Int\nrequires n >= 0 && n < 50\n{{ if n == 0 {{ {a} }} else {{ {y}(n - 1) }} }}\n",
+                 "b": f"fn {y}(n: Int) -> Int\nrequires n >= 0 && n < 50\nensures result > 0\n{{ if n == 0 {{ 1 }} else {{ {z}(n - 1) }} }}\n"
+                      f"fn {z}(n: Int) -> Int\nrequires n >= 0 && n < 50\n{{ if n == 0 {{ 2 }} else {{ {x}(n - 1) }} }}\n"}
+            write("one.axs", "".join(f[k] for k in order))
+            h = axon("check", p)["functions"]; return [h[n] for n in names]
+        h = hashes()
+        expect("mutual recursion: a change reaches every function of the cycle", not set(h) & set(hashes(a="0")), h)
+        expect("mutual recursion: the order of the definitions does not matter", h == hashes(order="ba"), h)
+        expect("mutual recursion: names do not matter", h == hashes(names=("z", "m", "k")), h)
+        hashes(); axon("verify", p); hashes(a="0"); j = axon("verify", p)
+        expect("verify finds what a change breaks elsewhere in the cycle", "b" in [c["fn"] for c in j.get("counterexamples", [])], j)
+        write("get.axs", "fn get(n: Int) -> Int { n }\ntest t: get(2) == 2\n")
+        r = subprocess.run([sys.executable, os.path.join(os.environ.get("AXON_ROOT", ROOT), "axon.py"), "context", os.path.join(d, "get.axs"), "get"], capture_output=True, text=True)
+        expect("a function named like a builtin can be named on the command line", r.returncode == 0, r.stdout)
     print(json.dumps({"ok": not BAD, "checks": N[0], "failures": BAD, "summary":
                       f"FAIL: {', '.join(b['case'] for b in BAD)}" if BAD else
-                      f"OK: {N[0]} checks of lines, files, named arguments and import order in programs of several modules"}, indent=2, ensure_ascii=False))
+                      f"OK: {N[0]} checks of lines, files, names, import order and hashes in programs of several modules"}, indent=2, ensure_ascii=False))
     return 1 if BAD else 0
 
 

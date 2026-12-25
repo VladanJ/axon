@@ -4,6 +4,27 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.101: cutting a program into modules changes nothing; hashes of mutual recursion
+
+The two module bugs of v0.99 were found by accident, so this version looks for more on purpose. `tools/check_split.py` cuts every single-file example into
+2 to 6 random modules and compares: the program must load, keep every function's hash and warning, and have the same outcome of every unit and property
+test. On v0.98, 41 of 88 cuts fail. It found, and this version fixes:
+
+- **A wrong result without any error:** in an imported module, a call through a parameter that has the name of one of the module's functions went to the
+  *function*. `pub fn go(xs: List<Int>, twice: Fn(Int) -> Int) -> List<Int> { xs.map(|x| twice(x)) }` ignored its argument if the module had a `twice` too.
+- **A module's own function as a value** (`xs.map(inc)`) was an "unbound name" as soon as the module was imported.
+- **A private function** of another module could be used as a value. Now `E_PRIVATE`, as for a call.
+- **Hashes depended on the module's name** for functions with a declared `fail` type or mutual recursion, against SPEC §2.1.
+
+Found while fixing the last one:
+
+- **`verify` missed what a change breaks in mutual recursion.** If `a` and `b` call each other, a change of `a` could leave the hash of `b` as it was, and `b` was
+  not tested again. Functions that call each other are now hashed as a group. **This changes the hashes** of such functions and of their callers (66 functions in 7 of
+  the examples, no others), so `verify` tests them once more.
+- `context`, `impact` and the other commands accept a function that is named like a builtin (`get`); `diff` no longer says "FAIL: OK: ...".
+- New gate step `split`; the full gate also compiles 29 of the cut programs to Rust and runs their tests. Not covered: programs with `extern`, and those where a local
+  variable has the name of a function (the new checks in `tools/check_lines.py` cover that case).
+
 ## v0.100: random values of recursive types end; the benchmark understands how models really write actions
 
 - **Fixed: `check`, `test`, `verify` and `diff` never finished** if a parameter had a type like `type Tree { value: Int, children: List<Tree> }`, a syntax tree

@@ -397,6 +397,8 @@ def main(argv):
     # v0.97: lines and files of diagnostics across modules; the maintenance benchmark (its programs, tests and solutions)
     for name, cmd in [("lines", ["tools/check_lines.py"]),
                       ("gen", ["tools/check_gen.py"]),  # v0.100: random values of recursive types end
+                      # v0.101: cutting a program into modules changes nothing
+                      ("split", ["tools/check_split.py"] + (["--rounds", "2", "--cargo", "4"] if a.quick else ["--rounds", "6", "--cargo", "40"])),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)
         report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

@@ -1201,7 +1201,14 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
     """Rewrite one module's expression: calls to its own functions/constructors gain the module
     prefix (ToDo R6: constructors register qualified), and qualified calls `X.f` are validated
     against the imports (existence and pub; constructors are always importable). Locals bound by
-    let/lambda/quantifiers/loop/match shadow module functions and are never rewritten."""
+    let/lambda/quantifiers/loop/match, and parameters (in `bound` from the start), shadow module functions and are
+    never rewritten. A function used as a value (`xs.map(inc)`) is an atom and is treated like a call of it (v0.101)."""
+    if isinstance(e, Sym) and str(e) not in bound:
+        if str(e) in fns_own: return Sym(prefix + "." + str(e)) if prefix else e
+        modn, dot, fn = str(e).partition(".")
+        if dot and modn in imports and fn not in pubmap.get(modn, ()) and f"{modn}.{fn}" not in ctormap.get(modn, ()):
+            raise AxError("E_PRIVATE", f"'{e}' is private to module '{modn}'", "",
+                          fix=f"declare it `pub` in module '{modn}', or use it only within that module")
     if not isinstance(e, list) or not e:
         return e
     h = e[0]
@@ -1220,8 +1227,13 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
         return [rec(x) for x in e]
     if h == "let" and len(e) == 4:
         return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],))]
+    if h == "let" and len(e) == 3 and isinstance(e[1], list):  # (let ((N1 V1) (N2 V2)...) BODY), only in core
+        out, b = [], bound
+        for n, v in e[1]: out.append([n, rec(v, b)]); b += (n,)
+        return [h, out, rec(e[2], b)]
+    if h == "field" and len(e) == 3: return [h, rec(e[1]), e[2]]  # the field's name is not a function's
     if h in ("forall", "exists"):
-        return [h, rec(e[1]), rec(e[2], bound + (e[1][0],))]
+        return [h, [e[1][0]] + [rec(x) for x in e[1][1:]], rec(e[2], bound + (e[1][0],))]
     if h == "lambda":
         ps = [p if isinstance(p, Sym) else [p[0], _rt_type(p[1], types_own, prefix)] for p in e[1]]
         return [h, ps, rec(e[2], bound + tuple(lam_names(e)))]
@@ -1355,6 +1367,7 @@ def load_file(path):
                 if any(isinstance(c, list) and c and c[0] == "pub" for c in f[2:]):
                     entry["pub"].add(str(f[1]))
                 nf = [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))]
+                own = tuple(str(p) for c in f[2:] if c[0] == "params" for p, _ in c[1:])  # they shadow the module's functions
                 for c in f[2:]:
                     if c[0] == "params":
                         nf.append([c[0]] + [[p, _rt_type(t, types_own, prefix)] for p, t in c[1:]])
@@ -1366,11 +1379,11 @@ def load_file(path):
                             for c1 in c[1:]])
                     elif c[0] in ("requires", "ensures"):
                         nf.append([c[0]] + [_re_expr(x, fns_own, types_own, prefix,
-                                                     entry["imports"], pubmap, (), ctors_own, ctormap)
+                                                     entry["imports"], pubmap, own + ("result",) * (c[0] == "ensures"), ctors_own, ctormap)
                                           for x in c[1:]])
                     elif c[0] == "body":
                         nf.append([c[0], _re_expr(c[1], fns_own, types_own, prefix,
-                                                  entry["imports"], pubmap, (), ctors_own, ctormap)])
+                                                  entry["imports"], pubmap, own, ctors_own, ctormap)])
                     else:
                         nf.append(c)
                 f = nf
@@ -3012,7 +3025,7 @@ class Hasher:
     Renaming anything therefore never changes a hash."""
 
     def __init__(self, mod):
-        self.mod, self.memo, self.stack = mod, {}, []
+        self.mod, self.memo, self.groups, self.labels = mod, {}, None, {}
         self.tparams, self.tvar = (), {}
 
     def ty(self, t):
@@ -3028,10 +3041,55 @@ class Hasher:
             return x
         return tstr(rename(t))
 
+    def group(self, name):
+        """The functions that call each other in a cycle with `name`, and how many steps apart they can be."""
+        if self.groups is None:
+            self.groups = {}
+            calls = {f: [m for k, m in fn_refs(g) if k == "fn" and m in self.mod.fns] for f, g in self.mod.fns.items()}
+            back = {f: [] for f in calls}
+            for f, ms in calls.items():
+                for m in ms: back[m].append(f)
+
+            def reach(f, edges, within=None):
+                far, todo = {f: 0}, [f]
+                for x in todo:
+                    for y in edges[x]:
+                        if y not in far and (within is None or y in within): far[y] = far[x] + 1; todo.append(y)
+                return far
+            done, order = set(), []
+            for f in calls:  # Kosaraju: finish times first, then the callers, without recursion
+                todo = [(f, iter(calls[f]))] if f not in done else []
+                done.add(f)
+                while todo:
+                    x, it = todo[-1]
+                    y = next((y for y in it if y not in done), None)
+                    if y is None: order.append(x); todo.pop()
+                    else: done.add(y); todo.append((y, iter(calls[y])))
+            left = set(calls)
+            for f in reversed(order):
+                if f not in left: continue
+                g = set(reach(f, back, left)); left -= g
+                steps = max(max(reach(x, calls, g).values()) for x in g) if len(g) > 1 else 0
+                for x in g: self.groups[x] = g, steps
+        return self.groups[name]
+
     def h(self, name):
         if name in self.memo: return self.memo[name]
-        if name in self.stack: return None
-        self.stack.append(name)
+        if name not in self.mod.fns: return self.one(name)
+        group, steps = self.group(name)
+        if len(group) == 1: self.memo[name] = self.one(name); return self.memo[name]
+        # v0.101: functions that call each other are hashed together. Every round adds what is one call further away, so in the end each hash
+        # depends on the whole group, and not on names or on the order of the definitions. Before, a change in one could leave the others' hashes as they were.
+        outer = self.labels
+        self.labels = {**outer, **{f: "" for f in group}}
+        try:
+            for _ in range(steps + 1): self.labels = {**self.labels, **{f: self.one(f) for f in sorted(group)}}
+            for f in group: self.memo[f] = self.labels[f]
+        finally: self.labels = outer
+        return self.memo[name]
+
+    def one(self, name):
+        """The hash of one function, given those of the functions that it calls."""
         fn = self.mod.fns[name]
         outer = self.tparams, self.tvar
         self.tparams = getattr(fn, "type_params", []) or []
@@ -3041,7 +3099,7 @@ class Hasher:
         effs = sorted(fn.effects)
         ft = getattr(fn, "fail_type", None)
         if "fail" in fn.effects and ft and ft != "Str":
-            effs = [e for e in effs if e != "fail"] + [f"fail:{tstr(ft)}"]
+            effs = [e for e in effs if e != "fail"] + [f"fail:{re.sub(r'[\w.]*[.](?=\w)', '', tstr(ft))}"]  # without its module
         try:
             canon = ["fn", [self.ty(t) for _, t in fn.params], self.ty(fn.ret), effs,
                      [self.c(r, sc, name) for r in fn.requires],
@@ -3061,10 +3119,7 @@ class Hasher:
                     canon.append(["ord", sorted(extra)])
         finally:
             self.tparams, self.tvar = outer  # hashing a callee must not leak its type parameters
-        self.stack.pop()
-        d = "#" + hashlib.sha256(json.dumps(canon).encode()).hexdigest()[:12]
-        self.memo[name] = d
-        return d
+        return "#" + hashlib.sha256(json.dumps(canon).encode()).hexdigest()[:12]
 
     def c(self, e, sc, me):
         if isinstance(e, bool): return ["b", e]
@@ -3077,8 +3132,7 @@ class Hasher:
                 # ToDo P1-4 part 2: a function used as a value hashes by the callee's content, like a
                 # call head, so renaming the callee changes no hash
                 if e == me: return ["fnval", "@self"]
-                hh = self.h(str(e))
-                return ["fnval", "@" + hh if hh else "@cycle:" + str(e)]
+                return ["fnval", "@cycle:" + self.labels[str(e)] if str(e) in self.labels else "@" + self.h(str(e))]
             return sc.get(e, str(e))
         # v0.53 lowers surface `-x` to (neg x) and `/` to (fdiv a b); for Int these mean exactly the
         # former (- 0 x) and (quot a b), so hash them as such. The Float forms of those spellings
@@ -3145,9 +3199,7 @@ class Hasher:
                 head = (f"ffi:{ex.rust_path}" if ex.c is None else  # ToDo P2-6: a C symbol and its ABI
                         f"ffi:c:{ex.c['lib']}:{ex.c['sym']}:{','.join(ex.c['kinds'])}:{ex.c['ret']}")
             elif h == me: head = "@self"
-            else:
-                hh = self.h(h)
-                head = "@" + hh if hh else "@cycle:" + h  # prototype limitation: mutual recursion
+            else: head = "@cycle:" + self.labels[str(h)] if str(h) in self.labels else "@" + self.h(h)
             return [head] + [self.c(x, sc, me) for x in args]
         return [head] + [self.c(x, sc, me) for x in e[1:]]
 
@@ -4953,6 +5005,9 @@ def main(argv):
         where = f" (in {err.d['file']})" if err.d.get("file") else ""
         emit({"summary": f"FAIL: cannot load module{where}: {err.d['message']}", "ok": False, "errors": [err.d]}); return 1
     CURRENT["mod"] = mod
+    if getattr(mod, "surface", False):  # a function named like a builtin is `get__0` inside, but `get` to its author
+        last = 3 if cmd == "run" else len(argv)
+        argv = argv[:2] + [n + "__0" if n not in mod.fns and n + "__0" in mod.fns else n for n in argv[2:last]] + argv[last:]
     if cmd == "render": sys.stdout.write(undecorate(render(mod), mod)); return 0
     ck = Checker(mod); good = ck.check()
     hs = Hasher(mod)

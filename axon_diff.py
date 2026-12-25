@@ -542,7 +542,7 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
                    + f", no difference found in {same}, {skipped} not compared; "
                    + (f"SPEC: {len(risks)} to review" if risks else "spec not weakened"))
     ok = not w1.errors and not (spec_gate and risks)
-    out = {"summary": ("" if ok else "FAIL: ") + summary, "ok": ok, "errors": w1.errors, "functions": functions,
+    out = {"summary": summary if ok else "FAIL: " + summary.removeprefix("OK: ") + (f"; the new version has {len(w1.errors)} errors" if w1.errors else ""), "ok": ok, "errors": w1.errors, "functions": functions,
            "contracts": contracts, "domains": domains, "tests": {k: v for k, v in tests.items() if v},
            "assumptions": assumed, "spec_review": risks, "added": came, "removed": gone, "renamed": renamed}
     return {k: v for k, v in out.items() if v or k in ("ok", "summary")}

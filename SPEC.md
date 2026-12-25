@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.100)
+# Axon language specification (prototype, v0.101)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -345,7 +345,7 @@ canon = ["fn", param_types, return_type, sorted_effects,
          canon(requires), canon(ensures), canon(body)]
 ```
 
-and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder locals with `$l<depth>`, `result` with `$r`, recursive self-calls with `@self`, calls to other functions with `@<callee hash>`, and constructors with `ctor:Type.Ctor`. Named arguments are put in declaration order, and match cases are sorted by constructor. Docs and all local names are excluded. Prototype limitations: mutual recursion hashes by name (`@cycle:NAME`), and type and constructor names (not their structure) are part of the hash.
+and `canon` replaces parameters with `$p<i>`, `let`/loop/`with`/match-binder locals with `$l<depth>`, `result` with `$r`, recursive self-calls with `@self`, calls to other functions with `@<callee hash>` (functions that call each other in a cycle are hashed as a group, so each hash depends on all of them, v0.101), and constructors with `ctor:Type.Ctor`. Named arguments are put in declaration order, and match cases are sorted by constructor. Docs and all local names are excluded. Prototype limitations: mutual recursion hashes by name (`@cycle:NAME`), and type and constructor names (not their structure) are part of the hash.
 
 ## 8. Diagnostics
 
