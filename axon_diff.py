@@ -30,7 +30,7 @@ class World:
         World.active = None
         self.mod = A.load_file(path)
         if edit is not None: self.mod = edit(self.mod)
-        self.tables = [(g, dict(g)) for g in (A.TYPES, A.CTORS, A.TARITY, A.SURFACE)]
+        self.tables = [(g, dict(g)) for g in (A.TYPES, A.CTORS, A.TARITY, A.INVS, A.INV_MOD, A.SURFACE)]
         ck = A.Checker(self.mod)
         self.good, self.errors = ck.check(), ck.errors
         World.active = self
@@ -83,7 +83,9 @@ def signature(fn, w):
     w.use()
     inst = {tp: "Int" for tp in getattr(fn, "type_params", None) or []}
     ty = lambda t: (A.tstr(A.subst(inst, t)), w.deep.ty(A.subst(inst, t)))
-    return [ty(t) for _, t in fn.params], ty(fn.ret)
+    w.deep.plain = True  # v0.109: with another invariant the values still have the same shape, so the versions can be compared where both accept the value
+    try: return [ty(t) for _, t in fn.params], ty(fn.ret)
+    finally: w.deep.plain = False
 
 
 def why_not_runnable(fn, w):
@@ -182,7 +184,7 @@ def admits(w, fn, args):
     w.use()
     env = {p: v for (p, _), v in zip(fn.params, args)}
     A.arm(CASE_SECONDS)
-    try: return all(A.Interp(w.mod).ev(r, env, "") for r in fn.requires)
+    try: return (not A.INVS or all(A.valid(w.mod, v) for v in args)) and all(A.Interp(w.mod).ev(r, env, "") for r in fn.requires)
     except (A.AxError, A.AxFail, A._Slow): return False
     finally: A.disarm()
 
@@ -462,6 +464,25 @@ class Spec:
 
 # ---------------------------------------------------------------- the whole module
 
+def diff_rules(w0, w1):
+    """The invariants of types that exist in both versions (v0.109). One that is gone or reads differently is a weaker or another rule until somebody has looked at it."""
+    def canon(w):
+        w.use(); out = {}
+        for tn, cs in A.TYPES.items():
+            w.deep.tparams = A.TARITY.get(tn, []); w.deep.tvar = {p: ("Var", f"$t{i}") for i, p in enumerate(w.deep.tparams)}
+            out[tn] = {json.dumps([c, w.deep.c(y, {f: A.Slot(f"$p{i}", False) for i, (f, _) in enumerate(fs)}, "")]): w.text(y)
+                       for c, fs in cs.items() for x in A.INVS.get(c, ()) for y in conjuncts([x])}
+        w.deep.tparams, w.deep.tvar = (), {}
+        return out
+    r0, r1 = canon(w0), canon(w1); out = []
+    for tn in r0:
+        if tn not in r1 or r0[tn].keys() == r1[tn].keys(): continue
+        gone, came = [r0[tn][k] for k in r0[tn] if k not in r1[tn]], [r1[tn][k] for k in r1[tn] if k not in r0[tn]]
+        out.append({"type": tn, "clause": "invariant", "removed": gone, "added": came, "verdict": "strengthened" if not gone else "weakened" if not came else "changed, review it", "safe": not gone,
+                    **({"note": "the text is the same, but a function it calls changed"} if set(gone) & set(came) else {})})
+    return out
+
+
 def diff_tests(w0, w1):
     def canon(w):
         w.use()
@@ -524,7 +545,9 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
     tests = diff_tests(w0, w1)
     w1.use()
     lost = [n for n in gone if f0[n].requires or f0[n].ensures]
-    risks = ([f"{c['clause']} of '{c['fn']}': {c['verdict']}" for c in contracts if not c["safe"]]
+    contracts += diff_rules(w0, w1)
+    w1.use()
+    risks = ([f"{c['clause']} of '{c.get('fn') or c['type']}': {c['verdict']}" for c in contracts if not c["safe"]]
              + [f"test '{t['test']}' removed" for t in tests["removed"]]
              + [f"test '{t['test']}' changed" for t in tests["changed"]]
              + [f"domain of '{d['fn']}' narrowed" for d in domains if not d["safe"]]

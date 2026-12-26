@@ -11,7 +11,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
 """
 import os, re
 from axon import (tuple_size, unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
-                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
+                  case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, INVS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, WORLD, ctors_of, U64, is_lambda, lam_names)
 
 RUST_KW = set("""as break const continue crate else enum extern false fn for if impl in let loop match
@@ -426,7 +426,7 @@ def type_name(tn):
 # panic "precondition/postcondition of …", loops panic "loop invariant …" / "loop measure … did not
 # decrease")
 FAILS_RUST = {"E_OVERFLOW": "overflow", "E_REQUIRES": "precondition", "E_ENSURES": "postcondition",
-              "E_INVARIANT": "invariant", "E_DECREASES": "decrease"}
+              "E_INVARIANT": "loop invariant", "E_TYPE_INVARIANT": "breaks the invariant of its type", "E_DECREASES": "decrease"}
 
 
 def type_vars(t):
@@ -1041,6 +1041,8 @@ class RustGen:
             tn = type_name(CTORS[h])
             local = ident(str(h).rpartition(".")[2] or str(h))  # ToDo R6: the variant's local name
             if not params: return f"{tn}::{local}", ret
+            if h in INVS:  # v0.109: a function that checks the invariant first
+                return f"{tn.rpartition('::')[0] + '::' if '::' in tn else 'crate::' if '.' not in CTORS[h] else ''}ax_make_{local}(" + ", ".join(args) + ")", ret
             args = [f"Rc::new({a})" if is_boxed(pt) else a for a, (_, pt) in zip(args, params)]
             return f"{tn}::{local}(" + ", ".join(args) + ")", ret
         if h in self.mod.externs:  # ToDo P2-6: a C extern is called through its generated wrapper
@@ -1285,9 +1287,21 @@ class RustGen:
                             + ", ".join(f"{v}.show_v()" for v in vs) + ")")
         g = f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else ""
         gn = f"<{', '.join(tps)}>" if tps else ""
-        return (f"#[derive(Clone, Debug, PartialEq)]\n{decl} {{ {', '.join(variants)} }}\n"
+        makers = "".join(self.emit_maker(tn, c, fs, local, local_c(c), g, gn) for c, fs in ctors.items() if c in INVS)
+        return makers + (f"#[derive(Clone, Debug, PartialEq)]\n{decl} {{ {', '.join(variants)} }}\n"
                 f"impl{g} AxShow for {local}{gn} {{\n    fn show_v(&self) -> String {{ match self {{ "
                 + ", ".join(arms) + " } }\n}\n")
+
+    def emit_maker(self, tn, c, fs, local, lc, g, gn):
+        """v0.109: `ax_make_C(fields) -> T` checks the invariant of the constructor C and builds the value."""
+        loc = self._locals([f for f, _ in fs], INVS[c]); _RN.update(loc)
+        try:
+            self.tparams, self.cur_fn, self.cur_fail_type, self.tail_ids = TARITY.get(tn, []), None, None, set()
+            checks = " ".join(f"ax_check!({self.emit(r, dict(fs), set())[0]}, {rstr(undecorate(f'{lc} breaks the invariant of its type: ' + show(r)))});" for r in INVS[c])
+            made = ", ".join(f"Rc::new({ident(f)})" if is_boxed(t) else ident(f) for f, t in fs)
+            return (f"pub fn ax_make_{ident(lc)}{g}({', '.join(f'{ident(f)}: {rty(t)}' for f, t in fs)}) -> {local}{gn} {{ {checks} {local}::{ident(lc)}({made}) }}\n")
+        finally:
+            for k in loc: _RN.pop(k, None)
 
     def emit_fn(self, fn):
         loc = self._locals([p for p, _ in fn.params], [fn.body, *fn.requires, *fn.ensures],

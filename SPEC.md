@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.108)
+# Axon language specification (prototype, v0.109)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -17,7 +17,7 @@
 ```
 (module NAME)                           ; optional; default: the file name (v0.89). Names render, graph and the Rust crate
 (import NAME)                           ; a module: NAME(.sub)* resolved relative to this file, see §2.1
-(type Name (Ctor (field Type)...)...)   ; user-defined sum type, see §3.1
+(type Name (Ctor (field Type)...)... (invariant Ctor EXPR...)...)   ; user-defined sum type, see §3.1
 (fn NAME CLAUSE...)
 (extern NAME (params ...) (returns T) (rust "path::to::fn"))   ; foreign Rust function, see §5
 (extern NAME (params ...) (returns T) [(requires ...)] [(ensures ...)]
@@ -95,6 +95,27 @@ of that name; everywhere else the name means the local. Imported modules and the
   name and unaffected. Hashing is position-based — renaming a type parameter changes no hash.
 - Function type parameters (`fn f<T>(...)`, core `(type-params T)`) are unchanged. A function whose type parameter is compared (`>`, `<`, `<=`, `>=`) carries an implicit **Comparable constraint**: a call site binding it to anything other than `Int`/`Float`/`U64`/`Str` is `E_TYPE`.
 - **Explicit constraints** (v0.80, ToDo P1-4 part 3): `fn f<T: Ord>(...)`, `fn g<T: Eq + Show, U>(...)`; core `(type-params (T Ord) (U Eq Show) V)`. `Ord`: ordered (`< <= > >=`; `Int`, `Float`, `U64`, `Str`), Rust bound `PartialOrd`. `Eq` (`==`) and `Show` (`show`) hold for every type a type parameter can stand for, so they document intent. A type parameter **with** declared constraints gets exactly those: comparing a `T: Eq` is `E_TYPE`. One **without** keeps the inferred Comparable constraint and gets the warning `W_IMPLICIT_CONSTRAINT` (a migration aid: declare `T: Ord`). A declared `Ord` is enforced at every call site even when the body does not compare (`constraint violated: 'f' requires T: Ord, got Bool`). An unknown constraint is `E_TYPE_SYNTAX`. Hashing: a declared `Ord` that the body already implies changes no hash (making an inferred constraint explicit is free); one the body does not need is part of the hash.
+
+### 3.2 Invariants (v0.109)
+
+`(invariant Ctor EXPR...)` in a type declaration, `invariant EXPR` after a record or a constructor in the surface, says what holds for the fields of every value made with `Ctor`:
+
+```rust
+type Order { items: List<Item>, total: Int }
+  invariant total == sum_of(items)
+type Shape = Circle(r: Int) invariant r > 0 | Rect(w: Int, h: Int) invariant w > 0 invariant h > 0 | Empty
+```
+
+- The expression is a pure Bool over the fields and may call pure functions of the module, but nothing that makes a value of the same type (`E_FORM`). It has no holes and no loops
+  of its own. In the surface, `|` ends the invariant of a constructor; write `(a | b)` for the operation on numbers.
+- **It is checked where a value is made, and only there**: every constructor call, in functions, tests, contracts and arguments of `run`. A violation is `E_TYPE_INVARIANT` at the
+  constructor call. There is no way to change a field of a value, so a value that exists satisfies its invariant. If evaluating the invariant fails, that error is the result.
+  Values that foreign Rust code returns are not checked.
+- Compiled Rust checks it in a generated function `ax_make_Ctor`, under the same switch as the other contracts. Rust code that builds the variant directly bypasses it.
+- `test` and `diff` only generate values that satisfy the invariants. A field that follows from the others, as `total` above, is computed; other rules are met by local search,
+  and if none is found, `W_WEAK_COVERAGE` says so.
+- `prove` may assume the invariants of parameters, results and list elements, and has to show them for every value the function makes, also without a contract.
+- An invariant is part of the type's content hash. `diff` lists changed invariants, and `--spec-gate` fails if one is removed or replaced.
 
 ## 4. Expressions
 
@@ -378,6 +399,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
 | `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |
 | `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
+| `E_TYPE_INVARIANT` | A value would break the invariant of its type (§3.2) |
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
 | `E_HOLE` | The program reached a hole, with the type needed (`expected`) and the values `in_scope` (§9.3) |

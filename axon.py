@@ -184,6 +184,8 @@ DEEP_NEST = 9  # nesting depth above which hand-written core is warned to use su
 TYPES = {}
 CTORS = {}  # Ctor -> TypeName
 TARITY = {}  # TypeName -> [type parameter names] (v0.66: generic sum types)
+INVS = {}  # Ctor -> [invariant over its fields] (v0.109), only for constructors that have one
+INV_MOD = {}  # {"mod": the module whose functions the invariants call}
 
 
 class Con:
@@ -1017,7 +1019,7 @@ def drop_option(forms, notes, module=None):
 def load_types(forms):
     """First pass: register all type names (so types may be recursive), then their constructors.
     A type may be generic (v0.66): (type Name (type-params T...) (Ctor (field Type)...)...)."""
-    TYPES.clear(); CTORS.clear(); TARITY.clear()
+    TYPES.clear(); CTORS.clear(); TARITY.clear(); INVS.clear(); INV_MOD.clear()
     decls = [(i, f) for i, f in enumerate(forms) if isinstance(f, list) and f and f[0] == "type"]
     for i, f in decls:
         if len(f) < 3 or not isinstance(f[1], Sym) or not f[1].rpartition(".")[2][:1].isupper():
@@ -1041,12 +1043,13 @@ def load_types(forms):
         TARITY[tn] = tps
         for c in f[j:]:
             cp = f"type:{tn}/{j}"
+            if is_rule(c): continue  # v0.109: taken by load_rules
             if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0].rpartition(".")[2][:1].isupper()):
                 raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
             if c[0].rpartition(".")[2] in ("Some", "None"):
                 raise AxError("E_DUPLICATE", f"'{c[0].rpartition('.')[2]}' is a constructor of the builtin type Option<T>", cp,
                               fix="Option<T> with Some(x) and None is builtin: remove this declaration" if tn.rpartition(".")[2] == "Option" else "choose another name for this constructor")
-            if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == j + 1)):  # records: Point(...) of Point
+            if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len([x for x in f if not is_rule(x)]) == j + 1)):  # records: Point(...) of Point
                 raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp, fix="types and constructors share their names: choose another name for this constructor")
             fields, seen = [], set()
             for k, fd in enumerate(c[1:], 1):
@@ -1061,6 +1064,33 @@ def load_types(forms):
                 seen.add(fd[0]); fields.append((str(fd[0]), ft))
             TYPES[tn][str(c[0])] = fields; CTORS[str(c[0])] = tn
             j += 1
+
+
+def is_rule(c): return isinstance(c, list) and c[:1] == ["invariant"]
+
+
+def load_rules(forms):
+    """(invariant CTOR EXPR...) in a type declaration (v0.109): what holds for the fields of every value made with that constructor. The rule is checked where the
+    value is made, so there is no value that breaks it."""
+    for f in forms:
+        if not isinstance(f, list) or f[:1] != ["type"]: continue
+        for c in filter(is_rule, f):
+            p = f"type:{f[1]}"
+            if len(c) < 3 or str(c[1]) not in TYPES[str(f[1])]: raise AxError("E_FORM", "an invariant is (invariant CONSTRUCTOR EXPR...), with a constructor of the type", p, **line_of(c))
+            if not TYPES[str(f[1])][str(c[1])]: raise AxError("E_FORM", f"'{c[1]}' has no fields, so an invariant has nothing to say about it", p, fix="remove the invariant", **line_of(c))
+            for x in c[2:]:
+                x = desugar(x, p)
+                if own_gaps(x, set()): raise AxError("E_FORM", "an invariant can have no hole and no loop", p, fix="move it into a function and call that", **line_of(c))
+                if id(c) in _lines() and isinstance(x, list): _lines().setdefault(id(x), _lines()[id(c)])
+                INVS.setdefault(str(c[1]), []).append(x)
+
+
+def _lines():
+    import axon_surface
+    return axon_surface.LINES
+
+
+def invariants_of(tn): return [(c, x) for c in TYPES[tn] for x in INVS.get(c, ())]
 
 
 SURFACE = {"on": False}
@@ -1162,8 +1192,9 @@ def load_forms(forms, surface=False, notes=()):
     load_types(forms)
     notes, assumed, traces = list(notes), [], {}
     forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
-             f[0] in ("fn", "test", "extern") else f for f in forms]
+             f[0] in ("fn", "test", "extern", "type") else f for f in forms]
     for f in forms: missing_case(f, f)
+    load_rules(forms)
     # ToDo R15: `fails` is not reserved. `(test t (fails CODE e))` is an expected-failure test when
     # CODE is a failure code, or when no user function is named `fails`; otherwise it is a call.
     user_fails = any(isinstance(f, list) and len(f) > 1 and f[0] == "fn" and f[1] == "fails" for f in forms)
@@ -1217,6 +1248,7 @@ def load_forms(forms, surface=False, notes=()):
     m.assumed = assumed
     m.traces = traces
     m.hole_types = {}
+    INV_MOD["mod"] = m
     return m
 
 
@@ -1406,6 +1438,15 @@ def declared_effects(path):
     return out
 
 
+def like(node, new):
+    """`new` with the surface line of `node`."""
+    if id(node) in _lines(): _lines()[id(new)] = _lines()[id(node)]; _KEEP.append(new)
+    return new
+
+
+_KEEP = []  # lines belong to the identity of nodes, so these may not be freed
+
+
 def line_of(node):
     import axon_surface as AS
     return {"line": AS.LINES[id(node)]} if id(node) in AS.LINES else {}
@@ -1513,7 +1554,7 @@ def load_graph(path, seen):
         types_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "type"}
         ctors_own = {str(c[0]) for f in rest if isinstance(f, list) and f and f[0] == "type"
                      for c in (f[3:] if isinstance(f[2], list) and f[2] and f[2][0] == "type-params"
-                               else f[2:])}
+                               else f[2:]) if not is_rule(c)}
         for name in entry["imports"]:
             if name in fns_own or name in types_own:
                 raise AxError("E_DUPLICATE", f"import '{name}' clashes with a function or type "
@@ -1532,7 +1573,12 @@ def load_graph(path, seen):
                     head.append(f[2]); j = 3  # type parameters are scoped to the decl, not renamed
                 # constructors are registered qualified too (ToDo R6): two modules may both
                 # declare `Circle`, referenced as `mod.Circle` from outside
-                f = head + [[Sym(((prefix + ".") if prefix else "") + str(c[0]))] +
+                pre, fields = (prefix + ".") if prefix else "", {str(c[0]): c[1:] for c in f[j:] if not is_rule(c)}
+
+                def rule(c):  # v0.109: the fields are what parameters are in a function
+                    own = {str(p): (p, p if not prefix or str(p) not in fns_own or fn_type(t) else Sym(pre + str(p))) for p, t in fields.get(str(c[1]), ())}
+                    return like(c, [c[0], Sym(pre + str(c[1])), *(_re_expr(x, fns_own, types_own, prefix, entry["imports"], pubmap, own, ctors_own, ctormap) for x in c[2:])])
+                f = head + [rule(c) if is_rule(c) and len(c) > 2 else [Sym(pre + str(c[0]))] +
                             [[fd[0], _rt_type(fd[1], types_own, prefix)] for fd in c[1:]]
                             for c in f[j:]]
             elif f[0] == "fn":
@@ -1593,17 +1639,19 @@ def load_graph(path, seen):
     return m
 
 
-TYPE_HASHES = [None, None]  # the declarations that the hashes below belong to, and the hashes
+TYPE_HASHES = [None, None, None, []]  # the declarations that the hashes below belong to, the hashes, those without the invariants, and the functions that the invariants call (v0.109)
 
 
-def type_hashes():
+def type_hashes(plain=False):
     """Content hash per type (ToDo R6): constructor names (local), field names and field types
     with type parameters positional and referenced types by their own content hash. Iterated to a
     fixpoint, so mutually recursive types hash as one group — and moving a type between modules
     changes no hash."""
     now = [(tn, cs, len(cs)) for tn, cs in TYPES.items()]
+    def texts(f): g = INV_MOD["mod"].fns.get(f); return (g.requires, g.ensures, g.body) if g else (None,) * 3
     old = TYPE_HASHES[0]
-    if old is not None and len(old) == len(now) and all(a[0] == b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(old, now)): return TYPE_HASHES[1]
+    if old is not None and len(old) == len(now) and all(a[0] == b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(old, now)) \
+            and all(x is y for f, *xs in TYPE_HASHES[3] for x, y in zip(xs, texts(f))): return TYPE_HASHES[2 if plain else 1]
     def canon(tn, h):
         tps = TARITY.get(tn, [])
         ren = {p: f"$t{i}" for i, p in enumerate(tps)}
@@ -1637,7 +1685,25 @@ def type_hashes():
         nh = {tn: hashlib.sha256(json.dumps(canon(tn, h)).encode()).hexdigest()[:12] for tn in TYPES}
         if nh == h: break
         h = nh
-    TYPE_HASHES[:] = now, h
+    TYPE_HASHES[:] = now, h, h, []
+    if INVS and not plain:
+        # v0.109: the invariants are part of a type. The functions that they call are hashed with the types as they are without invariants, because such
+        # a function may take a value of the type itself (`type Tree = ... invariant all_less(left, v)`). Types without invariants keep their hashes.
+        hs, rules = Hasher(INV_MOD["mod"]), {}
+        for tn in TYPES:
+            hs.tparams = TARITY.get(tn, []); hs.tvar = {p: ("Var", f"$t{i}") for i, p in enumerate(hs.tparams)}
+            for c, fs in sorted(TYPES[tn].items()):
+                sc = {f: Slot(f"$p{i}", False) for i, (f, _) in enumerate(fs)}
+                if c in INVS: rules.setdefault(tn, []).append([c.rpartition(".")[2] or c, sorted(json.dumps(hs.c(y, sc, "")) for x in INVS[c] for y in ands(x))])
+        h = {tn: hashlib.sha256(json.dumps([h[tn], rules[tn]]).encode()).hexdigest()[:12] if tn in rules else h[tn] for tn in TYPES}
+        base = h
+        for _ in range(1 + max(map(deep, TYPES), default=0)):  # and what contains such a type changes with it
+            seen = {tn: sorted(h[x] for x in inside[tn] if h[x] != TYPE_HASHES[1][x] and x != tn) for tn in TYPES}
+            nh = {tn: hashlib.sha256(json.dumps([base[tn], seen[tn]]).encode()).hexdigest()[:12] if seen[tn] else base[tn] for tn in TYPES}
+            if nh == h: break
+            h = nh
+        TYPE_HASHES[1], TYPE_HASHES[3] = h, [(f, *texts(f)) for f in hs.memo]
+    elif INVS: TYPE_HASHES[0] = None  # the full ones are still to be computed
     return h
 
 
@@ -1799,7 +1865,7 @@ def subst(sub, t):
     return t
 
 
-FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_DECREASES", "fail")
+FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_TYPE_INVARIANT", "E_DECREASES", "fail")
 # ToDo R8: the codes an expected-failure test may demand, and the substring each one contributes to
 # the compiled Rust panic message (the interpreter compares the code itself, not the message)
 
@@ -2664,6 +2730,25 @@ class Checker:
                                   "message": f"effect '{k}' is declared but never performed",
                                   "fix": f"remove it: (effects {' '.join(sorted(set(effs)))})"})
 
+    def check_rules(self):
+        """The invariants of the types (v0.109): pure and Bool, over the fields alone, and without making a value of the same type, which would need itself."""
+        if not INVS: return
+        calls, _ = call_graph(self.mod)
+        for c, rules in INVS.items():
+            tn = CTORS[c]; self.cur_fn, self.tparams, self.compared = f"type:{tn}", list(TARITY.get(tn, [])), set()
+            for i, r in enumerate(rules):
+                p = f"type:{tn}/invariant[{c}:{i}]"; self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}
+                try:
+                    self.contract(r, dict(TYPES[tn][c]), p)
+                    if self.compared: raise AxError("E_TYPE", f"the invariant orders values of the type parameter {', '.join(sorted(self.compared))}, which may have no order", p, fix="use a concrete type, such as Int, for this field")
+                    direct = {n for k, n in refs(r, set(), {f: Slot("", False) for f, _ in TYPES[tn][c]}, rules=False) if k == "fn" and n in self.mod.fns}
+                    for n in sorted(set().union(*(reach(calls, d) for d in direct))) + [None]:
+                        body = [r] if n is None else [self.mod.fns[n].body, *self.mod.fns[n].requires, *self.mod.fns[n].ensures]
+                        if any(makes(x, tn) for x in body):
+                            raise AxError("E_FORM", f"the invariant of '{tn}' makes a value of '{tn}'" + (f" (in '{n}')" if n else "") + ", whose invariant would have to be checked first, and so on", p,
+                                          fix="write the invariant about the fields alone")
+                except AxError as err: self.errors.append(err.d)
+
     def check(self):
         # The Comparable constraint of a generic function depends on the generic functions it calls,
         # so infer it to a fixpoint first; otherwise the result would depend on declaration order.
@@ -2681,7 +2766,9 @@ class Checker:
                 fn.compared = set(fn.compared) | before
                 changed |= fn.compared != before
         self.errors, self.warnings = saved
-        ok = set()
+        ok, before = set(), len(self.errors)
+        self.check_rules()
+        broken_rules = len(self.errors) > before
         for fn in self.mod.fns.values():
             try: self.check_fn(fn); ok.add(fn.name)
             except AxError as err: self.errors.append(err.d)
@@ -2721,7 +2808,7 @@ class Checker:
             except AxError as err: self.errors.append(err.d)
             self.report_holes()
         self.in_test = False
-        return ok
+        return set() if broken_rules else ok  # code that makes such values cannot run
 
 
 # ---------------------------------------------------------------- interpreter
@@ -2843,7 +2930,7 @@ class Interp:
                 self.mod.argcache[key] = (e, resolve_args(e, cp_[0], path, h, allow_positional=True))
             vals = [self.ev(x, env, xp) for x, xp in self.mod.argcache[key][1]]
             if h in getattr(self.mod, "externs", {}): return self.call_c(self.mod.externs[h], vals, path)
-            return Con(h, vals) if h in CTORS else self.call(h, vals, path)
+            return self.make(h, vals, path) if h in CTORS else self.call(h, vals, path)
         a = [self.ev(e[i], env, f"{path}/{i}") for i in range(1, len(e))]
         if h == "list": return a
         if h in WORLD:
@@ -3178,6 +3265,15 @@ class Interp:
             return self.ev(fv.body, {**fv.env, **dict(zip(fv.params, vals))}, fv.path + "/2")
         return self.call(fv.name, vals, site)
 
+    def make(self, c, vals, site="<entry>"):
+        """A value of a declared type. The invariants of its constructor are checked here and nowhere else (v0.109)."""
+        for i, r in enumerate(INVS.get(c, ())):
+            names = [f for f, _ in TYPES[CTORS[c]][c]]
+            if not self.ev(r, dict(zip(names, vals)), f"type:{CTORS[c]}/invariant[{c}:{i}]"):
+                raise AxError("E_TYPE_INVARIANT", f"'{c}' breaks the invariant of its type: {src_of(r)}", site, invariant=f"type:{CTORS[c]}/invariant[{c}:{i}]",
+                              args={f: dshow(v) for f, v in zip(names, vals)}, fix="every value of the type must satisfy this, so compute all the fields that it mentions together, or check the inputs before")
+        return Con(c, vals)
+
     def call(self, name, args, site="<entry>"):
         fn = self.mod.fns[name]
         # ToDo P2-5: a self call in tail position does not recurse: the body returns a _TailCall
@@ -3283,6 +3379,7 @@ class Hasher:
     def __init__(self, mod):
         self.mod, self.memo, self.groups, self.labels = mod, {}, None, {}
         self.tparams, self.tvar = (), {}
+        self.plain = False  # types without their invariants
 
     def ty(self, t):
         """A type in canonical form: type parameters positional, and every Adt reference by the
@@ -3291,7 +3388,7 @@ class Hasher:
 
         def rename(x):
             if isinstance(x, tuple) and x[0] == "Adt" and x[1] in TYPES:
-                return ("Adt", "@" + type_hashes()[x[1]], tuple(rename(a) for a in x[2]))
+                return ("Adt", "@" + type_hashes(self.plain)[x[1]], tuple(rename(a) for a in x[2]))
             if isinstance(x, tuple):
                 return tuple(rename(a) for a in x)
             return x
@@ -3560,10 +3657,75 @@ def gen(t, rnd, depth=0):
             if depth > 6 and shape(t)[0]:  # types that contain each other: the shortest way to an end
                 levels = shape(t)[2]; least = min(levels.values()); names = [c for c in ctors if levels[c] == least]
         c = rnd.choice(names)
-        return Con(c, [gen(subst(sub, ft), rnd, depth + 1) for _, ft in ctors[c]])
+        vals = [gen(subst(sub, ft), rnd, depth + 1) for _, ft in ctors[c]]
+        return Con(c, settle(c, vals, [subst(sub, ft) for _, ft in ctors[c]], rnd, depth) if c in INVS else vals)
     if t[0] == "Fn":
         raise AxError("E_FORM", "no random generator for function values", "")
     return [gen(t[1], rnd, depth + 1) for _ in range(rnd.choice(lengths(t[1], depth)))]
+
+
+class NoValue(AxError):
+    """The generator found no value that satisfies the invariant of its type (v0.109)."""
+
+
+def ands(x): return [z for y in x[1:] for z in ands(y)] if isinstance(x, list) and x[:1] == ["and"] else [x]
+
+
+SETTLE_STEPS, SETTLE_SECONDS = 400, 0.5
+
+
+def settle(c, vals, types=None, rnd=None, depth=0):
+    """Change random fields until they satisfy the invariants of the constructor `c` (v0.109). Random values alone would almost never do: in
+    `total == sum_of(items)` one field follows from the others, so it is computed. For anything else, a field that a broken part of the invariant mentions
+    gets another value. Without `rnd`, only computed fields may change, and the answer is None if that is not enough."""
+    names, rules = [f for f, _ in TYPES[CTORS[c]][c]], [y for x in INVS[c] for y in ands(x)]
+    env, it, end = dict(zip(names, vals)), Interp(INV_MOD["mod"]), time.time() + SETTLE_SECONDS
+
+    def mentions(x): return {str(x)} & set(names) if isinstance(x, Sym) else set().union(*map(mentions, x)) if isinstance(x, list) else set()
+
+    def value(x):
+        try: return True, it.ev(x, env, "")
+        except (AxError, AxFail, RecursionError): return False, None
+
+    def broken():
+        for x in rules:
+            ok, v = value(x)
+            if ok and v: continue
+            if isinstance(x, list) and len(x) == 3 and x[0] == "=":
+                for a, b in ((x[1], x[2]), (x[2], x[1])):
+                    if isinstance(a, Sym) and str(a) in names and str(a) not in mentions(b) and str(a) not in done:
+                        ok, v = value(b)
+                        if ok: env[str(a)] = v; done.add(str(a)); return x
+            return x
+        return None
+    done = set()
+    for step in range(SETTLE_STEPS if rnd else len(names) + 1):
+        n, x = len(done), broken()
+        if x is None: return [env[f] for f in names]
+        if len(done) > n: continue  # a field was computed: look again
+        if not rnd: return None
+        done = set()  # another value changes what follows from it
+        if time.time() > end: break
+        f = rnd.choice(sorted(mentions(x)) or names); t, v = types[names.index(f)], env[f]
+        k = rnd.random()
+        if t == "Int" and k < .5: env[f] = rnd.randint(0, 20) if k < .35 or v == I64_MIN else abs(v)
+        elif isinstance(t, tuple) and t[0] == "List" and v and k < .6:
+            if k < .25 and t[1] in ("Int", "Str"): env[f] = sorted(v)
+            elif k < .35 and t[1] in ("Int", "Str"): env[f] = sorted(set(v))
+            else: i = rnd.randrange(len(v)); env[f] = v[:i] + v[i + 1:]
+        else: env[f] = gen(t, rnd, depth + 1)
+    raise NoValue("E_TYPE", f"found no random value of type {CTORS[c]} that satisfies its invariant: {src_of(x)}", f"type:{CTORS[c]}",
+                  fix="test through a function that builds valid values")
+
+
+def valid(mod, v):
+    """Does a value satisfy the invariants of the types in it? (For values that no program made.)"""
+    if isinstance(v, list): return all(valid(mod, x) for x in v)
+    if not isinstance(v, Con): return True
+    if not all(valid(mod, x) for x in v.fields): return False
+    if v.ctor not in INVS: return True
+    try: Interp(mod).make(v.ctor, v.fields); return True
+    except (AxError, AxFail, RecursionError): return False
 
 
 WEAK_COVERAGE = 0.9
@@ -3652,6 +3814,9 @@ def shrink_value(t, v):
         for i, (_, ft) in enumerate(TYPES[t[1]][v.ctor]):
             for e in shrink_value(ft, v.fields[i]):
                 nf = list(v.fields); nf[i] = e
+                if v.ctor in INVS:
+                    nf = settle(v.ctor, nf)
+                    if nf is None or tuple(nf) == v.fields: continue
                 yield Con(v.ctor, nf)
 
 
@@ -3818,12 +3983,17 @@ def hole_input(env, err):
 def _prop_loop(mod, fn, n, rnd, start):
     import axon_world
     tried = rejected = holes = 0
+    unmade = None
     while tried < n and rejected < n * 20:
         if time.time() - start > FN_SECONDS:
             return {"fn": fn.name, "status": "passed", "cases": tried, "warning": {
                 "code": "W_SLOW", "path": f"fn:{fn.name}", "message": f"time budget of {FN_SECONDS:.0f} s used up after "
                 f"{tried} cases", "fix": "bound the inputs with (domain (param LO HI)) or speed up the function"}}
-        args = [gen_param(pn, t, fn, rnd) for pn, t in fn.params]
+        try: args = [gen_param(pn, t, fn, rnd) for pn, t in fn.params]
+        except NoValue as err:
+            rejected += 20; unmade = err.d
+            if rejected < n * 20: continue
+            break
         it = Interp(mod, world=axon_world.for_input(args))
         env = {p: v for (p, _), v in zip(fn.params, args)}
         arm(CASE_SECONDS)
@@ -3871,7 +4041,7 @@ def _prop_loop(mod, fn, n, rnd, start):
         res["warning"] = {
             "code": "W_WEAK_COVERAGE", "path": f"fn:{fn.name}/requires",
             "message": f"{ratio:.0%} of generated inputs were rejected by requires; only {tried} cases ran, "
-                       "so 'passed' means little",
+                       "so 'passed' means little" if not unmade else f"{unmade['message']}; only {tried} cases ran, so 'passed' means little",
             "fix": "test through a harness function that builds valid inputs (e.g. sorts a random list), "
                    "or weaken the precondition"}
     return res
@@ -3917,7 +4087,32 @@ def binder_slots(ctor, binders, name=lambda i: ""):
     return {b: Slot(name(i), fn_type(fs[i][1]) if i < len(fs) else None) for i, b in enumerate(binders) if isinstance(b, Sym)}
 
 
-def refs(e, out, sc=None):
+def makes(e, tn):
+    """Does the expression call a constructor of the type? (Patterns do not.)"""
+    if not isinstance(e, list) or not e: return False
+    if e[0] == "case" and len(e) == 3: return makes(e[2], tn)
+    return isinstance(e[0], Sym) and CTORS.get(str(e[0])) == tn or any(makes(x, tn) for x in e)
+
+
+def makes_checked(e):
+    """Does the expression make a value of a type with an invariant? Then there is something to prove, also without a contract."""
+    return any(makes(e, tn) for tn in {CTORS[c] for c in INVS})
+
+
+def refs(e, out, sc=None, rules=True):
+    """See `_refs`. Whoever makes a value of a type with an invariant runs the invariant, so its functions count too (v0.109)."""
+    _refs(e, out, sc)
+    todo = [t for k, t in out if k == "type"] if rules and INVS else []
+    while todo:
+        tn = todo.pop()
+        for c in TYPES.get(tn, ()):
+            for r in INVS.get(c, ()):
+                more = _refs(r, set(), {f: Slot("", False) for f, _ in TYPES[tn][c]}) - out
+                out |= more; todo += [t for k, t in more if k == "type"]
+    return out
+
+
+def _refs(e, out, sc=None):
     """Collect names of user functions and types referenced by an expression. The name of a field, and one that is bound around the expression
     (in `sc`: a parameter, a local variable), are not references to the function of that name (v0.103). Where only the checker could tell, they count."""
     sc = sc or {}
@@ -3931,33 +4126,33 @@ def refs(e, out, sc=None):
     if isinstance(h, Sym):
         if h in CTORS: out.add(("type", CTORS[h]))
         elif h not in RESERVED and not (h in sc and sc[h].fn): out.add(("fn", str(h)))
-    if h == "field": return refs(e[1], out, sc) if len(e) > 1 else out
-    if h == "let" and len(e) == 4: refs(e[2], out, sc); return refs(e[3], out, {**sc, str(e[1]): Slot("", fn_value(e[2], sc))})
+    if h == "field": return _refs(e[1], out, sc) if len(e) > 1 else out
+    if h == "let" and len(e) == 4: _refs(e[2], out, sc); return _refs(e[3], out, {**sc, str(e[1]): Slot("", fn_value(e[2], sc))})
     if h == "with-resource" and len(e) == 5:
-        refs(e[2], out, sc)
-        for x in e[3:]: refs(x, out, {**sc, str(e[1]): Slot("", False)})
+        _refs(e[2], out, sc)
+        for x in e[3:]: _refs(x, out, {**sc, str(e[1]): Slot("", False)})
         return out
     if h == "lambda" and len(e) == 3:
         ps = [p if isinstance(p, list) else [p] for p in part(1)]
-        for p in ps: refs(p[1:], out, sc)  # its type
-        return refs(e[2], out, {**sc, **{str(p[0]): Slot("", fn_type(p[1]) if len(p) > 1 else None) for p in ps if p}})
+        for p in ps: _refs(p[1:], out, sc)  # its type
+        return _refs(e[2], out, {**sc, **{str(p[0]): Slot("", fn_type(p[1]) if len(p) > 1 else None) for p in ps if p}})
     if h in ("forall", "exists") and len(e) == 3:
-        for x in part(1)[1:]: refs(x, out, sc)
-        return refs(e[2], out, {**sc, **{str(x): Slot("", False) for x in part(1)[:1]}})
-    if h == "case" and len(e) == 3 and part(1): refs(part(1)[:1], out, sc); return refs(e[2], out, {**sc, **binder_slots(part(1)[0], part(1)[1:])})
+        for x in part(1)[1:]: _refs(x, out, sc)
+        return _refs(e[2], out, {**sc, **{str(x): Slot("", False) for x in part(1)[:1]}})
+    if h == "case" and len(e) == 3 and part(1): _refs(part(1)[:1], out, sc); return _refs(e[2], out, {**sc, **binder_slots(part(1)[0], part(1)[1:])})
     if h == "loop":
         cl = {str(c[0]): c[1:] for c in e[1:] if isinstance(c, list) and c}
-        for v in cl.get("vars", []): refs(v[1:] if isinstance(v, list) else v, out, sc)
+        for v in cl.get("vars", []): _refs(v[1:] if isinstance(v, list) else v, out, sc)
         inner = {**sc, **{str(v[0]): Slot("", fn_value(v[2], sc) if v[1] == "_" else fn_type(v[1])) for v in cl.get("vars", []) if isinstance(v, list) and len(v) == 3}}
         after = inner
         for w in cl.get("with", []):
             if isinstance(w, list) and w:
-                for x in w[1:]: refs(x, out, after)
+                for x in w[1:]: _refs(x, out, after)
                 after = {**after, str(w[0]): Slot("", fn_value(w[-1], after))}
         for k, xs in cl.items():
-            for x in xs if k not in ("vars", "with") else (): refs(x, out, after if k == "next" else inner)
+            for x in xs if k not in ("vars", "with") else (): _refs(x, out, after if k == "next" else inner)
         return out
-    for x in e[1:]: refs(x, out, sc)
+    for x in e[1:]: _refs(x, out, sc)
     return out
 
 
@@ -3979,7 +4174,8 @@ def type_sexpr(tn):
     if tps:
         head += " (type-params" + "".join(f" {p}" for p in tps) + ")"
     return head + " " + " ".join(
-        "(" + " ".join([c] + [f"({f} {tstr(t)})" for f, t in fs]) + ")" for c, fs in TYPES[tn].items()) + ")"
+        "(" + " ".join([c] + [f"({f} {tstr(t)})" for f, t in fs]) + ")" for c, fs in TYPES[tn].items()) + "".join(
+        f"\n  (invariant {c} {show(x)})" for c, x in invariants_of(tn)) + ")"
 
 
 def effects_sexpr(fn):
@@ -4995,7 +5191,7 @@ def prove(mod, names, budget=200_000):
 
     for name in names:
         fn = mod.fns[name]
-        if fn.effects & OUTSIDE or name not in good or not (fn.requires or fn.ensures):
+        if fn.effects & OUTSIDE or name not in good or not (fn.requires or fn.ensures or makes_checked(fn.body)):
             results.append({"fn": name, "status": "skipped",
                             "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
                                       "depends on the outside world" if fn.effects & OUTSIDE else
@@ -5288,7 +5484,7 @@ def render(mod):
         if tuple_size(tn): continue
         tps = TARITY.get(tn, [])
         out.append(f"type {tn}" + (f"<{', '.join(tps)}>" if tps else "") + " = " + " | ".join(
-            f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" for c, fs in ctors.items()))
+            f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" + "".join(f" invariant {strip(rx(x))}" for x in INVS.get(c, ())) for c, fs in ctors.items()))
     if mod.types: out.append("")
     for a in getattr(mod, "assumed", []): out += [f"assume {ax_quote(a['text'])}", ""]
     for fn in mod.fns.values():

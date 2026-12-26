@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """The maintenance benchmark: an agent changes an existing program that it did not write; hidden tests decide.
 
-  bench.py selftest [--jobs N] [--lang axon,rust] [--tasks a,b]   check the benchmark itself (no model)
+  bench.py selftest [--jobs N] [--langs axon,rust] [--tasks a,b]   check the benchmark itself (no model)
   bench.py run MODEL --out DIR [--provider openrouter|ollama|lmstudio|scripted] [--langs axon,rust] [--tools off,on]
                [--tasks a,b] [--repeat N] [--jobs N] [--turns N] [--spend]
   bench.py report DIR
 
 Four conditions: axon or rust, with tools `off` (edit, compile and test, try commands) or `on` (also a behavioural diff
 against the original program, in both languages, and for Axon `context`, `impact` and `evidence`).
+--langs also takes axon-notes, axon-rules, rust-notes and rust-rules: programs that store facts under rules (rules.py), for 8 of the requests.
 """
 import argparse, collections, concurrent.futures as cf, glob, json, os, random, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
@@ -15,11 +16,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import reference as R  # noqa: E402
+import rules as V  # noqa: E402
 import tasks as T  # noqa: E402
 
 SRC = {"axon": "", "rust": "src"}  # where the source files are in a workspace
+SRC.update({v: SRC[v.split("-")[0]] for v in V.VARIANTS})
 LIMIT = 8000  # characters of tool output that an agent sees
 ACTIONS = 30  # actions carried out per reply: small models can repeat one endlessly
+
+
+def is_axon(lang): return lang.startswith("axon")
 
 
 # ------------------------------------------------------------------ running a program
@@ -45,7 +51,7 @@ def cargo_env(app): return dict(os.environ, CARGO_TARGET_DIR=os.path.join(app, "
 
 def run_app(lang, app, scripts, timeout=300):
     """{"outputs": [[line]]} or {"build": why it does not compile}. A crash is an output that is never right."""
-    if lang == "axon":
+    if is_axon(lang):
         try:
             p = subprocess.run([sys.executable, os.path.abspath(__file__), "axon-worker", app], input=json.dumps(scripts),
                                capture_output=True, text=True, timeout=timeout)
@@ -69,7 +75,7 @@ def run_app(lang, app, scripts, timeout=300):
 
 
 def score(lang, app, task):
-    cs = T.cases(task)
+    cs = T.cases(task, always=V.flags(lang))
     r = run_app(lang, app, [c["script"] for c in cs])
     if "build" in r: return {"solved": False, "build": r["build"][:1500], "change": 0, "keep": 0}
     good = collections.Counter(c["kind"] for c, o in zip(cs, r["outputs"]) if o == c["expected"])
@@ -87,7 +93,8 @@ def files(lang, ws):
 
 
 def make_workspace(lang, ws):
-    shutil.copytree(os.path.join(HERE, lang), ws, ignore=shutil.ignore_patterns("target", "Cargo.lock", "*.verify.json"))
+    shutil.copytree(os.path.join(HERE, lang.split("-")[0]), ws, ignore=shutil.ignore_patterns("target", "Cargo.lock", "*.verify.json"))
+    patch(lang, ws, V.VARIANTS.get(lang, []))
     shutil.copytree(ws, ws + ".orig")
 
 
@@ -149,10 +156,10 @@ MORE = {"both": {"diff": "compare the program with the original on random sessio
 
 def run_tool(lang, ws, line, tools):
     w = line.split()
-    if w == ["check"]: return axon_test(ws) if lang == "axon" else shell(["cargo", "test", "-q", "--offline"], ws)
+    if w == ["check"]: return axon_test(ws) if is_axon(lang) else shell(["cargo", "test", "-q", "--offline"], ws)
     if tools == "on":
         if w == ["diff"]: return behaviour_diff(lang, ws)
-        if lang == "axon" and (len(w) == 2 and w[0] in ("context", "impact") or w == ["evidence"]):
+        if is_axon(lang) and (len(w) == 2 and w[0] in ("context", "impact") or w == ["evidence"]):
             return shell([sys.executable, os.path.join(REPO, "axon.py"), w[0], "app.axs", *w[1:]], ws)
     return f"unknown tool: {line}"
 
@@ -163,10 +170,10 @@ ACTION = re.compile(r"^@(READ|RUN|TRY|EDIT|WRITE|DONE)\b[ \t]*(.*)$", re.M)
 
 
 def system_prompt(lang, tools):
-    ts = dict(TOOLS, **(dict(MORE["both"], **MORE[lang]) if tools == "on" else {}))
+    ts = dict(TOOLS, **(dict(MORE["both"], **MORE[lang.split("-")[0]]) if tools == "on" else {}))
     guide = "\n\nThe program is written in Axon. This is the complete language guide. "\
         "Here, the guide's `axon.py` commands exist only as the tools listed above; `@RUN check` does both `check` and `test`.\n\n" + \
-        open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read() if lang == "axon" else ""
+        open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read() if is_axon(lang) else ""
     return f"""You maintain an existing program, a warehouse with a text command line, written in {'Axon' if lang == 'axon' else 'Rust'}.
 You get one change request. Change the program so that it does what the request says and otherwise behaves exactly as before. Hidden
 tests check both. You work by writing actions. Each starts with @ at the beginning of a line; you may write several in one reply:
@@ -290,14 +297,13 @@ CALL = {"openrouter": openrouter, "ollama": ollama, "lmstudio": lmstudio}
 
 def scripted(lang, task, tools):
     """An "agent" that knows the solution: reads, writes the patched files, uses every tool, finishes. For testing the loop."""
-    import gold
-    edits = {"axon": gold.AXON, "rust": gold.RUST}[lang][task]
+    edits = V.solution(lang, task)
     yield "I read first.\n" + "\n".join(f"@READ {f}" for f in sorted({e[0] for e in edits}))
     with tempfile.TemporaryDirectory() as d:
         make_workspace(lang, os.path.join(d, "w")); patch(lang, os.path.join(d, "w"), edits)
         yield "\n".join(f"@WRITE {f}\n{open(os.path.join(d, 'w', SRC[lang], f)).read()}" for f in sorted({e[0] for e in edits}))
     yield "@RUN check\n@TRY\nlocation north\nreport stock" + ("\n@RUN diff" if tools == "on" else "") + \
-        ("\n@RUN context orders.place\n@RUN impact money.percent" if tools == "on" and lang == "axon" else "")
+        ("\n@RUN context orders.place\n@RUN impact money.percent" if tools == "on" and is_axon(lang) else "")
     yield "@DONE"
 
 
@@ -337,14 +343,15 @@ def attempt(job, a):
 
 
 def cmd_run(a):
-    jobs = [(l, t, k, r) for r in range(a.repeat) for k in a.tasks.split(",") for l in a.langs.split(",") for t in a.tools.split(",")]
+    jobs = [(l, t, k, r) for r in range(a.repeat) for k in a.tasks.split(",") for l in a.langs.split(",")
+            for t in a.tools.split(",") if l not in V.VARIANTS or k in V.TASKS]
     if a.provider == "openrouter" and not a.spend:
         print(f"{len(jobs)} attempts of up to {a.turns} calls each to {a.model}, paid from your OpenRouter account. Add --spend to start."); return 2
     for d in ("work", "transcripts"): os.makedirs(os.path.join(a.out, d), exist_ok=True)
     with cf.ThreadPoolExecutor(a.jobs) as ex, open(os.path.join(a.out, "attempts.jsonl"), "a") as f:
         for r in ex.map(lambda j: attempt(j, a), jobs):
             f.write(json.dumps(r, ensure_ascii=False) + "\n"); f.flush()
-            print(f"{r['lang']:4} tools {r['tools']:3} {r['task']:14} #{r['repeat']} "
+            print(f"{r['lang']:10} tools {r['tools']:3} {r['task']:14} #{r['repeat']} "
                   + (f"ERROR {r['error'][:100]}" if "error" in r else f"{'solved' if r['solved'] else 'FAILED'} in {r['turns']} turns"), flush=True)
     return cmd_report(a)
 
@@ -373,26 +380,30 @@ def cmd_report(a):
 # ------------------------------------------------------------------ the benchmark checks itself
 
 def self_job(job):
-    import gold
     lang, task = job; bad = []
     with tempfile.TemporaryDirectory() as d:
         ws = os.path.join(d, "w"); make_workspace(lang, ws)
-        cs = T.cases(task)
+        cs = T.cases(task, always=V.flags(lang))
         r = run_app(lang, ws, [c["script"] for c in cs])
         if "build" in r: return [f"{lang}: the program does not build: {r['build'][:500]}"]
         for c, o in zip(cs, r["outputs"]):
-            if o != R.run(c["script"]): bad.append(f"{lang} {task}: the unchanged program differs from the reference: {c['script']} {o}"); break
+            if o != R.run(c["script"], V.flags(lang)): bad.append(f"{lang} {task}: the unchanged program differs from the reference: {c['script']} {o}"); break
             if (o == c["expected"]) != (c["kind"] == "keep"): bad.append(f"{lang} {task}: a `{c['kind']}` case does not test that"); break
-        try: patch(lang, ws, {"axon": gold.AXON, "rust": gold.RUST}[lang][task])
+        try: patch(lang, ws, V.solution(lang, task))
         except ValueError as e: return bad + [f"{lang} {task}: gold patch: {e}"]
         s = score(lang, ws, task)
         if not s["solved"]: bad.append(f"{lang} {task}: the gold patch fails: " + json.dumps(s, ensure_ascii=False)[:2500])
+        if task in V.FORGETFUL.get(lang, {}):  # a solution that forgets the rules must compile and fail
+            ws = os.path.join(d, "f"); make_workspace(lang, ws); patch(lang, ws, V.FORGETFUL[lang][task])
+            s = score(lang, ws, task)
+            if s["solved"] or "build" in s: bad.append(f"{lang} {task}: a solution that ignores the rules: " + json.dumps(s, ensure_ascii=False)[:1500])
+            elif lang.endswith("-rules") and "invariant" not in str(s) and "CRASH" not in str(s): bad.append(f"{lang} {task}: the broken rule is not reported: " + str(s)[:1500])
     return bad
 
 
 def cmd_selftest(a):
-    if not shutil.which("cargo"): a.langs = "axon"  # said in the summary
-    jobs = [(l, t) for t in a.tasks.split(",") for l in a.langs.split(",")]
+    if not shutil.which("cargo"): a.langs = ",".join(l for l in a.langs.split(",") if is_axon(l))  # said in the summary
+    jobs = [(l, t) for t in a.tasks.split(",") for l in a.langs.split(",") if l not in V.VARIANTS or t in V.TASKS]
     with cf.ProcessPoolExecutor(a.jobs) as ex: bad = [b for r in ex.map(self_job, jobs) for b in r]
     for text, want in TIDY:
         got = [" ".join(x for x in m.groups() if x) for m in ACTION.finditer(tidy(text))]
@@ -412,7 +423,7 @@ if __name__ == "__main__":
         if c == "run": p.add_argument("model")
         if c == "report": p.add_argument("out")
         if c == "run": p.add_argument("--out", required=True)
-        p.add_argument("--langs", default="axon,rust"); p.add_argument("--tools", default="off,on")
+        p.add_argument("--langs", default="axon,rust" + ("," + ",".join(V.VARIANTS) if c == "selftest" else "")); p.add_argument("--tools", default="off,on")
         p.add_argument("--tasks", default=",".join(T.TASKS)); p.add_argument("--jobs", type=int, default=6)
         p.add_argument("--repeat", type=int, default=1); p.add_argument("--turns", type=int, default=25)
         p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=32000)  # thinking counts: 8000 left some models no room to answer
