@@ -143,10 +143,10 @@
    },
    "bad_opt": {
     "hint": null,
-    "line": null,
-    "obligation": null,
-    "reason": "unsupported parameter type ('Adt', 'Opt', ())",
-    "status": "unbounded"
+    "line": 157,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
    },
    "bad_rev_len": {
     "hint": null,
@@ -182,6 +182,20 @@
     "obligation": null,
     "reason": "solver timeout on an ensures",
     "status": "unbounded"
+   },
+   "best_wrong": {
+    "hint": null,
+    "line": 496,
+    "obligation": "ensures: (not (= result (None)))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "case_index": {
+    "hint": null,
+    "line": 481,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
+    "reason": null,
+    "status": "refuted"
    },
    "cat3": {
     "hint": null,
@@ -267,6 +281,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "element_min": {
+    "hint": null,
+    "line": 505,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
    "first": {
     "hint": null,
     "line": 86,
@@ -334,7 +355,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "max_char": {
@@ -358,11 +379,25 @@
     "reason": "relies on unproved mutual_a",
     "status": "unbounded"
    },
+   "name_clash": {
+    "hint": null,
+    "line": 491,
+    "obligation": "ensures: (match (Some 5) (case (Some v) (or (not (= k v)) (= result 1))) (case (None) true))",
+    "reason": null,
+    "status": "refuted"
+   },
    "nan_list2": {
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
+    "status": "unbounded"
+   },
+   "nested_zero": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "nil_len_wrong": {
@@ -430,8 +465,8 @@
    },
    "tail_sum": {
     "hint": null,
-    "line": 208,
-    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "line": 207,
+    "obligation": "ensures: (= result 0)",
     "reason": null,
     "status": "refuted"
    },
@@ -442,10 +477,24 @@
     "reason": null,
     "status": "refuted"
    },
+   "tuple_rem": {
+    "hint": null,
+    "line": 475,
+    "obligation": "ensures: (>= (field result _1) 0)",
+    "reason": null,
+    "status": "refuted"
+   },
    "u64_add_wrap": {
     "hint": null,
     "line": 136,
     "obligation": "ensures: (>= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "unread_index": {
+    "hint": null,
+    "line": 486,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
     "reason": null,
     "status": "refuted"
    },
@@ -628,10 +677,10 @@
    },
    "bad_opt": {
     "hint": null,
-    "line": null,
-    "obligation": null,
-    "reason": "unsupported parameter type ('Adt', 'Opt', ())",
-    "status": "unbounded"
+    "line": 157,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
    },
    "bad_rev_len": {
     "hint": null,
@@ -667,6 +716,20 @@
     "obligation": null,
     "reason": "solver timeout on an ensures",
     "status": "unbounded"
+   },
+   "best_wrong": {
+    "hint": null,
+    "line": 496,
+    "obligation": "ensures: (not (= result (None)))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "case_index": {
+    "hint": null,
+    "line": 481,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
+    "reason": null,
+    "status": "refuted"
    },
    "cat3": {
     "hint": null,
@@ -752,6 +815,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "element_min": {
+    "hint": null,
+    "line": 505,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
    "first": {
     "hint": null,
     "line": 86,
@@ -819,7 +889,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "max_char": {
@@ -843,11 +913,25 @@
     "reason": "relies on unproved mutual_a",
     "status": "unbounded"
    },
+   "name_clash": {
+    "hint": null,
+    "line": 491,
+    "obligation": "ensures: (match (Some 5) (case (Some v) (or (not (= k v)) (= result 1))) (case (None) true))",
+    "reason": null,
+    "status": "refuted"
+   },
    "nan_list2": {
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
+    "status": "unbounded"
+   },
+   "nested_zero": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "nil_len_wrong": {
@@ -915,8 +999,8 @@
    },
    "tail_sum": {
     "hint": null,
-    "line": 208,
-    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "line": 207,
+    "obligation": "ensures: (= result 0)",
     "reason": null,
     "status": "refuted"
    },
@@ -927,10 +1011,24 @@
     "reason": null,
     "status": "refuted"
    },
+   "tuple_rem": {
+    "hint": null,
+    "line": 475,
+    "obligation": "ensures: (>= (field result _1) 0)",
+    "reason": null,
+    "status": "refuted"
+   },
    "u64_add_wrap": {
     "hint": null,
     "line": 136,
     "obligation": "ensures: (>= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "unread_index": {
+    "hint": null,
+    "line": 486,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
     "reason": null,
     "status": "refuted"
    },
@@ -1113,10 +1211,10 @@
    },
    "bad_opt": {
     "hint": null,
-    "line": null,
-    "obligation": null,
-    "reason": "unsupported parameter type ('Adt', 'Opt', ())",
-    "status": "unbounded"
+    "line": 157,
+    "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
    },
    "bad_rev_len": {
     "hint": null,
@@ -1152,6 +1250,20 @@
     "obligation": null,
     "reason": "solver timeout on an ensures",
     "status": "unbounded"
+   },
+   "best_wrong": {
+    "hint": null,
+    "line": 496,
+    "obligation": "ensures: (not (= result (None)))",
+    "reason": null,
+    "status": "refuted"
+   },
+   "case_index": {
+    "hint": null,
+    "line": 481,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
+    "reason": null,
+    "status": "refuted"
    },
    "cat3": {
     "hint": null,
@@ -1237,6 +1349,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "element_min": {
+    "hint": null,
+    "line": 505,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
    "first": {
     "hint": null,
     "line": 86,
@@ -1304,7 +1423,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "max_char": {
@@ -1328,11 +1447,25 @@
     "reason": "relies on unproved mutual_a",
     "status": "unbounded"
    },
+   "name_clash": {
+    "hint": null,
+    "line": 491,
+    "obligation": "ensures: (match (Some 5) (case (Some v) (or (not (= k v)) (= result 1))) (case (None) true))",
+    "reason": null,
+    "status": "refuted"
+   },
    "nan_list2": {
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "unsupported body expression",
+    "reason": "== on lists of Float",
+    "status": "unbounded"
+   },
+   "nested_zero": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "== on lists of Float",
     "status": "unbounded"
    },
    "nil_len_wrong": {
@@ -1400,8 +1533,8 @@
    },
    "tail_sum": {
     "hint": null,
-    "line": 208,
-    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "line": 207,
+    "obligation": "ensures: (= result 0)",
     "reason": null,
     "status": "refuted"
    },
@@ -1412,10 +1545,24 @@
     "reason": null,
     "status": "refuted"
    },
+   "tuple_rem": {
+    "hint": null,
+    "line": 475,
+    "obligation": "ensures: (>= (field result _1) 0)",
+    "reason": null,
+    "status": "refuted"
+   },
    "u64_add_wrap": {
     "hint": null,
     "line": 136,
     "obligation": "ensures: (>= result a)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "unread_index": {
+    "hint": null,
+    "line": 486,
+    "obligation": "get(xs, i): 0 <= i < len(xs)",
     "reason": null,
     "status": "refuted"
    },

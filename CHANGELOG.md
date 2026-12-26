@@ -4,6 +4,42 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.108: `prove` reads tuples, records, sum types and Option
+
+`prove` stopped at every function that takes or returns one of these ("unsupported return type"), so v0.107 made a kind of function popular that could not be proved. Now
+
+```rust
+fn div_rem(a: Int, b: Int) -> (Int, Int)
+requires b > 0 && a >= 0
+ensures result.0 * b + result.1 == a && result.1 >= 0 && result.1 < b
+{ (a / b, a % b) }
+```
+
+is proved, and so is a caller that relies on it. `match`, fields, constructors, `None` before a loop and values that nothing reads work in bodies and in contracts; a recursion may return any of these types, or
+a list. A counterexample reads like the value: `s = (Rect 1 -1)`. Not covered: a type with a `Float` inside, types that contain themselves (trees), function values.
+
+**A false proof, fixed.** `prove` said that `[[0.0]] == [[-0.0]]` is false; it is true. Lists of Float were left out of the prover for this reason, lists of lists of them were not. v0.67 has the bug too.
+
+**A false refutation, fixed.** `xs[0] <= 9223372036854775807` was refuted with a list that holds 9223372036854775808, which is no Int.
+
+**How the prover is checked.** `tools/prove_data_fuzz.py` (new gate step, 15,000 programs in the full gate) makes random functions over these types, asks the prover, and runs what it calls proved on 400 inputs.
+It can also break the prover on purpose: it notices all seven ways (`--sabotage`). It found 20 false proofs in a draft of this version: with reused names, a variable `v` in the body was taken for the `v` of
+`match ... { Some(v) => ... }` in the contract. After the fix it found none in more than 90,000 functions, of which more than 20,000 were proved, with z3 4.9.0, 4.13.4 and 5.4.1. That is evidence, not a proof of the prover.
+
+| | v0.107 | v0.108 |
+|---|---|---|
+| proved in the completeness suite | 39 of 47 | 47 of 47 |
+| "proved" in the suite of false claims | 1 | 0 |
+| contracts in the older examples: proved | 116 | 122 |
+| the same: refuted, all with a confirmed input | 58 | 60 |
+
+One of the new refutations is a mistake in an example: `norm1` in `examples/surface_more.axs` overflowed for its smallest allowed point. Its `requires` is fixed, so its hash changes.
+
+Also: `mutate` says "NOTHING TESTED" instead of a score of 1.0 when there was nothing to change; `prove` gives its advice about `domain` in the notation of the program; `prove_mutants.py` runs files in parallel
+(100 s instead of 320 s) and looks for another counterexample when the first only hits the recursion limit.
+
+Hashes: only `norm1` changes. Checker, interpreter and Rust output are untouched.
+
 ## v0.107: tuples, and large functions load in seconds
 
 Tuples were the most frequent reason why a program that a model wrote was refused, and deeply nested code could take minutes to load.
