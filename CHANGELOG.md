@@ -4,6 +4,48 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.106: programs as models write them
+
+Of the 102 programs that models wrote in the benchmark rounds, 49 do not pass `check`, most of them because of syntax that other languages have. This version adds what has one clear meaning and
+answers the rest with an error that says what to write.
+
+**Patterns.** `match` takes numbers, strings, truth values, ranges (`1..=9`, `90..`, `..0`), `p | q`, patterns in patterns, guards (`x if x > 3`) and several values
+(`match (a, b) { (0, _) => ... }`, without tuples). New: `if let`, `let Some(x) = o else { return ... }`, `return`, `break` and `continue` in a branch or case of a value, `for i in a..=b`,
+`s[a..b]` and `xs[a..]`, `/=` and `%=`. All of it is translated to the core as it was: a `match` on numbers has the hash of the same chain of `if`s, contracts can use it, and `prove` works
+through it. A `match` must cover every value (`E_NONEXHAUSTIVE` names what is missing, such as "other values of A(_)"), and a case that can never match is an error. `examples/patterns.axs`.
+
+**One answer to one mistake.** A wrong token used to end in up to eight errors, most of them not about the mistake. The parser now goes on where the next item starts, says once that a
+`}` is missing, and every error has a line and a file. In 6,700 examples with one token deleted, doubled or replaced (`tools/check_mistakes.py --n 200`, new gate step `mistakes`):
+
+| | v0.105 | v0.106 |
+|---|---|---|
+| exactly one error | 78.6% | 97.8% |
+| first error at most one line from the mistake | 95.4% | 99.3% |
+
+**Habits.** 87 forms from other languages have a fixed answer in the same tool. Read as the Axon form with one warning per kind: Rust's types, `struct`, `P { a: 1 }`, `Type::Constructor`, `and`,
+`or`, `elif`, `#` comments, functions in functions. Refused with the Axon form in the fix: macros, `as`, `?`, maps, `impl`, `enum`, `x++`, `unwrap`, iterators and others.
+
+Fixed on the way, all of it older than this version:
+
+- **Exponential translation.** What follows a branch that may leave the function was copied into the other branches, so 14 times `if a { if b { return x } }` took 11 s to load (now 0.15 s) and 25 times did not finish.
+  Where more than 8 copies would be made, the branch notes how it ends and the rest comes once.
+- **"unknown variable" in correct programs**: a variable declared in a branch, assigned in a nested one, and read only for a value that nothing needs.
+- **A lost error**: in `v = xs[9]; for ... { if c { continue; } var w = v; }` nothing reads `w`, but the loop still counted as a reader of `v`, so the wrong index was dropped. v0.105 has it
+  too; one of 4,000 random programs found it.
+- **Rust output that did not compile**: a declared `Option` or an empty list in a loop that is never filled, and two variables with one name but different types in two branches.
+- **Crashes and errors without a line**: `0x` without digits, `x²`, a type or constructor in small letters.
+
+Checked: random programs with patterns (`check_programs.py`, 4,000 in the gate and 12,000 others, 61 fixed cases), 510 others compiled to Rust, 130 cut into modules. Programs above 20,000 nodes are left
+out of the Rust check, because `rustc` needs gigabytes for them; the tool says how many.
+
+What it brought: 61 instead of 53 of the 102 programs pass `check`. Three of the eight new ones pass all hidden tests of their task, five have mistakes of their own. Whether models solve more
+tasks with the new syntax was not measured. Tuples are now the most frequent reason for a refusal.
+
+Hashes: none of the 225 programs in the repository that were accepted before changes. The Rust output of all examples is unchanged.
+
+Not covered: a branch that changes several variables is still translated once per variable, so deeply nested ones grow: 3 of the 12,000 random programs took more than a minute to load. `W_WILDCARD` appears only where a whole case stands for constructors.
+A capitalized name in a pattern is always a constructor: `Some(X) => X` is refused now, `let MAX = 5` works as before.
+
 ## v0.105: a program computes what it says
 
 `tools/check_programs.py` (new gate step `programs`) writes random programs that mix everything (expressions, lambdas, `if` and `match` as values and as statements, loops,

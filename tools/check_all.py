@@ -402,6 +402,7 @@ def main(argv):
                       ("names", ["tools/check_names.py"] + (["--rounds", "2", "--cargo", "2"] if a.quick else ["--cargo", "12"])),  # v0.104
                       ("split", ["tools/check_split.py"] + (["--rounds", "2", "--cargo", "4", "--random", "20"] if a.quick else ["--rounds", "6", "--cargo", "40", "--random", "60"])),
                       ("programs", ["tools/check_programs.py"] + ([] if a.quick else ["--n", "4000"])),  # v0.105: a program computes what it says
+                      ("mistakes", ["tools/check_mistakes.py"] + ([] if a.quick else ["--n", "60"])),  # v0.106: a mistake gets one answer that helps
                       ("programs_rust", ["tools/check_programs.py", "--rust", "--n", "15" if a.quick else "60"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)

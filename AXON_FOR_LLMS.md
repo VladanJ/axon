@@ -34,7 +34,7 @@ type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)
 pub fn area(s: Shape) -> Int        // pub: importable by other modules
 ensures result >= 0                 // clauses, one per line, before {
 {
-    match s {                       // every constructor, no `_ =>`
+    match s {                       // every constructor; `_ =>` would hide a later one
         Circle(r) => if r < 0 || r > 1000000 { 0 } else { 3 * r * r },
         Rect(w, h) => if w < 0 || h < 0 || w > 1000000 || h > 1000000 { 0 } else { w * h }
     }
@@ -74,8 +74,18 @@ constraints `Ord` (comparable with `< <= > >=`: Int, Float, U64, Str), `Eq` and 
 let x = e            var y: List<Int> = []        y = y.push(3)      y[0] = 7      y.push(4)
 if c { a } else if d { b } else { e }             // an expression: the last line of a block is its value
 while i < n invariant i >= 0 decreases n - i { ... }   // measure inferred from `i < n` if omitted
-for i in 0..n { ... }      for x in xs { ... }    return e     break     continue
+for i in 0..n { ... }      for i in 1..=n { ... }      for x in xs { ... }    return e     break     continue
+let Some(x) = o else { return 0 }                 if let Some(x) = o { ... } else { ... }
 fail("msg")                print(s)   // needs effects io
+```
+
+**Patterns** (v0.106): the first case that fits counts, and the cases must cover everything.
+
+```rust
+match n { 0 => "zero", 1 | 2 => "few", 3..=9 => "some", x if x < 0 => "negative", _ => "many" }
+match c { "a" | "e" => 1, "0"..="9" => 2, _ => 0 }                  // characters are strings
+match (a, b) { (Some(x), Some(y)) => x + y, (Some(x), None) | (None, Some(x)) => x, (None, None) => 0 }
+match e { Add(Num(0), x) => x, Neg(Neg(x)) => x, _ => e }           // nested; fields by position, no names
 ```
 
 A `while` needs a measure: it is inferred only from a comparison (`i < n` gives `n - i`); any other
@@ -91,19 +101,20 @@ smaller than before; the exiting check is not measured.
 
 No shadowing: a second `let x` in scope is an error; use `var` and assign. Operators: `+ - * / %`
 (`/` and `%` truncate; `div`/`mod` floor), `== != < <= > >=`, `&& || !`, `& | ^ << >> ~`. `+` joins
-strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str). Method style: `x.f(a)` is `f(x, a)`.
+strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str); parts `s[a..b]`, `s[a..=b]`, `s[a..]`, `s[..b]`. Method style: `x.f(a)` is `f(x, a)`.
 Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 
-**Rust habits** (the 6 most common syntax errors, from the benchmark; the first two are accepted with a
-warning since v0.94, the others are errors):
-- `let mut x = ...` is read as `var x = ...`. Write `var`.
-- `_ => ...` as the last arm of a `match` stands for the constructors not listed; `W_WILDCARD` names them.
-  Prefer listing them: a constructor added later would be hidden.
-- Tuples `(Int, Str)` — no tuple types or values; declare a record type.
-- `match` on Int literals (`2 => ...`, `1 | 3 => ...`) — `match` is only for sum types and Bool;
-  use `if/else` chains for integers.
-- `s[0..4]` — no range indexing; use `s.slice(0, 4)`. (`0..n` is valid only as a `for` range.)
-- `format!("{:04}", x)` — no format strings; build strings with `+` and `show(x)`.
+**What Axon does not have:**
+- Tuples: `(Int, Str)` is no type and no value; declare a record. Only `match (a, b) { (p, q) => ... }` looks at several values.
+- Format strings and macros: build strings with `+` and `to_str(x)`: `"n = " + to_str(n)`.
+- Maps and sets: use a list of records, or `List<Bool>` / `List<Int>` indexed by a number.
+- Methods and `impl`: write functions; `p.f(x)` calls `f(p, x)`.
+- `?`, `unwrap`, `Result`: use `match`, `let ... else`, `unwrap_or(o, d)`, or `effects fail`.
+- References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators (`.iter().enumerate()`).
+
+`let mut`, `struct`, `Type::Ctor`, `P { a: 1 }`, `i64`, `String`, `Vec<T>` and `&str` are read as the Axon form with a warning (`W_RUST_SYNTAX`);
+write `var`, `type`, `Ctor`, `P(a: 1)`, `Int`, `Str`, `List<T>`. `_ => ...` in a `match` on constructors gives `W_WILDCARD`: a constructor
+added later would be hidden, so prefer listing them.
 
 Lambdas and function values: `|x| x + 1`, `|acc, x| acc + x`, `|x: Int| x * 2`. A lambda without
 annotations must appear where a function type is expected (the list functions below, a parameter
@@ -159,7 +170,8 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
 | `E_TYPE` | type mismatch | convert explicitly or change the declaration |
 | `E_TYPE_SYNTAX` | bad type, e.g. `Tree` without `<T>` | write `Tree<Int>` |
 | `E_ARITY` | wrong number of arguments or binders | match the signature |
-| `E_NONEXHAUSTIVE` | a `match` misses constructors | add the missing arms |
+| `E_NONEXHAUSTIVE` | a `match` misses constructors or values | add the case that the message names |
+| `E_REDUNDANT_CASE` | a case can never match | remove it or move it up |
 | `E_SHADOW` | a name redeclared | rename, or use `var` + assignment |
 | `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`, `clock`, `random`, `fs`, `net`) | add `effects ...` or remove the effect |
 | `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |

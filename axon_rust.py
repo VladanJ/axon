@@ -842,7 +842,7 @@ class RustGen:
             # ToDo R7: a `?`-carrying value (e.g. Result<?, Int>) was resolved by the checker — the
             # emitter re-derives types on its own and must use the recorded resolution, or the
             # unresolved `?` compiles as `()` (rty), never a crash
-            rec = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(str(x))
+            rec = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(id(e))
             if rec is not None:
                 tv = rec
             mv2 = mv | ({x} if uses(x, e[3]) == 1 else set())
@@ -1184,8 +1184,8 @@ class RustGen:
         env3, bound = dict(env2), []
         for k, (wn, wx) in enumerate(withs):
             c, wt = self.emit(wx, env3, mv_at(k, names + bound))
-            if _vars_of(wt) - set(self.tparams):  # v0.95: a generic result; the checker knows the instance
-                wt = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(str(wn), wt)
+            if _vars_of(wt) - set(self.tparams) or "_" in rty(wt).replace("<", " ").replace(">", " ").split():  # v0.95: a generic result; v0.106: `None`; the checker knows
+                wt = getattr(self.mod, "infer_lets", {}).get(self.cur_fn, {}).get(id(withs[k]), wt)
             env3[wn] = wt; bound.append(wn)
             lines.append(f"let {ident(wn)}: {rty(wt)} = {c};")
         tmps = []

@@ -13,11 +13,34 @@ KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "b
             "test", "requires",
             "ensures", "invariant", "decreases", "domain", "effects", "doc", "true", "false", "forall", "exists",
             "module"}
-OPS = ["??", "..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", ",", ":", ";", "(", ")", "[", "]",
-       "{", "}", "|", "&", "^", "~", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!"]
-CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", ",",
-                  "(", "[", "{", "->", "=>", ":", ".", "|", "..", "&", "^"}
+OPS = ["??", "..=", "..", "==", "!=", "<=", ">=", "&&", "||", "->", "=>", "+=", "-=", "*=", "/=", "%=", ",", "::", ":", ";", "(", ")", "[", "]",
+       "{", "}", "|", "&", "^", "~", ".", "+", "-", "*", "/", "%", "<", ">", "=", "!", "?"]
+CONTINUE_AFTER = {"+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", "/=", "%=", ",",
+                  "(", "[", "{", "->", "=>", ":", ".", "|", "..", "..=", "&", "^"}
 ESC = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+
+# v0.106: what models write from habit (the mistakes that were found in their programs, and their relatives). What has one clear meaning is accepted with a
+# warning; for the rest the error says what to write.
+SAME_TYPE = {"i64": "Int", "f64": "Float", "bool": "Bool", "boolean": "Bool", "String": "Str", "str": "Str", "string": "Str", "Vec": "List"}
+WRONG_TYPE = {**dict.fromkeys(("i32", "u32", "i16", "u16", "i8", "u8", "i128", "usize", "isize", "int", "integer", "long", "number", "Integer", "Number"), "use Int: 64 bits, and an overflow is an error"),
+              "u64": "use Int, or U64 if the arithmetic has to wrap around", "u128": "use Int, or U64 if the arithmetic has to wrap around", "f32": "use Float", "float": "use Float", "double": "use Float", "Double": "use Float",
+              "char": "use Str: a character is a Str of length 1, `s.code()` is its number", "Char": "use Str: a character is a Str of length 1, `s.code()` is its number",
+              "void": "use Unit, or leave the result out", "Array": "use List<T>", "list": "use List<T>", "array": "use List<T>", "Box": "write T alone: a type may contain itself",
+              "Tuple": "declare a record: `type Pair { first: Int, second: Str }`", "tuple": "declare a record: `type Pair { first: Int, second: Str }`",
+              "Result": "declare `effects fail` and call `fail(\"message\")`; or declare `type Answer = Good(value: Int) | Bad(reason: Str)`",
+              **dict.fromkeys(("HashMap", "BTreeMap", "Map", "Dict", "dict"), "there are no maps: use List<Entry> with `type Entry { key: Str, value: Int }`"),
+              **dict.fromkeys(("HashSet", "BTreeSet", "Set"), "there are no sets: use a List and `xs.contains(x)`")}
+NO_MAP = "there are no maps: use a list of records, `[Entry(key: \"a\", value: 1)]` with `type Entry { key: Str, value: Int }`"
+MACROS = {"format": "build it with +: `\"n = \" + to_str(n)`", "println": "write `print(x)`, and `effects io` in the head", "print": "write `print(x)`, and `effects io` in the head", "vec": "write `[a, b]`",
+          "panic": "write `fail(\"message\")`, and `effects fail` in the head", "assert": "write it as `requires`, `ensures` or a `test`", "assert_eq": "write `test name: f(1) == 2`",
+          "unreachable": "write `fail(\"message\")`, and `effects fail` in the head", "todo": "write `??`", "unimplemented": "write `??`", "matches": "write `match x { A => true, _ => false }`"}
+PATHS = {"Vec::new": "write `[]`", "String::new": "write `\"\"`", "String::from": "write the string alone", "Vec::with_capacity": "write `[]`"}
+FOUND = {"in": "write `xs.contains(x)`", "is": "write `==`", "then": "write `if c { a } else { b }`", ":": "a block is written `{ ... }`",
+         **dict.fromkeys(("step", "by"), "`for` counts in ones: `for k in 0..n { let i = k * 2 ... }`, or use `while`")}
+ITEMS = {"enum": "write `type E = A | B(value: Int)`", "impl": "write functions: `fn f(p: P)`; `p.f()` calls it", "trait": "there are no traits: pass a function, `f: Fn(Int) -> Int`", "class": "write `type P { a: Int }` and functions",
+         "use": "write `import name`", "mod": "write `module name`", "from": "write `import name`", **dict.fromkeys(("const", "static", "let", "var"), "write a function without parameters: `fn limit() -> Int { 5 }`"),
+         **dict.fromkeys(("def", "func", "function", "async"), "write `fn name(x: Int) -> Int { ... }`")}
+WORDS = {"True": "write `true`", "False": "write `false`", "null": "write `None`", "nil": "write `None`, or `[]`"}
 
 LEADING = ("&&", "||", "==", "!=", "<=", ">=", "+", "%")  # v0.97: rustfmt puts these first on the next line
 LINES = {}  # id(core node) -> surface line, for diagnostics
@@ -34,6 +57,9 @@ def encloses(a, b):
     return False
 ITEM_LINES = {}  # "fn:NAME" / "test:NAME" / "type:NAME" -> line
 NOTES = []  # warnings about accepted but non-standard spellings (`let mut`)
+DIGITS = "0123456789"
+DIFFERENT = "the alternatives of a pattern must bind the same variables"
+CAPITALS = set()  # names that patterns of this module use as constructors without fields
 INTERNAL = set()  # names of generated loop flags and counters: never shown as "in scope"
 ERRS = []  # every parse error raised in the current translate(), for one-pass multi-error reporting
 
@@ -63,11 +89,16 @@ def _i64_lit(v, line):
 _U64_DEC = re.compile(r"\d[\d_]*u64(?![A-Za-z0-9_])")
 
 
+ITEM_START = re.compile(r"(pub\s+)?(fn|type|test|import|module)\s+\w")
+
+
 def lex(src):
     toks, i, line, depth = [], 0, 1, 0
     while i < len(src):
         c = src[i]
         if c == "\n":
+            if ITEM_START.match(src, i + 1) and toks and toks[-1][0] != "NL" and (depth or toks[-1][1] in CONTINUE_AFTER):  # v0.106: a bracket is not closed
+                depth = 0; toks.append(("NL", "\n", line))
             if depth == 0 and toks and toks[-1][0] != "NL" and not (toks[-1][0] == "OP" and toks[-1][1] in CONTINUE_AFTER):
                 j = i + 1
                 while j < len(src) and src[j] in " \t\r": j += 1
@@ -78,6 +109,11 @@ def lex(src):
         elif c in " \t\r": i += 1
         elif src.startswith("//", i):
             while i < len(src) and src[i] != "\n": i += 1
+        elif c == "#":  # v0.106: `#[derive(Debug)]` and Python comments
+            j = src.find("\n", i); j = len(src) if j < 0 else j
+            if src.startswith("#[", i): note("W_RUST_SYNTAX", line, "an attribute `#[...]` was left out: it has no meaning here", "remove it")
+            else: note("W_RUST_SYNTAX", line, "`# ...` was read as a comment", "write `// ...`")
+            i = j
         elif c in "\"'":
             j, buf = i + 1, []
             while j < len(src) and src[j] != c:
@@ -96,11 +132,12 @@ def lex(src):
                 raise err(f"a character literal holds exactly one character, got {s!r}", line,
                           fix='use "..." for strings')
             toks.append(("STR", s, line)); i = j + 1
-        elif c.isdigit():
+        elif c in DIGITS:
             u64_at = lambda j: src.startswith("u64", j) and not (j + 3 < len(src) and (src[j + 3].isalnum() or src[j + 3] == "_"))
             if src.startswith("0x", i) or src.startswith("0X", i):
                 j = i + 2
                 while j < len(src) and (src[j] in "0123456789abcdefABCDEF" or src[j] == "_"): j += 1
+                if not src[i + 2:j].strip("_"): raise err("a hexadecimal number needs digits", line, fix="write 0x1f")
                 if u64_at(j):
                     toks.append(("NUM", u64_literal(src[i:j], line, "E_SYNTAX"), line)); i = j + 3
                 else:
@@ -109,19 +146,19 @@ def lex(src):
                 toks.append(("NUM", u64_literal(m.group(0)[:-3], line, "E_SYNTAX"), line)); i += len(m.group(0))
             else:
                 j = i
-                while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
+                while j < len(src) and (src[j] in DIGITS or src[j] == "_"): j += 1
                 is_float = False
-                if j < len(src) and src[j] == "." and j + 1 < len(src) and src[j + 1].isdigit():
+                if j < len(src) and src[j] == "." and j + 1 < len(src) and src[j + 1] in DIGITS:
                     is_float = True
                     j += 1
-                    while j < len(src) and (src[j].isdigit() or src[j] == "_"): j += 1
+                    while j < len(src) and (src[j] in DIGITS or src[j] == "_"): j += 1
                 if j < len(src) and src[j] in "eE":
                     k = j + 1
                     if k < len(src) and src[k] in "+-": k += 1
-                    if k < len(src) and src[k].isdigit():
+                    if k < len(src) and src[k] in DIGITS:
                         is_float = True
                         j = k
-                        while j < len(src) and src[j].isdigit(): j += 1
+                        while j < len(src) and src[j] in DIGITS: j += 1
                 val = src[i:j].replace("_", "")
                 if is_float and float(val) in (float("inf"), float("-inf")):
                     raise err(f"float literal {src[i:j]} is out of range (beyond ±1.8e308)", line,
@@ -131,6 +168,7 @@ def lex(src):
             j = i
             while j < len(src) and (src[j].isalnum() or src[j] == "_"): j += 1
             w = src[i:j]
+            if not w.isidentifier(): raise err(f"'{w}' cannot be a name", line, fix="use letters, digits and `_`")
             if "__" in w: raise err(f"identifier '{w}': '__' is reserved for generated names", line)
             toks.append(("KW" if w in KEYWORDS else "ID", w, line)); i = j
         else:
@@ -147,10 +185,37 @@ def lex(src):
 
 # ------------------------------------------------------------------ parser (produces a small surface AST)
 
+class Lost(AxError):
+    """A block runs into the next item: a `}` is missing (v0.106)."""
+
+
 class Parser:
     def __init__(self, src):
         self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
+        self.margin = {i for i, x in enumerate(src.split("\n"), 1) if ITEM_START.match(x)}  # v0.106: lines where an item starts at the left margin
+        self.before = 0  # number of errors before the current item
         self.imported = set()  # ToDo R6: module names imported so far (nullary qualified ctors)
+        self.hoisted, self.noted, self.impls = [], set(), 0  # v0.106: functions declared in functions; notes given; open `impl` blocks
+        self.types = {self.t[i + 1][1] for i, t in enumerate(self.t[:-1]) if t[1] in ("type", "struct", "enum")}
+        for i, t in enumerate(self.t[:-3]):  # and type parameters
+            if t[1] in ("type", "fn") and self.t[i + 2][1] == "<":
+                j = i + 3
+                while self.t[j][1] not in (">", "(", "{") and self.t[j][0] != "EOF": self.types.add(self.t[j][1]); j += 1
+        self.ctors = {"Some", "None"}  # v0.106: the constructors that this module declares; those of another module are written `module.Name`
+        for i, t in enumerate(self.t):
+            if t[:2] not in (("KW", "type"), ("ID", "type")): continue
+            j = i + 1
+            while self.t[j][0] not in ("NL", "EOF") and self.t[j][1] not in ("=", "{"): j += 1
+            if self.t[j][1] == "{": self.ctors.add(self.t[i + 1][1])
+            while self.t[j][1] in ("=", "|"):
+                j += 1
+                while self.t[j][0] == "NL" or self.t[j][1] == "|": j += 1
+                if self.t[j][0] != "ID": break
+                self.ctors.add(self.t[j][1]); j += 1; depth = 0
+                while self.t[j][0] != "EOF" and (depth or self.t[j][1] == "("): depth += {"(": 1, ")": -1}.get(self.t[j][1], 0) if self.t[j][0] == "OP" else 0; j += 1
+                while self.t[j][0] == "NL" and self.t[j + 1][1] == "|": j += 1
+        CAPITALS.clear()
+        self.nmatch = 0  # v0.106: values that a `match` looks at, so far
         self.assumes, self.nholes = [], 0  # v0.94: `assume "..."` of the current item; holes so far
 
     def open_scope(self):
@@ -172,9 +237,41 @@ class Parser:
         if (v is not None and (tk[1] != v or tk[0] not in ("OP", "KW"))) or (kind and tk[0] != kind):
             want = repr(v) if v else kind.lower()
             got = "end of line" if tk[0] == "NL" else repr(tk[1]) if tk[0] != "EOF" else "end of file"
-            raise err(f"expected {want}, found {got}", tk[2])
+            raise err(f"expected {want}, found {got}", tk[2], fix="a variable needs a value: `var n = 0`" if v == "=" and tk[0] == "NL" else self.hint(v))
         self.p += 1
         return tk
+
+    def lost(self, e=None):
+        """The error for a block that has not ended where the next item starts, or None. It is said once, and only if nothing else is wrong in the item:
+        the rest of the file used to be read as statements, with an error on every line."""
+        if isinstance(e, Lost): return e
+        end = self.peek()[0] == "EOF"
+        if not (end and len(ERRS) > self.before or self.peek()[2] in self.margin and self.t[self.p - 1][0] == "NL"): return None
+        if e is not None and ERRS and ERRS[-1] is e: ERRS.pop()  # it is about the next item, not about the mistake
+        line = self.t[self.p - 2][2] if self.p > 1 else self.line()
+        new = Lost("E_SYNTAX", f"a '}}' is missing: what starts on line {self.first} does not end before line {self.line()}", f"line:{line}", fix="every `{` needs a `}`")
+        new.d["line"] = line
+        if len(ERRS) == self.before: ERRS.append(new)
+        return new
+
+    def hint(self, want=None):
+        """What to write instead of the token that does not fit here (v0.106); None if there is nothing to say."""
+        kind, text, _ = self.peek()
+        if kind not in ("ID", "KW", "OP"): return None
+        if text == ":" and want != "{": return None
+        return FOUND.get(text)
+
+    def habit(self, ln, message, fix):
+        """Something from another language whose meaning is clear: it is accepted, with one warning for each kind."""
+        if message not in self.noted: self.noted.add(message); note("W_RUST_SYNTAX", ln, message, fix)
+
+    def path(self, name, ln):
+        """`Color::Red` is `Red`: constructors need no type in front (v0.106)."""
+        self.eat("::"); member = self.eat(kind="ID")[1]
+        if (name in self.types or name == "Option") and member[:1].isupper():
+            self.habit(ln, f"`{name}::{member}` was read as `{member}`", "write constructors without their type")
+            return member
+        raise err(f"'{name}::{member}' has no meaning here", ln, fix=PATHS.get(f"{name}::{member}") or f"a function of a module is called with a dot: `{name}.{member}(...)`")
 
     def nl(self):
         while self.peek()[0] == "NL" or self.at(";"): self.p += 1
@@ -183,7 +280,7 @@ class Parser:
         if self.at("}") or self.peek()[0] == "EOF": return
         if self.t[self.p - 1][1] == "}" and self.t[self.p - 1][0] == "OP": self.nl(); return  # `if c { ... } next`
         if self.peek()[0] != "NL" and not self.at(";"):
-            raise err(f"unexpected {self.peek()[1]!r} (one statement per line, or separate with ';')", self.line())
+            raise err(f"unexpected {self.peek()[1]!r} (one statement per line, or separate with ';')", self.line(), fix=self.hint("{" if self.t[self.p - 1][1] == "else" else None))
         self.nl()
 
     def at_assume(self):
@@ -204,22 +301,25 @@ class Parser:
         items = []
         self.nl()
         while self.peek()[0] != "EOF":
+            if self.at("}") and (self.impls or ERRS): self.impls = max(0, self.impls - 1); self.eat(); self.nl(); continue  # what is left of an item with a mistake
+            self.before, self.first = len(ERRS), self.line()
             try:
                 items.append(self.item()); self.nl()
-            except AxError:
+            except AxError as e:
+                if self.lost(e) and self.peek()[0] != "EOF": continue
                 # skip to the next top-level item, so every item gets a chance to report its error
                 while True:
-                    if self.peek()[0] == "EOF": return items
+                    if self.peek()[0] == "EOF": return items + self.hoisted
                     if self.peek()[0] == "NL" or self.at(";"):
                         nxt = self.peek(1)
                         if nxt[0] == "EOF" or (nxt[0] in ("OP", "KW") and nxt[1] in
                                                ("module", "type", "fn", "test")) \
-                                or (nxt[0] == "ID" and nxt[1] in ("import", "pub")) \
+                                or (nxt[0] == "ID" and nxt[1] in ("import", "pub", *ITEMS)) \
                                 or (nxt[:2] == ("ID", "assume") and self.peek(2)[0] == "STR"):
                             self.p += 1
                             break
                     self.p += 1
-        return items
+        return items + self.hoisted
 
     def item(self):
         ln = self.line()
@@ -233,9 +333,9 @@ class Parser:
             return ("import", name, ln)
         if self.at_assume():
             self.eat(); return ("assume", self.eat(kind="STR")[1], ln)
-        if self.peek()[:2] == ("ID", "pub") and self.t[self.p + 1][1] == "type":
+        if self.peek()[:2] == ("ID", "pub") and self.t[self.p + 1][1] in ("type", "struct", "enum", "const"):
             self.p += 1  # v0.97: types can always be imported; `pub type` is what Rust writers add
-        if self.at("type"): return self.type_decl()
+        if self.at("type") or self.peek()[:2] == ("ID", "struct") and self.peek(1)[0] == "ID": return self.type_decl()
         if self.at("fn") or (self.peek()[0] == "ID" and self.peek()[1] == "pub"):
             return self.fn_decl()
         if self.at("test"):
@@ -253,12 +353,19 @@ class Parser:
             if self.at("{"):
                 self.assumes = []
                 return ("test", name, self.block(), ln, code, trace)
-            self.eat(":"); return ("test", name, [("expr", self.expr(), ln)], ln, code, trace)
-        raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln)
+            self.eat(":"); return ("test", name, put([], ("expr", self.expr(), ln)), ln, code, trace)
+        if self.peek()[:2] == ("ID", "impl"): self.impls += 1
+        raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln, fix=ITEMS.get(self.peek()[1]))
+
+    def capital(self, what, name, ln):
+        if not name[:1].isupper():
+            big = re.sub(r"_+(.)", lambda m: m[1].upper(), name.strip("_")); big = big[:1].upper() + big[1:]
+            raise err(f"the name of a {what} starts with a capital letter, not '{name}'", ln, code="E_FORM", fix=f"write `{big}`" if big[:1].isupper() else None)
 
     def type_decl(self):
-        ln = self.eat("type")[2]
-        name = self.eat(kind="ID")[1]
+        struct = self.eat()[1] == "struct"; ln = self.t[self.p - 1][2]
+        name = self.eat(kind="ID")[1]; self.capital("type", name, ln)
+        if struct: self.habit(ln, "`struct` was read as `type`", f"write `type {name} {{ ... }}`")
         tparams = []
         if self.at("<"):  # v0.66: type Tree<T> = ...
             self.eat("<")
@@ -272,13 +379,19 @@ class Parser:
             self.eat("}")
             return ("type", name, [(name, fields)], ln, tparams)
         self.eat("=")
+        if self.at("{"):  # v0.106: type P = { a: Int }
+            self.habit(ln, "`type P = { ... }` was read as `type P { ... }`", f"write `type {name} {{ ... }}`")
+            self.eat("{"); self.nl(); fields = self.fields("}"); self.eat("}")
+            return ("type", name, [(name, fields)], ln, tparams)
         ctors = []
+        if self.at("|"): self.eat()
         while True:
             self.nl()
-            c = self.eat(kind="ID")[1]
+            cln = self.line(); c = self.eat(kind="ID")[1]; self.capital("constructor", c, cln)
             fields = []
             if self.at("("): self.eat("("); fields = self.fields(")"); self.eat(")")
             ctors.append((c, fields))
+            if self.peek()[0] == "NL" and self.at("|", 1): self.p += 1  # v0.106: `| B` on the next line
             if not self.at("|"): break
             self.eat("|")
         return ("type", name, ctors, ln, tparams)
@@ -286,14 +399,28 @@ class Parser:
     def fields(self, close):
         out = []
         while not self.at(close):
-            n = self.eat(kind="ID")[1]; self.eat(":"); out.append((n, self.typ()))
+            if self.peek()[:2] == ("ID", "pub") and self.peek(1)[0] == "ID": self.eat()
+            n = self.eat(kind="ID")
+            if not self.at(":") and close == ")": raise err("a field needs a name", n[2], fix=f"write `value: {n[1]}`")
+            self.eat(":"); out.append((n[1], self.typ()))
             self.nl()
             if self.at(","): self.eat(","); self.nl()
         return out
 
     def typ(self):
-        if self.at("("): raise self.no_tuples("types", self.line())
+        ln = self.line()
+        if self.at("(") and self.at(")", 1):
+            self.eat(); self.eat(); self.habit(ln, "the type `()` was read as `Unit`", "write `Unit`, or leave out `-> ()`"); return Sym("Unit")
+        if self.at("("): raise self.no_tuples("types", ln)
+        if self.at("&"):
+            self.eat()
+            if self.peek()[:2] == ("ID", "mut"): raise err("there are no mutable references", ln, fix="take the value and return the new one; the caller writes `xs = f(xs)`")
+            self.habit(ln, "`&` was left out of a type: there are no references", "write the type alone"); return self.typ()
+        if self.at("["):
+            self.eat(); t = self.typ(); self.eat("]"); self.habit(ln, "the type `[T]` was read as `List<T>`", "write `List<T>`"); return [Sym("List"), t]
         name = self.eat(kind="ID")[1]
+        if name in SAME_TYPE and name not in self.types:
+            self.habit(ln, f"the type `{name}` was read as `{SAME_TYPE[name]}`", f"write `{SAME_TYPE[name]}`"); name = SAME_TYPE[name]
         if name == "Fn" and self.at("("):  # ToDo P1-4 part 2: Fn(Int, Int) -> Int
             self.eat("(")
             ps = []
@@ -334,11 +461,16 @@ class Parser:
         self.eat("(")
         params = []
         while not self.at(")"):
-            pn = self.eat(kind="ID")[1]; self.eat(":"); params.append((pn, self.typ()))
+            pn = self.eat(kind="ID")[1]
+            if not self.at(":") and pn in ("mut", "self"):
+                raise err("a parameter cannot change" if pn == "mut" else "there are no methods", ln, fix="copy it first: `var ys = xs`" if pn == "mut" else
+                          "give the parameter a name and a type: `fn f(p: P)`; `p.f()` calls it")
+            self.eat(":"); params.append((pn, self.typ()))
             if self.at(","): self.eat(",")
         self.eat(")")
         ret = Sym("Unit")
-        if self.at("->"): self.eat("->"); ret = self.typ()
+        if self.at(":"): self.habit(ln, "`fn f(...): T` was read as `fn f(...) -> T`", "write `->` before the type of the result"); self.eat(); ret = self.typ()
+        elif self.at("->"): self.eat("->"); ret = self.typ()
         clauses = {"requires": [], "ensures": [], "effects": [], "domain": [], "doc": None}
         self.nl()
         while not self.at("{"):
@@ -378,21 +510,29 @@ class Parser:
     # ---- statements
     def block(self, decls=()):
         """Parse { ... } as a new scope; `decls` are (kind, name, line) declared at the top of that scope."""
+        if self.peek()[0] == "NL" and self.at("{", 1): self.p += 1  # v0.106: the brace on a line of its own
         self.eat("{"); self.nl()
         b = self.open_scope()
         for d in decls: self.decl(*d)
         stmts = []
         while not self.at("}"):
+            if self.lost(): raise self.lost()
             if self.peek()[0] == "EOF":
                 raise err("expected '}', found end of file", self.line())
+            start = self.p
             try:
                 if self.at_assume(): self.assume()  # hoisted to the function: it has no runtime effect
-                else: stmts.append(self.stmt())
+                else: put(stmts, self.stmt())
                 self.end_stmt()
-            except AxError:
+            except AxError as e:
+                if self.lost(e): raise self.lost(e)
                 # skip to the next statement, so every statement gets a chance to report its error
-                while self.peek()[0] not in ("NL", "EOF") and not self.at("}") and not self.at(";"):
-                    self.p += 1
+                # (v0.106: also past the braces that this statement has opened; their rest used to be read as statements, with errors that nobody made)
+                depth = sum((t[1] == "{") - (t[1] == "}") for t in self.t[start:self.p] if t[0] == "OP")
+                while self.peek()[0] != "EOF" and (depth > 0 or self.peek()[0] != "NL" and not self.at("}") and not self.at(";")):
+                    depth += self.at("{") - self.at("}"); self.p += 1
+                    if self.lost(): raise self.lost()
+                    if self.peek()[0] == "NL" and (self.at("else", 1) or self.peek(1)[:2] == ("ID", "elif")): self.p += 1  # a branch of the same statement
                 if self.peek()[0] == "EOF" or self.at("}"):
                     break
                 self.nl()
@@ -404,6 +544,16 @@ class Parser:
         ln = self.line()
         if self.at("let") or self.at("var"):
             kind = self.eat()[1]
+            if kind == "let" and self.peek()[0] == "ID" and self.peek()[1][:1].isupper() and (self.peek(1)[1] not in ("=", ":") or self.peek()[1] in self.ctors):
+                # v0.106: let Some(x) = e else { return ... }; but `let MAX = 5` is a variable
+                pat = self.pattern(); self.eat("="); val = self.expr()
+                for x in bound(pat, []): self.decl("arm", x, ln); self.decl("let", x, ln)
+                if not self.at("else"):
+                    raise err("this pattern may not match", ln, code="E_NONEXHAUSTIVE", fix="add what to do then: `let Some(x) = e else { return ... }`, or use `match`")
+                self.eat(); other = self.block()
+                if not terminates(other) and not (other and other[-1][0] == "expr" and other[-1][1][:2] == ("call", "fail")):
+                    raise err("the `else` of this `let` must leave the block", ln, code="E_FORM", fix="end it with return, break, continue or fail(...)")
+                return ("letelse", self.compile([val], [([pat], None, [], ln), ([WILD], None, other, ln)], ln, quiet=True), ln)
             if self.at("("): raise self.no_tuples("patterns", ln)
             name = self.eat(kind="ID")[1]
             if kind == "let" and name == "mut" and self.peek()[0] == "ID":  # v0.94: the Rust habit
@@ -414,6 +564,11 @@ class Parser:
             self.eat("=")
             self.decl(kind, name, ln)
             return (kind, name, ty, self.expr(), ln)
+        if self.at("fn") and self.peek(1)[0] == "ID":  # v0.106: a function that is declared where it is used
+            keep = self.assumes; f = self.fn_decl(); self.assumes = keep
+            f[4]["inner"] = True; self.hoisted.append(f)
+            self.habit(ln, "a function inside a function was moved out of it", "declare it at the top level")
+            return None
         if self.at("break") or self.at("continue"):
             return (self.eat()[1], ln)
         if self.at("return"):
@@ -421,6 +576,7 @@ class Parser:
             if self.at("}") or self.peek()[0] == "NL": return ("return", ("unit", ln), ln)
             return ("return", self.expr(), ln)
         if self.at("while"):
+            if self.at("let", 1): raise err("there is no `while let`", ln, fix="write `while xs.len() > 0 { let x = xs.last(); xs = xs.pop(); ... }`")
             self.eat(); cond = self.expr()
             inv, dec = [], None
             self.nl()
@@ -430,19 +586,26 @@ class Parser:
                 self.nl()
             return ("while", cond, inv, dec, self.block(), ln)
         if self.at("for"):
-            self.eat(); var = self.eat(kind="ID")[1]; self.eat("in")
+            self.eat()
+            if self.at("("): raise err("`for` has one variable", ln, fix="write `for i in 0..xs.len() { let x = xs[i] ... }`")
+            var = self.eat(kind="ID")[1]; self.eat("in")
             a = self.expr()
             b = None
             if self.at(".."): self.eat(".."); b = self.expr()
+            elif self.at("..="): self.eat("..="); b = after(self.expr(), ln)  # v0.106
             inv = []
             self.nl()
             while self.at("invariant"): self.eat(); inv.append(self.expr()); self.nl()
             return ("for", var, a, b, inv, self.block(decls=[("for", var, ln)]), ln)
         e = self.expr()
-        if self.at("=") or self.at("+=") or self.at("-=") or self.at("*="):
+        if any(self.at(op) for op in ("=", "+=", "-=", "*=", "/=", "%=")):
             op = self.eat()[1]
-            rhs = self.expr()
+            rhs = self.expr(); before = []
+            if op != "=" and rhs[0] in ("if", "match", "block"):  # v0.106: `n += match m { 2 => 28, _ => return 0 }`
+                t = self.tmp(); before = [("let", t, None, rhs, ln)]; rhs = ("name", t, ln)
             if op != "=": rhs = ("bin", op[0], e, rhs, ln)
+            if before and (e[0] == "name" or e[0] == "index" and e[1][0] == "name"):
+                return ("seq", [*before, ("assign", e[1], rhs, ln) if e[0] == "name" else ("iassign", e[1][1], e[2], rhs, ln)], ln)
             if e[0] == "name": return ("assign", e[1], rhs, ln)
             if e[0] == "index" and e[1][0] == "name":
                 return ("iassign", e[1][1], e[2], rhs, ln)
@@ -455,7 +618,10 @@ class Parser:
     def expr(self):
         if self.at("forall") or self.at("exists"):
             ln = self.line(); q = self.eat()[1]; v = self.eat(kind="ID")[1]; self.eat("in")
-            a = self.binary(0); self.eat(".."); b = self.binary(0); self.eat(":")
+            a = self.binary(0)
+            if self.at("..="): self.eat(); b = after(self.binary(0), ln)
+            else: self.eat(".."); b = self.binary(0)
+            self.eat(":")
             self.open_scope(); self.decl("quant", v, ln)
             body = self.expr()
             self.close_scope()
@@ -469,8 +635,10 @@ class Parser:
     def binary(self, lvl):
         if lvl == len(self.PREC): return self.unary()
         lhs = self.binary(lvl + 1)
-        while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl]:
+        while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl] or lvl < 2 and self.peek()[:2] == ("ID", ("or", "and")[lvl]):
+            word = self.peek()[0] == "ID"
             op, ln = self.eat()[1], self.line()
+            if word: self.habit(ln, f"`{op}` was read as `{self.PREC[lvl][0]}`", f"write `{self.PREC[lvl][0]}`"); op = self.PREC[lvl][0]
             rhs = self.binary(lvl + 1)
             if lvl == 2 and lhs[0] == "bin" and lhs[1] in self.PREC[2] and not isinstance(lhs[1], Paren):
                 raise err(f"comparisons don't chain: write (a {lhs[1]} b) && (b {op} c)", ln)
@@ -484,6 +652,10 @@ class Parser:
             if self.peek()[0] == "NUM": return self.postfix(("num", _i64_lit(-self.eat()[1], ln), ln))
             return ("neg", self.unary(), ln)
         if self.at("!"): self.eat(); return ("not", self.unary(), ln)
+        if self.at("&"):  # v0.106: `f(&xs)`; a value is never changed through a reference, so the value itself means the same
+            self.eat()
+            if self.peek()[:2] == ("ID", "mut"): raise err("there are no mutable references", ln, fix="pass the value and use the result: `xs = f(xs)`")
+            self.habit(ln, "`&x` was read as `x`: there are no references", "write the value alone"); return self.unary()
         if self.at("~"): self.eat(); return ("bitnot", self.unary(), ln)
         return self.postfix(self.primary())
 
@@ -511,11 +683,263 @@ class Parser:
                 else:
                     e = ("field", e, m, ln)
             elif self.at("["):
-                self.eat("["); i = self.expr(); self.eat("]"); e = ("index", e, i, ln)
+                self.eat("[")
+                i = ("num", 0, ln) if self.at("..") or self.at("..=") else self.expr()
+                if self.at("..") or self.at("..="): e = self.slice(e, i, ln)  # v0.106
+                else: e = ("index", e, i, ln)
+                self.eat("]")
             elif self.at("("):  # ToDo P1-4 part 2: calling a computed function value, f(1)(2)
                 e = ("callv", e, self.args(), ln)
+            elif self.at("?"):
+                passes_on = self.peek(1)[0] in ("NL", "EOF") or self.peek(1)[1] in (";", ")", ",", "}", ".", "]", "+", "*", "/")
+                raise err("there is no operator `?`", ln, fix="an error goes to the caller by itself: write `f(x)`, and `effects fail` in the head of this function. For an Option: `let Some(x) = o else { return None }`"
+                          if passes_on else "write `if c { a } else { b }`")
+            elif self.peek()[:2] == ("ID", "as") and self.peek(1)[0] == "ID":
+                to = self.peek(1)[1]
+                raise err("there is no `as`", ln, fix="write `to_float(x)`" if to in ("f64", "f32", "Float") else "write `to_u64(x)`" if to in ("u64", "U64") else
+                          "leave it out: every integer is an Int. A U64 needs `to_int(x)`" if to in SAME_TYPE or to in WRONG_TYPE or to == "Int" else "convert with a function: `to_float`, `to_u64`, `to_int`, `to_str`")
             else:
                 return e
+
+    def tmp(self):
+        """A name for a value that a `match` or a slice needs more than once."""
+        self.nmatch += 1
+        INTERNAL.add(f"match_t{self.nmatch}x")
+        return f"match_t{self.nmatch}x"
+
+    def slice(self, e, lo, ln):
+        """xs[a..b], xs[a..=b], xs[a..], xs[..b]: xs.slice(a, b)."""
+        upto = self.eat()[1]
+        call = lambda e, hi: ("call", Builtin("slice"), [(None, e), (None, lo), (None, hi)], ln)
+        if not self.at("]"): hi = self.expr(); return call(e, after(hi, ln) if upto == "..=" else hi)
+        size = lambda e: ("call", Builtin("len"), [(None, e)], ln)
+        if e[0] == "name": return call(e, size(e))
+        t = self.tmp(); return ("block", [("let", t, None, e, ln), ("expr", call(("name", t, ln), size(("name", t, ln))), ln)], ln)
+
+    # ---- patterns of `match` (v0.106)
+    def literal(self):
+        """A number, string or truth value in a pattern; None where there is none."""
+        tk = self.peek(); ln = tk[2]
+        if self.at("-") and self.peek(1)[0] == "NUM": self.eat(); return ("num", _i64_lit(-self.eat()[1], ln), ln)
+        if tk[0] == "NUM": self.eat(); return ("num", _i64_lit(tk[1], ln), ln)
+        if tk[0] == "STR": self.eat(); return ("str", tk[1], ln)
+        if self.at("true") or self.at("false"): self.eat(); return ("bool", tk[1] == "true", ln)
+        return None
+
+    def pattern(self):
+        """("wild",) | ("var", x) | ("test", [(lo, hi, inclusive)...]) | ("ctor", C, [pattern...]) | ("or", [pattern...]); a literal is a range of one value."""
+        ln = self.line()
+        if self.at("|"): self.eat()
+        alts = [self.pattern1()]
+        while self.at("|"): self.eat(); alts.append(self.pattern1())
+        if any(sorted(bound(p, [])) != sorted(bound(alts[0], [])) for p in alts):
+            raise err(DIFFERENT, ln, code="E_FORM", fix="write a case for each of them")
+        if len(alts) == 1: return alts[0]
+        if any(p[0] != "test" for p in alts): return ("or", alts)
+        tests = [t for p in alts for t in p[1]]
+        return WILD if complete(tests) else ("test", tests)
+
+    def pattern1(self):
+        tk = self.peek(); ln = tk[2]
+        lo = self.literal()
+        if self.at("..") or self.at("..="):
+            incl = self.eat()[1] == "..="; hi = self.literal()
+            if lo is None and hi is None or incl and hi is None: raise err("a range in a pattern needs a number or a string", ln, fix="write 1..=9, 10.. or ..0")
+            if lo and hi and (type(lo[1]) is not type(hi[1]) or lo[0] == "bool"): raise err("the ends of a range must have the same type", ln, code="E_TYPE")
+            if lo and hi and not (lo[1] < hi[1] or incl and lo[1] == hi[1]): raise err("this range is empty", ln, code="E_REDUNDANT_CASE", fix="write the smaller end first; `a..b` leaves out b, `a..=b` includes it")
+            return WILD if complete([(lo, hi, incl)]) else ("test", [(lo, hi, incl)])
+        if lo is not None: return ("test", [(lo, lo, True)])
+        if self.at("("):
+            self.eat(); p = self.pattern()
+            if self.at(","): raise self.no_tuples("patterns", ln)
+            self.eat(")"); return p
+        if self.at("["): raise err("Axon has no list patterns", ln, fix="match on `xs.len()` and read `xs[0]`")
+        if self.at("&"): self.eat(); self.habit(ln, "`&x` was read as `x`: there are no references", "write the value alone"); return self.pattern1()
+        if self.at("*"): raise err("there are no references", ln, fix="write `x` for `*x`")
+        name = self.eat(kind="ID")[1]
+        if self.at("::"): name = self.path(name, ln)
+        if name == "_": return WILD
+        if self.at("."): self.eat(); name = f"{name}.{self.eat(kind='ID')[1]}"  # ToDo R6: a qualified pattern ctor: `mod.Ctor(x) => ...`
+        elif not name[:1].isupper():
+            if self.at("("): raise err(f"'{name}' is no constructor: they start with a capital letter", ln)
+            return ("var", name)
+        subs = []
+        if self.at("{"): raise err("a pattern lists the fields in their order, without names", ln, fix=f"write {name}(a, b)")
+        if self.at("("):
+            self.eat("(")
+            while not self.at(")"):
+                if self.peek()[0] == "ID" and self.at(":", 1): raise err("a pattern lists the fields in their order, without names", ln, fix=f"write {name}(a, b)")
+                subs.append(self.pattern()); c = subs[-1]
+                if c[0] == "ctor" and not c[2] and c[1] in CAPITALS:
+                    raise err(f"'{c[1]}' is not a constructor of this module", ln, code="E_TYPE", fix=_suggest(c[1], list(self.ctors)) or "start the name of a variable with a small letter")
+                if self.at(","): self.eat(",")
+            self.eat(")")
+        if not subs and name not in self.ctors and "." not in name: CAPITALS.add(name)
+        return ("ctor", name, subs)
+
+    def match(self):
+        ln = self.eat("match")[2]
+        values, several = self.values(), False
+        if len(values) > 1: several = True
+        self.eat("{"); self.nl()
+        rows, blocks = [], []
+        while not self.at("}"):
+            aln = self.line()
+            others = []  # (A, _) | (_, A) => ...
+            if several and self.at("("):
+                while True:
+                    self.eat("("); pats = [self.pattern()]
+                    while self.at(","): self.eat(); pats.append(self.pattern())
+                    self.eat(")")
+                    if len(pats) != len(values): raise err(f"this `match` looks at {len(values)} values, the pattern has {len(pats)}", aln, code="E_ARITY")
+                    others.append(pats)
+                    if not self.at("|"): break
+                    self.eat("|"); self.nl()
+                pats = others.pop(0); same = lambda ps: {x for p in ps for x in bound(p, [])}
+                if any(same(o) != same(pats) for o in others): raise err(DIFFERENT, aln, code="E_FORM", fix="write a case for each of them")
+            else:
+                pats = [self.pattern()]
+                if several:
+                    if pats[0] != WILD: raise err(f"this `match` looks at {len(values)} values", aln, fix=f"write ({', '.join('_' * len(values))}) => ... or _ => ...")
+                    pats = [WILD] * len(values)
+            names = [x for p in pats for x in bound(p, [])]
+            for x in names:
+                if names.count(x) > 1: raise err(f"the pattern binds '{x}' twice", aln, code="E_SHADOW", fix="use two names and compare them in a guard: `(a, b) if a == b`")
+            blocks.append(self.open_scope())
+            for x in names: self.decl("arm", x, aln)
+            guard = None
+            if self.at("if"): self.eat(); guard = self.expr()
+            self.eat("=>")
+            body = self.block() if self.at("{") else put([], self.stmt())
+            self.close_scope()
+            rows.append((pats, guard, body, aln, *others))
+            self.nl()
+            if self.at(","): self.eat(","); self.nl()
+        self.eat("}")
+        one = [r[0][0] for r in rows]
+        if not several and (not rows or any(p[0] == "ctor" for p in one)) and all(r[1] is None for r in rows) and all(
+                p == WILD or p[0] == "ctor" and all(q[0] in ("var", "wild") for q in p[2]) for p in one):  # the core has this form
+            return ("match", values[0], [("_", [], b, n) if p[0] == "wild" else (p[1], [q[1] if q[0] == "var" else "_" for q in p[2]], b, n)
+                                         for ([p], _, b, n, *_) in rows], ln)
+        for (pats, _, _, aln, *_), blk in zip(rows, blocks):
+            for p in pats:
+                for x in bound(p, []): self.decl("let", x, aln, blk)
+        return self.compile(values, rows, ln)
+
+    def values(self):
+        """What a `match` looks at: `match e {`, or `match (a, b) {`, which needs no tuple."""
+        depth, k, comma = 0, 0, False
+        while self.at("("):
+            t = self.peek(k)
+            if t[0] == "EOF": break
+            if t[0] == "OP" and t[1] in "([{": depth += 1
+            if t[0] == "OP" and t[1] in ")]}": depth -= 1
+            comma = comma or depth == 1 and t[:2] == ("OP", ",")
+            k += 1
+            if depth == 0: break
+        if not comma or not self.at("{", k): return [self.expr()]
+        self.eat("("); out = [self.expr()]
+        while self.at(","):
+            self.eat()
+            if not self.at(")"): out.append(self.expr())
+        self.eat(")")
+        return out
+
+    def compile(self, values, rows, ln, quiet=False):
+        """A `match` with any patterns, as the `if`s and simple `match`es that the core has. Rows are tried from top to bottom, the patterns of a row from left
+        to right; a value is computed once and a row that nothing reaches is an error. `quiet`: no warning about the constructors that `_` stands for."""
+        first, used, size, before, occs = rows[0][0], set(), [0, 0], [], []
+        if all(p[0] in ("wild", "var") for p in first) and rows[0][1] is None:
+            raise err("the first case always matches", rows[0][3], code="E_REDUNDANT_CASE", fix="remove the `match`, or put the special cases first")
+        for i, v in enumerate(values):
+            constant = named(v) and v[1].rpartition(".")[2][:1].isupper()  # `None` alone does not tell its type: a variable does
+            if not constant and (v[0] in ("name", "num", "str", "bool") or len(values) == 1 and first[0][0] == "ctor" and not any(r[0][0][0] == "var" for r in rows)): occs.append(v)
+            else:
+                t = self.tmp(); before.append(("let", t, None, v, ln)); occs.append(("name", t, ln))
+
+        def swap(row, col, new, binds=()): return (row[0][:col] + new + row[0][col + 1:], row[1] + list(binds), row[2])
+        def flat(rows, col):  # an alternative with constructors becomes a row of its own
+            for row in rows:
+                p = row[0][col]
+                if p[0] == "or":
+                    for q in p[1]: yield from flat([swap(row, col, [q])], col)
+                else: yield row
+
+        class Many(Exception): pass
+        def nodes(x): return 1 + sum(map(nodes, x)) if isinstance(x, (tuple, list)) else 0
+
+        def go(occs, rows, inside=None, other=False):
+            """The statements for `rows`. With `joined`, a row that only compares values is one condition; otherwise its first comparison splits the rows. The
+            first way needs no copies of later rows, the second one knows more: that (true, _), (false, true), (false, false) are all there is. `other`: this is
+            for the constructors without a case. There may be none, which only the loader knows: see `no_case`."""
+            size[0] += 1
+            if size[0] > 2000: raise Many()
+            if not rows and other: return [("expr", ("call", "fail", [(None, ("nocase", inside or "", ln))], ln), ln)]
+            if not rows:
+                if joined: raise Many()
+                raise err(*no_case(inside, ln), code="E_NONEXHAUSTIVE")
+            pats, binds, n = rows[0]; _, guard, body, aln, *_ = arms[n]
+            at = lambda e: (*e[:-1], aln)
+            col = next((i for i, p in enumerate(pats) if p[0] not in ("wild", "var")), None)
+            if col is None:
+                used.add(n); size[1] += weight[n]
+                lets = [("let", x, None, at(o), aln) for x, o in binds + [(p[1], o) for p, o in zip(pats, occs) if p[0] == "var"]]
+                if guard is None: return lets + body
+                return [("expr", ("if", ("block", lets + [("expr", guard, aln)], aln) if lets else guard, lets + body, go(occs, rows[1:], inside, other), aln), aln)]
+            if joined and all(p[0] in ("wild", "var", "test") for p in pats):
+                size[1] += weight[n]; test = None
+                for p, o in zip(pats, occs):
+                    if p[0] == "test": c = condition(p[1], at(o), aln); test = ("bin", "&&", test, c, aln) if test else c
+                lets = [("let", x, None, at(o), aln) for x, o in binds + [(p[1], o) for p, o in zip(pats, occs) if p[0] == "var"]]
+                if guard is not None: test = ("bin", "&&", test, ("block", lets + [("expr", guard, aln)], aln) if lets else guard, aln)
+                rest = rows[1:]
+                if guard is None and sum(p[0] == "test" for p in pats) == 1: rest = [x for x in (excluded(row, col, pats[col][1]) for row in rest) if x]
+                return [("expr", ("if", test, lets + body, go(occs, rest, inside, other), aln), aln)]
+            rows = list(flat(rows, col)); p, occ = rows[0][0][col], occs[col]
+            if p[0] == "test":
+                tests = p[1]
+                yes = [swap(rows[0], col, [WILD])] + [x for x in (known(row, col, tests) for row in rows[1:]) if x]
+                no = [x for x in (excluded(row, col, tests) for row in rows[1:]) if x]
+                return [("expr", ("if", condition(tests, at(occ), aln), go(occs, yes, inside, other), go(occs, no, inside, other), aln), aln)]
+            cases, seen = [], []
+            for row in rows:
+                q = row[0][col]
+                if q[0] == "test": raise err("the cases of this `match` have different types: a constructor and a literal", arms[row[2]][3], code="E_TYPE")
+                if q[0] != "ctor" or q[1] in seen: continue
+                seen.append(q[1]); here = []
+                for row2 in rows:
+                    p2 = row2[0][col]
+                    if p2[0] == "ctor" and p2[1] == q[1]:
+                        if len(p2[2]) != len(q[2]): raise err(f"'{q[1]}' has {len(q[2])} field(s) in one case and {len(p2[2])} in another", arms[row2[2]][3], code="E_ARITY")
+                        here.append(swap(row2, col, p2[2]))
+                    elif p2[0] in ("wild", "var"): here.append(swap(row2, col, [WILD] * len(q[2]), [(p2[1], occ)] if p2[0] == "var" else ()))
+                end = next((i for i, h in enumerate(here) if arms[h[2]][1] is None and all(x[0] in ("wild", "var") for x in h[0])), len(here))
+                here = here[:end + 1]; binders = []  # what follows a row that always matches is not reached here
+                for i in range(col, col + len(q[2])):
+                    ps = [h[0][i] for h in here]
+                    if all(x == WILD for x in ps): binders.append("_")
+                    elif len(here) == 1 and ps[0][0] == "var": binders.append(ps[0][1]); here = [swap(here[0], i, [WILD])]
+                    else: binders.append(self.tmp())
+                l2 = arms[row[2]][3]
+                cases.append((q[1], binders, go(occs[:col] + [("name", b, l2) for b in binders] + occs[col + 1:], here, f"{q[1]}({', '.join('_' * len(q[2]))})" if q[2] else inside, other), l2))
+            rest = [swap(row, col, [], [(row[0][col][1], occ)] if row[0][col][0] == "var" else ()) for row in rows if row[0][col][0] in ("wild", "var")]
+            whole_case = not inside and rest and all(p[0] in ("wild", "var") for p in rest[0][0])  # `_ => ...`; `A(x)` after `A(0)` hides nothing
+            if rest: cases.append(("_?" if whole_case and not quiet else "_!", [], go(occs[:col] + occs[col + 1:], rest, inside, True), arms[rest[0][2]][3]))
+            elif len(values) > 1 or inside or occs != whole:  # not the `match` as it is written: the error of the checker would list constructors without their place
+                cases.append(("_!", [], go(occs, [], inside, True), aln))
+            return [("expr", ("match", at(occ), cases, aln), aln)]
+
+        arms = rows; whole = occs; weight = [nodes(r[2]) for r in rows]; start = [(list(p), [], n) for n, r in enumerate(rows) for p in (r[0], *r[4:])]; found = []
+        for joined in (False, True):
+            size[:] = [0, 0]
+            try: found.append((size, go(occs, start))[::-1]); found[-1] = (size[1], joined, found[-1][0])
+            except Many:
+                if not joined: used.update(range(len(rows)))  # not all rows were looked at
+        if not found: raise err("this `match` has too many combinations of cases", ln, code="E_FORM", fix="split it into two")
+        out = min(found, key=lambda x: x[:2])[2]
+        for n, r in enumerate(rows):
+            if n not in used: raise err("this case can never match: the cases above it cover it", r[3], code="E_REDUNDANT_CASE", fix="remove it, or move it up")
+        return ("block", before + out, ln) if before else out[0][1]
 
     def primary(self):
         tk = self.peek(); ln = tk[2]
@@ -523,14 +947,32 @@ class Parser:
         if tk[0] == "STR": self.eat(); return ("str", tk[1], ln)
         if self.at("true") or self.at("false"): self.eat(); return ("bool", tk[1] == "true", ln)
         if tk[0] == "ID":
-            self.eat()
-            if self.at("("): return ("call", tk[1], self.args(), ln)
-            return ("name", tk[1], ln)
+            self.eat(); name = tk[1]
+            if self.at("::"): name = self.path(name, ln)
+            if self.at("("): return ("call", name, self.args(), ln)
+            if name[:1].isupper() and self.at("{") and self.peek(1)[0] == "ID" and (self.at(":", 2) or self.at(",", 2)):  # v0.106: P { a: 1 } and P { a, b }
+                self.habit(ln, "`P { a: x }` was read as `P(a: x)`", f"write `{name}({self.peek(1)[1]}: ...)`")
+                self.eat("{"); args = []
+                while not self.at("}"):
+                    if self.at(".."): raise err("there is no `..other` in a record", ln, fix="list every field")
+                    n = self.eat(kind="ID")[1]
+                    if self.at(":"): self.eat(":"); args.append((n, self.expr()))
+                    else: args.append((n, ("name", n, ln)))
+                    self.nl()
+                    if self.at(","): self.eat(","); self.nl()
+                self.eat("}"); return ("call", name, args, ln)
+            if name in ("List", "Vec") and self.at("<"): raise err(f"'{name}' is a type", ln, fix="an empty list is `[]`: `var xs: List<Int> = []`")
+            if self.at("!") and self.peek(1)[1] in ("(", "[", "{"): raise err(f"there is no macro `{name}!`", ln, fix=MACROS.get(name, "call a function: `f(x)`"))
+            if name == "f" and self.peek()[0] == "STR" or name == "not" and self.peek()[0] in ("ID", "NUM", "STR", "KW") or name == "loop" and self.at("{"):
+                raise err(f"there is no `{name}` here", ln, fix={"f": MACROS["format"], "not": "write `!(...)`", "loop": "write `while true { ... }`"}[name])
+            return ("name", name, ln)
         if self.at("("):
             self.eat("(")
             if self.at(")"): self.eat(")"); return ("unit", ln)
             e = self.expr()
             if self.at(","): raise self.no_tuples("values", ln)
+            if self.at("..") or self.at("..="):
+                raise err("a range is no value: it belongs to `for`, to a slice or to a pattern", ln, fix="count up and compute the other number, `let i = n - 1 - k`, or use `while`")
             self.eat(")")
             if e[0] == "bin" and e[1] in self.PREC[2]: e = ("bin", Paren(e[1]), *e[2:])
             return e
@@ -559,55 +1001,172 @@ class Parser:
                     ps.append(pn_)
                 if self.at(","): self.eat(",")
             self.eat("|")
+            if self.at("->"): raise err("a lambda has no result type", ln, fix="leave out `-> T`; the type of the body is the type of the result")
             self.open_scope()
             for p_ in ps: self.decl("lambda", p_ if isinstance(p_, str) else p_[0], ln)
-            body = self.block() if self.at("{") else [("expr", self.expr(), ln)]
+            body = self.block() if self.at("{") else put([], ("expr", self.expr(), ln))
             self.close_scope()
             return ("lambda", ps, body, ln)
         if self.at("if"):
-            self.eat(); c = self.expr(); a = self.block()
+            self.eat(); pat = None
+            if self.at("let"):  # v0.106: if let Some(x) = e { ... } else { ... }
+                self.eat(); pat = self.pattern(); self.eat("="); c = self.expr()
+                if pat[0] in ("wild", "var"): raise err("this pattern always matches", ln, fix="write `let` before the `if`")
+                b_ = self.open_scope()
+                for x in bound(pat, []): self.decl("arm", x, ln); self.decl("let", x, ln)
+                a = self.block(); self.close_scope()
+            else: c = self.expr(); a = self.block()
             b = None
             save = self.p
             self.nl()
-            if self.at("else"):
+            if self.peek()[:2] == ("ID", "elif") and self.peek(1)[1] not in ("=", "+=", "-=", "*=", "/=", "%=", ".", "["):  # v0.106
+                self.habit(self.line(), "`elif` was read as `else if`", "write `else if`")
+                self.t[self.p] = ("KW", "if", self.line()); b = put([], ("expr", self.primary(), self.line()))
+            elif self.at("else"):
                 self.eat()
-                b = [("expr", self.primary(), self.line())] if self.at("if") else self.block()
+                b = put([], ("expr", self.primary(), self.line())) if self.at("if") else self.block()
             else:
                 self.p = save
+            if pat is not None: return self.compile([c], [([pat], None, a, ln), ([WILD], None, b or [], ln)], ln, quiet=True)
             return ("if", c, a, b, ln)
-        if self.at("match"):
-            self.eat(); s = self.expr(); self.eat("{"); self.nl()
-            arms = []
-            while not self.at("}"):
-                aln = self.line()
-                ctor = self.eat(kind="ID")[1]
-                if self.at("."):  # ToDo R6: a qualified pattern ctor: `mod.Ctor(x) => ...`
-                    self.eat("."); ctor = f"{ctor}.{self.eat(kind='ID')[1]}"
-                binders = []
-                if self.at("("):
-                    self.eat("(")
-                    while not self.at(")"):
-                        binders.append(self.eat(kind="ID")[1])
-                        if self.at(","): self.eat(",")
-                    self.eat(")")
-                self.eat("=>")
-                self.open_scope()
-                for b_ in binders: self.decl("arm", b_, aln)
-                body = self.block() if self.at("{") else [self.stmt()]
-                self.close_scope()
-                arms.append((ctor, binders, body, aln))
-                self.nl()
-                if self.at(","): self.eat(","); self.nl()
-            self.eat("}")
-            return ("match", s, arms, ln)
+        if self.at("match"): return self.match()
         what = "end of line" if tk[0] == "NL" else repr(tk[1])
-        raise err(f"expected an expression, found {what}", ln)
+        before = self.t[self.p - 1][1]
+        raise err(f"expected an expression, found {what}", ln, fix=self.hint() or {
+            "*": "there is no `**`: write `x * x`, or a function with a loop" if before == "*" else "there are no references: write `x` for `*x`",
+            "+": "write `x += 1`" if before == "+" else None, "{": "name the type of the record: `P(a: x)`" if self.peek(1)[0] == "ID" and self.at(":", 2) else NO_MAP}.get(tk[1]) if tk[0] == "OP" else None)
 
 
 # ------------------------------------------------------------------ translation to core
 
 BINOP = {"+": "+", "-": "-", "*": "*", "/": "fdiv", "%": "rem", "==": "=", "<": "<", "<=": "<=", ">": ">",
          ">=": ">=", "&&": "and", "||": "or", "&": "&", "|": "|", "^": "^"}
+
+
+WILD = ("wild",)
+
+
+def bound(p, out):
+    """The variables of a pattern."""
+    if p[0] == "var": out.append(p[1])
+    elif p[0] == "or": bound(p[1][0], out)
+    elif p[0] == "ctor":
+        for q in p[2]: bound(q, out)
+    return out
+
+
+def no_case(inside, ln): return "this `match` has no case for " + ("the other values of " + inside if inside else "all other values"), ln, f"add the case `{inside} => ...`" if inside else "add a last case: `_ => ...`"
+
+
+def complete(tests):
+    """Do the ranges cover every value of their type?"""
+    ends = [x for t in tests for x in t[:2] if x]; kind = type(ends[0][1])
+    if any(type(x[1]) is not kind for x in ends): return False
+    if kind is bool: return {x[1] for x in ends} == {True, False}
+    if kind is str:
+        upto = ""
+        for lo, hi, _ in sorted(tests, key=lambda t: t[0][1] if t[0] else ""):
+            if lo and lo[1] > upto: return False
+            if hi is None: return True
+            upto = max(upto, hi[1])
+        return False
+    if kind is float: return False
+    next_, last = (0, 2**64 - 1) if kind is U64 else (-2**63, 2**63 - 1)
+    for lo, hi in sorted((int(lo[1]) if lo else next_, int(hi[1]) - (not incl) if hi else last) for lo, hi, incl in tests):
+        if lo > next_: return False
+        next_ = max(next_, hi + 1)
+    return next_ > last
+
+
+def after(e, ln):
+    """The end of a range that includes e."""
+    return ("num", e[1] + 1, e[-1]) if e[0] == "num" and type(e[1]) is int and e[1] < 2**63 - 1 else ("bin", "+", e, ("num", 1, ln), ln)
+
+
+def condition(tests, o, ln):
+    """Is the value `o` in one of the ranges?"""
+    out = None
+    for lo, hi, incl in tests:
+        if lo and lo is hi: c = (o if lo[1] else ("not", o, ln)) if lo[0] == "bool" else ("bin", "==", o, lo, ln)
+        else:
+            c = lo and ("bin", "<=", lo, o, ln)
+            if hi: h = ("bin", "<=" if incl else "<", o, hi, ln); c = ("bin", "&&", c, h, ln) if c else h
+        out = ("bin", "||", out, c, ln) if out else c
+    return out
+
+
+def covers(t, u):
+    """Is every value of the range u also in t? None of it, None; some of it or unknown, False."""
+    (lo, hi, incl), (lo2, hi2, incl2) = t, u
+    if len({type(x[1]) for x in (lo, hi, lo2, hi2) if x}) > 1: return False
+    if (lo is None or lo2 and lo[1] <= lo2[1]) and (hi is None or hi2 and (hi2[1] < hi[1] or hi2[1] == hi[1] and (incl or not incl2))): return True
+    below = lambda a, a_in, b: a and b and (a[1] < b[1] or a[1] == b[1] and not a_in)
+    return None if below(hi2, incl2, lo) or below(hi, incl, lo2) else False
+
+
+def known(row, col, tests):
+    """The row where the value of the column is in one of `tests`; None if it cannot match there."""
+    p = row[0][col]
+    if p[0] != "test" or len(tests) > 1: return row
+    c = [covers(u, tests[0]) for u in p[1]]
+    if True in c: return (row[0][:col] + [WILD] + row[0][col + 1:], *row[1:])
+    return None if all(x is None for x in c) else row
+
+
+def excluded(row, col, tests):
+    """The row where the value of the column is in none of `tests`; None if it cannot match there."""
+    p = row[0][col]
+    if p[0] != "test": return row
+    rest = [u for u in p[1] if not any(covers(t, u) for t in tests)]
+    if not rest: return None
+    done = [*tests, *(p[2] if len(p) > 2 else ())]  # what earlier rows took: `..=0` and then `1..` is everything
+    new = WILD if complete(done + rest) else ("test", rest, done)
+    return (row[0][:col] + [new] + row[0][col + 1:], *row[1:])
+
+
+def named(e): return e[0] == "name" or e[0] == "call" and "." in e[1] and not e[2]  # a variable or a constructor without fields, also `module.Leaf`
+
+
+VALUE = {"let": 3, "var": 3, "assign": 2, "iassign": 3, "return": 1, "expr": 1, "letelse": 1}  # statement -> where its value is
+
+
+def put(stmts, st):
+    """Append a statement (None: a function that was moved out). What the `match` that is its value looks at becomes a statement of its own."""
+    if st is None: return stmts
+    if st[0] == "seq":
+        for x in st[1]: put(stmts, x)
+        return stmts
+    i = VALUE.get(st[0])
+    if i and st[i][0] == "block":
+        stmts += st[i][1][:-1]; st = (*st[:i], st[i][1][-1][1], *st[i + 1:])
+    stmts.append(st)
+    return stmts
+
+
+def leave_early(stmts):
+    """`let x = match e { Some(v) => v, None => return 0 }` and `let Some(x) = e else { ... }` (v0.106): the statements after it move into the branches that do
+    not leave the block. Returns the statements with that done everywhere."""
+    out = []
+    for n, st in enumerate(stmts):
+        k = st[0]; i = VALUE.get(k); e = st[i] if i else None
+        if k != "expr" and e and e[0] in ("if", "match") and (k == "letelse" or contains_exit([("expr", e, st[-1])], EXITS)):
+            rest = stmts[n + 1:]
+            def end(body):
+                if terminates(body) or k == "letelse" and body and body[-1][0] == "expr" and body[-1][1][:2] == ("call", "fail"): return leave_early(body)
+                if k == "letelse": return leave_early(body + rest)
+                if not body or body[-1][0] != "expr": raise err("this branch has no value", body[-1][-1] if body else st[-1], fix="end it with the value, or leave with return, break or continue")
+                return leave_early(put(body[:-1], (*st[:i], body[-1][1], *st[i + 1:])) + rest)
+            if e[0] == "if":
+                if e[3] is None: raise err("an if used as a value needs an else branch", e[-1])
+                new = ("if", e[1], end(e[2]), end(e[3]), e[4])
+            else: new = ("match", e[1], [(c, bs, end(body), l) for c, bs, body, l in e[2]], e[3])
+            return out + [("expr", new, st[-1])]
+        if k == "while": st = (*st[:4], leave_early(st[4]), st[5])
+        elif k == "for": st = (*st[:5], leave_early(st[5]), st[6])
+        elif k == "expr" and e[0] == "if": st = (k, ("if", e[1], leave_early(e[2]), leave_early(e[3]) if e[3] is not None else None, e[4]), st[-1])
+        elif k == "expr" and e[0] == "match": st = (k, ("match", e[1], [(c, bs, leave_early(body), l) for c, bs, body, l in e[2]], e[3]), st[-1])
+        out.append(st)
+    return out
 
 
 class V:
@@ -821,6 +1380,75 @@ def push_returns(stmts):
     return out
 
 
+COPIES = 8  # so many copies of the code after branches that may leave are made at most
+
+
+def falls(stmts, last=True):
+    """The number of ways to come to the end of the statements (`last`: or to the last one), which is how often `push_returns` copies what follows."""
+    n = 1
+    for i, st in enumerate(stmts):
+        if st[0] in EXITS: return 0
+        if (last or i < len(stmts) - 1) and st[0] == "expr" and st[1][0] in ("if", "match") and contains_exit([st], EXITS): n *= sum(map(falls, bodies(st[1])))
+    return n
+
+
+def bodies(e): return [e[2], e[3] or []] if e[0] == "if" else [arm[2] for arm in e[2]]
+
+
+def with_bodies(st, new):
+    e = st[1]
+    return ("expr", ("if", e[1], new[0], new[1] if e[3] is not None or new[1] else None, e[4]) if e[0] == "if" else
+            ("match", e[1], [(c, bs, b, l) for (c, bs, _, l), b in zip(e[2], new)], e[3]), st[2])
+
+
+def join_exits(stmts, ret):
+    """Code after a branch that may leave the block is translated in each branch that does not. Fourteen times `if a { if b { return x } }` made 2**14 copies of
+    the end of the function. Where there would be more than COPIES, the branch now notes how it ends, and what follows comes once (v0.106):
+
+        var exit = None;  if a { if b { exit = Some(x) } };  match exit { Some(v) => return v, None => {} }"""
+    out = []
+    for n, st in enumerate(stmts):
+        if st[0] == "while": st = (*st[:4], join_exits(st[4], ret), st[5])
+        elif st[0] == "for": st = (*st[:5], join_exits(st[5], ret), st[6])
+        elif st[0] == "expr" and st[1][0] in ("if", "match"):
+            st = with_bodies(st, [join_exits(b, ret) for b in bodies(st[1])])
+            if contains_exit([st], EXITS) and sum(map(falls, bodies(st[1]))) > 1 and falls([st, *stmts[n + 1:]], last=False) > COPIES and (
+                    not (isinstance(ret, list) and ret[0] == "Fn")) and not leaves_loop([st]):
+                out += noted(st, ret); continue
+        out.append(st)
+    return out
+
+
+def leaves_loop(stmts):
+    """Is there a `return` in a loop?"""
+    return any(st[0] in ("while", "for") and contains_return([st]) or st[0] == "expr" and st[1][0] in ("if", "match") and any(map(leaves_loop, bodies(st[1]))) for st in stmts)
+
+
+def noted(st, ret):
+    ln, k = st[2], len(INTERNAL); names = {x: f"{x}_t{k}x" for x in ("exit", "exit_v", *EXITS)}; INTERNAL.update(names.values()); found = set()
+    name = lambda x: ("name", names[x], ln)
+
+    def note_exit(stmts):
+        """The exits are the last statements of their blocks here."""
+        if not stmts: return stmts
+        *front, x = stmts
+        if x[0] == "expr" and x[1][0] in ("if", "match") and contains_exit([x], EXITS): return [*front, with_bodies(x, [note_exit(b) for b in bodies(x[1])])]
+        if x[0] not in EXITS: return stmts
+        found.add(x[0])
+        if x[0] == "return" and ret != "Unit": return [*front, ("assign", names["exit"], ("call", "Some", [(None, x[1])], x[-1]), x[-1])]
+        return [*front, *([("expr", x[1], x[-1])] if x[0] == "return" and x[1][0] != "unit" else []), ("assign", names[x[0]], ("bool", True, x[-1]), x[-1])]
+    new = note_exit(push_returns([st])); before, then = [], []
+    for x in EXITS:
+        if x not in found: continue
+        if x == "return" and ret != "Unit":
+            before.append(("var", names["exit"], [S("Option"), ret], ("name", "None", ln), ln))
+            then.append(("expr", ("match", name("exit"), [("Some", [names["exit_v"]], [("return", name("exit_v"), ln)], ln), ("None", [], [], ln)], ln), ln))
+        else:
+            before.append(("var", names[x], None, ("bool", False, ln), ln))
+            then.append(("expr", ("if", name(x), [("return", ("unit", ln), ln) if x == "return" else (x, ln)], [], ln), ln))
+    return before + new + then
+
+
 def uses_name(core, name):
     if isinstance(core, Sym): return core == name
     return isinstance(core, list) and any(uses_name(x, name) for x in core)
@@ -901,8 +1529,6 @@ def keep_unread(stmts, params=(), value=True):
     def effect(st):  # a statement that does nothing, so that the translation keeps the branch or loop that it is in
         return ("expr", ("unit", st[-1]), st[-1])
 
-    def named(e): return e[0] == "name" or e[0] == "call" and "." in e[1] and not e[2]  # a variable or a constructor without fields, also `module.Leaf`
-
     def scope(stmts, seen):
         """An assignment to an unknown variable is an error also where nothing needs it."""
         seen = set(seen)
@@ -964,11 +1590,18 @@ def keep_unread(stmts, params=(), value=True):
                 new = [("expr", ("if", c, a, b, e[-1]) if e[0] == "if" else ("match", c, [(x, bs, body, l3) for x, bs, body, _, l3 in arms], e[-1]), ln)]
                 live = after | reads(c)
             elif k in ("while", "for"):
-                at = 4 if k == "while" else 5; body = st[at]; inside = live | uses(st, set()) - declared(body, set())
+                at = 4 if k == "while" else 5; body = st[at]; own_names = declared(body, set()); inside = live | uses(st, set()) - own_names
                 p = next((i for i, x in enumerate(body) if x[0] not in ("let", "var", "assign", "iassign")), len(body))  # these are translated once, for all
+                def loop_with(then): return tuple([nested(x) for x in body[:p]] + then if i == at else nested(y) for i, y in enumerate(st))
                 then = block(body[p:], inside, inside, False, False, False)[0]
+                while True:  # `var w = v` in the loop reads v, but not if nothing needs w: then a value of v that is wrong must not get lost either (v0.106)
+                    less = live | uses(loop_with(then), set()) - own_names
+                    if not less < inside: break
+                    again = block(body[p:], less, less, False, False, False)[0]
+                    if not live | uses(loop_with(again), set()) - own_names <= less: break
+                    then, inside = again, less
                 if not full and not _has_effects(then) and not contains_return(body) and not set(assigned([st])) & live: then = [effect(st), *then]
-                new = [tuple([nested(x) for x in body[:p]] + then if i == at else nested(y) for i, y in enumerate(st))]; live = inside
+                new = [loop_with(then)]; live = inside
             elif k == "return": new = [nested(st)]; live = reads(st)
             elif k in ("break", "continue"): new = [st]; live = loop
             else: new = [nested(st)]; live = live | reads(st)
@@ -1002,8 +1635,8 @@ class Translator:
     user_fns, ctors, fn_names, fn_params = set(), set(), {}, {}
     impure, impure_ext, failing, failing_ext, merges = set(), set(), set(), set(), set()
 
-    def __init__(self, fn_ret=None):
-        self.n, self.fn_ret = 0, fn_ret
+    def __init__(self, fn_ret=None, inner=False):
+        self.n, self.fn_ret, self.inner = 0, fn_ret, inner
 
     def fresh(self, base):
         self.n += 1
@@ -1038,6 +1671,8 @@ class Translator:
         if k == "bool": return e[1]
         if k == "unit": return S("unit")
         if k == "typed": return self.declared(e[1], self.E(e[2], env), e[-1])
+        if k == "nocase": return [S("%nocase"), Str(e[1])]
+        if k == "block": return self.block(e[1], env, "value", None, None)
         if k == "typedlike": return typed(env[e[1]].ty if e[1] in env else None, self.E(e[2], env))
         if k == "hole": return [S("??"), e[1] if e[1] is not None else S("_"), e[2]]
         if k == "name":
@@ -1046,7 +1681,9 @@ class Translator:
             if e[1] == "result": return S("result")
             if e[1] in Translator.fn_names:  # ToDo P1-4 part 2: a function used as a value
                 return S(Translator.fn_names[e[1]])
-            raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND", fix=_suggest(e[1], list(env)))
+            raise err(f"unknown name '{e[1]}'", e[2], code="E_UNBOUND", fix=WORDS.get(e[1]) or (
+                f"in a pattern '{e[1]}' is a constructor: start the name of the variable with a small letter" if e[1] in CAPITALS else None) or _suggest(e[1], list(env)) or (
+                "a function inside a function does not see its variables: pass the value as a parameter" if self.inner else None))
         if k == "list":
             return [S("list")] + [self.E(x, env) for x in e[1]] if e[1] else [S("nil"), S("?")]
         if k == "bin":
@@ -1165,13 +1802,15 @@ class Translator:
         if kind == "assign":
             _, name, val, _ = st
             if last and mode == "value" and isinstance(val[1], Method) and (ret is None or self.fn_ret != "Unit"): return self.E(val, env)
+            if name not in env and mode == "var": return nxt(env)  # `slice_for` left the variable out: what is wanted here does not need it (v0.106)
             if name not in env: raise unknown_variable(name, ln)
             if env[name].kind != "var":
                 raise err(f"cannot assign to '{name}': it is not a var", ln, fix=f"declare it with: var {name} = ...")
             core = self.fresh(name)
             return mark(let(core, typed(env[name].ty, self.E(val, env)), nxt({**env, name: V(core, "var", env[name].ty, env[name].blk)})), ln)
         if kind == "return":
-            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln)
+            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln) if self.fn_ret is None else err(
+                "this `return` is in the middle of an expression", ln, fix="compute the value first: `let v = match ... { ..., _ => return x }`, then use v")
             return ret.ret(self.E(st[1], env), env)
         if kind in ("break", "continue"):
             h = ret.brk if (ret and kind == "break") else ret.cont if ret else None
@@ -1344,7 +1983,8 @@ class Translator:
         after = {nm: v for nm, v in lenv.items() if nm not in hide}
         result = self.seq(stmts, i + 1, after, mode, k, ret)
         if has_ret:
-            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln)
+            if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln) if self.fn_ret is None else err(
+                "this `return` is in the middle of an expression", ln, fix="compute the value first: `let v = match ... { ..., _ => return x }`, then use v")
             r = self.fresh("r")
             result = [S("match"), S(ret_v), [S("case"), [S("Some"), S(r)], ret.ret(S(r), after)],
                       [S("case"), [S("None")], result]]
@@ -1432,6 +2072,8 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
     DECL.clear(); PARENT.clear(); PARENT[0] = None
     ERRS.clear(); NOTES.clear()
     items = Parser(src).program()
+    if len(ERRS) == 1:  # v0.106: with its own code and fix
+        e = ERRS[0]; e.d["syntax_errors"] = [dict(e.d)]; raise e
     if ERRS:  # one-pass reporting: every recovered parse error in a single message
         msg = f"{len(ERRS)} syntax errors:\n" + "\n".join(
             f"line {e.d.get('line', '?')}: {e.d['message']}"
@@ -1474,13 +2116,13 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             forms.append(mark(f, it[3]))
         elif it[0] == "test":
             tr = Translator()
-            e = tr.block(keep_unread(it[2]), {}, "value", None, None)
+            e = tr.block(keep_unread(join_exits(leave_early(it[2]), "Unit")), {}, "value", None, None)
             if it[4]: e = [S("fails"), S(it[4]), e]  # ToDo R8: expected-failure test
             forms.append(mark([S("test"), S(it[1]), *([[S("replay"), Str(it[5])]] if it[5] else []), e], it[3]))
         else:
             _, name, params, rett, cl, body, ln = it[:7]
             tparams = it[7] if len(it) > 7 else []
-            tr = Translator(fn_ret=rett)
+            tr = Translator(fn_ret=rett, inner=cl.get("inner", False))
             env = {p: V(core_name(p), "param", t, 0) for p, t in params}
             if "result" not in env: env_c = env
             effects = []
@@ -1498,6 +2140,6 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
             if cl["assumes"]: f.append([S("assumes")] + [Str(x) for x in cl["assumes"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
-            f.append([S("body"), tr.block(keep_unread(body, [p for p, _ in params], rett != "Unit"), env, "value", None, Exit(ret=lambda e, en: e))])
+            f.append([S("body"), tr.block(keep_unread(join_exits(leave_early(body), rett), [p for p, _ in params], rett != "Unit"), env, "value", None, Exit(ret=lambda e, en: e))])
             forms.append(mark(f, ln))
     return [merge_type(n) for n in sorted(Translator.merges)] + forms

@@ -191,7 +191,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rounds", type=int, default=6); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--only"); ap.add_argument("--keep")
     ap.add_argument("--jobs", type=int, default=4); ap.add_argument("--cases", type=int, default=30); ap.add_argument("--cargo", type=int, default=0); ap.add_argument("--random", type=int, default=0)
-    a = ap.parse_args(); keep = a.keep or tempfile.mkdtemp(prefix="axon-split-")
+    a = ap.parse_args(); keep = a.keep or tempfile.mkdtemp(prefix="axon-split-"); os.makedirs(keep, exist_ok=True)
     fs = sorted(f for f in glob.glob(os.path.join(HERE, "examples/**/*.axs"), recursive=True) if not a.only or a.only in f)
     fs = [f for f in fs if os.path.getsize(f) < 40000 and "prove_soundness" not in f]  # the largest one, and one full of endless recursion, take minutes
     if a.random:  # v0.105: programs of check_programs, which mix everything

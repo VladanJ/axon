@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.105)
+# Axon language specification (prototype, v0.106)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -262,6 +262,7 @@ It is a warning rather than an error because the author of a module wrote both t
 - Each constructor of that type must appear **exactly once**. A missing constructor is `E_NONEXHAUSTIVE`, with a `fix` listing skeleton cases that use the field names as binders. A duplicate is `E_REDUNDANT_CASE`. An unknown constructor is `E_TYPE`, listing the valid `constructors`.
 - Adding a constructor to a type therefore makes every `match` on it fail until it is updated. A last case `(case (_) BODY)` (surface: `_ => ...`) is accepted since v0.94 as shorthand: it is expanded to the missing constructors when the module loads, so it hashes like the written-out match, and `W_WILDCARD` lists the constructors it hides, because a later one would be hidden silently.
 - A pattern binds every field positionally. Use `_` to ignore a field. Binders follow the no-shadowing rule.
+- The core has only this form. The other patterns of the surface (literals, ranges, `|`, nested patterns, guards, several values; `if let`, `let ... else`; v0.106, SURFACE.md "Patterns") are translated to it and to `if`: a `match` on numbers has the hash of the same chain of `if`s. The translation decides whether the cases are complete (`E_NONEXHAUSTIVE`, naming a value without a case) and whether each can be reached (`E_REDUNDANT_CASE`).
 - All case bodies must have the same type (`Never` is compatible).
 
 ## 5. Effects
@@ -371,7 +372,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_UNBOUND` | Unknown name, function, or named parameter |
 | `E_SHADOW` | Rebinding an existing name |
 | `E_NAMED_REQUIRED` | (removed in v0.28 — now a warning, `W_NAMED_REQUIRED`) |
-| `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE` | `match` misses a constructor / repeats one |
+| `E_NONEXHAUSTIVE`, `E_REDUNDANT_CASE` | `match` misses a constructor or value, or a `let` pattern may not match / a case that can never match |
 | `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
 | `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |
 | `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
@@ -386,7 +387,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `W_HOLE` | A hole: the type it needs and the names in scope |
 | `W_BUILTIN` | The program declares `Option<T>`, which is builtin (v0.104). The declaration is ignored |
 | `W_TERMINATION_UNCHECKED` | A loop without a measure |
-| `W_WILDCARD`, `W_RUST_SYNTAX` | `_` in a match and what it hides / `let mut` read as `var` |
+| `W_WILDCARD`, `W_RUST_SYNTAX` | A case `_` and the constructors it hides / syntax of another language and how it was read (SURFACE.md) |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |
 | `W_SLOW` | A property-test case or function exceeded its time limit |

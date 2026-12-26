@@ -405,13 +405,13 @@ def parse_type(t, path, tparams=()):
         want = len(TARITY[str(t[0])])
         if len(t) - 1 != want:
             raise AxError("E_TYPE_SYNTAX", f"type '{t[0]}' takes {want} type argument(s), "
-                          f"got {len(t) - 1}", path, fix=f"write ({t[0]}" + " T" * want + ")" if want else
+                          f"got {len(t) - 1}", path, fix=surface_fix(f"write ({t[0]}" + " T" * want + ")", f"write {t[0]}<{', '.join('T' * want)}>") if want else
                           f"'{t[0]}' takes no type arguments")
         return ("Adt", str(t[0]), tuple(parse_type(a, path, tparams) for a in t[1:]))
     if isinstance(t, Sym) and t in TYPES:
         if TARITY[str(t)]:
             raise AxError("E_TYPE_SYNTAX", f"type '{t}' takes {len(TARITY[str(t)])} type argument(s)",
-                          path, fix=f"write ({t}" + " T" * len(TARITY[str(t)]) + ")")
+                          path, fix=surface_fix(f"write ({t}" + " T" * len(TARITY[str(t)]) + ")", f"write {t}<{', '.join('T' * len(TARITY[str(t)]))}>"))
         return ("Adt", str(t), ())
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "List":
         return ("List", parse_type(t[1], path, tparams))
@@ -422,6 +422,12 @@ def parse_type(t, path, tparams=()):
             raise AxError("E_TYPE_SYNTAX", f"function type must be (Fn (PARAM-TYPES...) RESULT), got {show(t)}",
                           path, fix="e.g. (Fn (Int Int) Int); surface: Fn(Int, Int) -> Int")
         return ("Fn", tuple(parse_type(a, path, tparams) for a in t[1]), parse_type(t[2], path, tparams))
+    if SURFACE["on"]:  # v0.106
+        import axon_surface
+        name = str(t[0] if isinstance(t, list) and t else t)
+        raise AxError("E_TYPE_SYNTAX", f"unknown type '{name}'" + (f" with {len(t) - 1} type argument(s)" if isinstance(t, list) and name in ("List", "Option") else ""), path,
+                      fix=axon_surface.WRONG_TYPE.get(name) or suggest(name, list(BASE) + ["List", "Option"] + list(TYPES)) or
+                      "use Int, Float, Bool, Str, Unit, List<T>, Option<T> or a declared type")
     raise AxError("E_TYPE_SYNTAX", f"unknown type {show(t)}", path,
                   fix=suggest(t, list(BASE) + list(TYPES)) if isinstance(t, Sym) else
                   "use Int, Bool, Str, Unit, (List T) or a declared type")
@@ -576,6 +582,9 @@ def resolve_args(e, params, path, who, allow_positional=False):
                       "positional arguments could be swapped without a type error", path,
                       fix=f"write {call}  (check that each value goes to the intended parameter)")
     return [(a, f"{path}/{i + 1}") for i, a in enumerate(args)]
+
+
+def pattern_text(ctor, fields): return ctor + (f"({', '.join(f for f, _ in fields)})" if fields else "")
 
 
 def ctors_of(t):
@@ -740,6 +749,40 @@ def copy_module(mod, fns):
     return m
 
 
+# v0.106: names that other languages use for functions of Axon
+CALLS = {**dict.fromkeys(("length", "size", "count_chars"), "len(x)"), **dict.fromkeys(("to_string", "toString", "str", "String"), "to_str(x)"),
+         **dict.fromkeys(("append", "add", "push_back"), "xs.push(x)"), **dict.fromkeys(("substring", "substr", "sublist", "subarray"), "s.slice(from, to)"),
+         **dict.fromkeys(("charAt", "char_at", "nth"), "s[i]"), **dict.fromkeys(("to_lowercase", "toLowerCase", "tolower", "to_lower", "to_ascii_lowercase"), "s.lower()"),
+         **dict.fromkeys(("to_uppercase", "toUpperCase", "toupper", "to_upper", "to_ascii_uppercase"), "s.upper()"), **dict.fromkeys(("println", "printf", "echo"), "print(x)"),
+         **dict.fromkeys(("sorted", "sort_by", "sort_unstable"), "xs.sort()"), **dict.fromkeys(("rev", "reversed"), "xs.reverse()"), **dict.fromkeys(("startsWith", "startswith"), "s.starts_with(t)"),
+         **dict.fromkeys(("endsWith", "endswith"), "s.ends_with(t)"), **dict.fromkeys(("indexOf", "index_of", "index"), "xs.find(x), an Option"), **dict.fromkeys(("first", "head"), "xs[0]"),
+         **dict.fromkeys(("reduce", "foldl", "fold_left"), "xs.fold(init, f)"), **dict.fromkeys(("includes", "has"), "xs.contains(x)"), **dict.fromkeys(("extend", "concat_lists", "push_str"), "a + b"),
+         **dict.fromkeys(("parse", "parseInt", "atoi", "int", "to_i64"), "s.parse_int(), an Option"), **dict.fromkeys(("ord", "charCodeAt"), "s.code()"), **dict.fromkeys(("chr", "fromCharCode", "from_code"), "str_from_code(n)"),
+         **dict.fromkeys(("panic", "error", "raise", "throw"), "fail(\"message\"), and `effects fail` in the head"), **dict.fromkeys(("is_empty", "isEmpty", "empty"), "xs.len() == 0"), "strip": "s.trim()", "replace": "s.split(old).join(new)", "replace_all": "s.split(old).join(new)", "format": "a + to_str(b)", "float": "to_float(x)",
+         **dict.fromkeys(("for_each", "forEach"), "for x in xs { ... }"), "enumerate": "for i in 0..xs.len() { let x = xs[i] ... }", **dict.fromkeys(("unwrap", "expect", "unwrap_or_default"), "o.unwrap_or(d), or `match`"),
+         **dict.fromkeys(("Ok", "Err"), "a value, or fail(\"message\") with `effects fail` in the head")}
+NEEDLESS = {"iter", "into_iter", "collect", "clone", "cloned", "copied", "to_owned", "as_str", "to_vec", "copy", "borrow", "as_ref", "iter_mut", "as_bytes"}
+
+
+def surface_fix(core, surface):
+    """A fix in the notation of the program (v0.106: some fixes showed the core notation to authors of surface code)."""
+    return surface if SURFACE["on"] else core
+
+
+def suggest_call(h, mod):
+    """What to call instead of the unknown function h."""
+    if SURFACE["on"] and str(h) in NEEDLESS: return f"leave out `.{h}()`: values need no copies and no iterators"
+    if SURFACE["on"] and str(h) in CALLS: return f"write {CALLS[str(h)]}"
+    names = list(mod.fns) + list(CTORS) + sorted(RESERVED | set(WORLD))
+    if SURFACE["on"]: names = [n for n in names if re.fullmatch(r"[\w.]+", str(n)) and str(n) not in axon_keywords()]
+    return suggest(h, names)
+
+
+def axon_keywords():
+    import axon_surface
+    return axon_surface.KEYWORDS | SPECIAL - {"fail", "Some", "None"} | {"cond", "quot", "rem", "fdiv", "neg", "cat", "cons"}
+
+
 def suggest(name, cands):
     m = difflib.get_close_matches(str(name), [str(c) for c in cands], n=1)
     return f"did you mean '{m[0]}'?" if m else None
@@ -798,7 +841,8 @@ def parse_fn(f):
                 ft = parse_type(e[1], p)
                 if not (isinstance(ft, tuple) and ft[0] == "Adt"):
                     raise AxError("E_EFFECT_SYNTAX", f"a typed fail needs a declared type, got {tstr(ft)}", p,
-                                  fix="(effects (fail Name)) where Name is a declared sum type, or (effects fail) for a string payload")
+                                  fix=surface_fix("(effects (fail Name)) where Name is a declared sum type, or (effects fail) for a string payload",
+                                                  "`effects fail` alone fails with a Str; `effects fail Name` needs a declared type Name"))
                 effs.add("fail"); fail_type = ft
             else:
                 raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p)
@@ -1000,7 +1044,9 @@ def load_types(forms):
                 raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp, fix="types and constructors share their names: choose another name for this constructor")
             fields, seen = [], set()
             for k, fd in enumerate(c[1:], 1):
-                if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)) or fd[0] in seen:
+                if isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym) and fd[0] in seen:
+                    raise AxError("E_FORM", f"field '{fd[0]}' is declared twice", f"{cp}/{k}", fix="remove or rename one of them")
+                if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)):
                     raise AxError("E_FORM", "field must be (name Type) with a unique name", f"{cp}/{k}")
                 ft = parse_type(fd[1], f"{cp}/{k}", tps)
                 if has_fn(ft):  # ToDo P1-4 part 2: not supported yet
@@ -1043,7 +1089,7 @@ def expand_wild(e, where, notes):
     if not isinstance(e, list) or not e: return e
     import axon_surface as AS
     new = [expand_wild(x, where, notes) for x in e]
-    wild = lambda c: isinstance(c, list) and len(c) == 3 and c[0] == "case" and c[1] in ("_", ["_"])
+    wild = lambda c: isinstance(c, list) and len(c) == 3 and c[0] == "case" and c[1] in ("_", ["_"], ["_?"], ["_!"])
     if e[0] == "match" and any(wild(c) for c in new[2:]):
         cases, w = new[2:-1], new[-1]
         line = next((AS.LINES[id(x)] for x in (e[-1], e) if id(x) in AS.LINES), None)
@@ -1053,21 +1099,34 @@ def expand_wild(e, where, notes):
         names = [str(c[1][0]) for c in cases if isinstance(c, list) and len(c) == 3 and isinstance(c[1], list) and c[1]]
         table = next(({"Some": [0], "None": []} if n in ("Some", "None") else TYPES[CTORS[n]] for n in names
                       if n in ("Some", "None") or n in CTORS), None)
-        if table is None:
+        if table is None and not names:
             raise AxError("E_FORM", "a match needs at least one named constructor besides `_`", where,
                           fix="name the constructors, or drop the match", **at)
-        hidden = [c for c in table if c not in names]
-        if not hidden:
+        hidden = [c for c in table if c not in names] if table is not None else []
+        if not hidden and table is not None and w[1] in ("_", ["_"]):
             raise AxError("E_REDUNDANT_CASE", "`_` can never match: every constructor has its own case", where,
                           fix="remove the `_` case", **at)
+        # Without a table the checker says that the constructor is unknown. `_?` comes from other patterns (v0.106): in `Some(1) => a, None => b, _ => c`
+        # there is nothing left for it. `_!` comes from `if let`, which means to hide the others.
         note = {"code": "W_WILDCARD", "path": where, **at, "hidden": hidden,
                 "message": f"`_` hides {', '.join(hidden)}; a constructor added later is hidden silently",
                 "fix": "list the constructors"}
-        if note not in notes: notes.append(note)
+        if hidden and note not in notes and w[1] != ["_!"]: notes.append(note)
         new = new[:-1] + [[w[0], [Sym(c)] + [Sym("_")] * len(table[c]), clone(w[2])] for c in hidden]
     elif all(a is b for a, b in zip(new, e)): return e
     if id(e) in AS.LINES: AS.mark(new, AS.LINES[id(e)])
     return new
+
+
+def missing_case(x, item):
+    """The parser marks where a `match` has no case for constructors that the patterns do not name (v0.106). `expand_wild` has taken those marks out that are
+    for no constructor at all; any other one is a case that is missing."""
+    if not isinstance(x, list): return
+    if len(x) == 2 and x[0] == "fail" and isinstance(x[1], list) and x[1][:1] == ["%nocase"]:
+        import axon_surface
+        message, _, fix = axon_surface.no_case(str(x[1][1]), 0)
+        raise AxError("E_NONEXHAUSTIVE", message, f"{item[0]}:{item[1]}", fix=fix, **line_of(x))
+    for y in x: missing_case(y, item)
 
 
 def take_types(x, out):
@@ -1085,6 +1144,7 @@ def load_forms(forms, surface=False, notes=()):
     notes, assumed, traces = list(notes), [], {}
     forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
              f[0] in ("fn", "test", "extern") else f for f in forms]
+    for f in forms: missing_case(f, f)
     # ToDo R15: `fails` is not reserved. `(test t (fails CODE e))` is an expected-failure test when
     # CODE is a failure code, or when no user function is named `fails`; otherwise it is a call.
     user_fails = any(isinstance(f, list) and len(f) > 1 and f[0] == "fn" and f[1] == "fails" for f in forms)
@@ -1258,10 +1318,10 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound={}, ctors=()
         modn, _, fn = str(h).partition(".")
         if modn not in imports:
             raise AxError("E_IMPORT", f"'{modn}' is not imported here", "",
-                          fix=f"add (import {modn}) to the module that references {h}")
+                          fix=surface_fix(f"add (import {modn}) to the module that references {h}", f"add `import {modn}` after the `module` line"), **line_of(e))
         if fn not in pubmap.get(modn, ()) and f"{modn}.{fn}" not in ctormap.get(modn, ()):
             raise AxError("E_PRIVATE", f"'{h}' is private to module '{modn}'", "",
-                          fix=f"declare it `pub` in module '{modn}', or use it only within that module")
+                          fix=f"declare it `pub` in module '{modn}', or use it only within that module", **line_of(e))
         return [rec(x) for x in e]
     if h == "let" and len(e) == 4:
         return [h, new(e[1]), rec(e[2]), rec(e[3], binds([e[1]]))]
@@ -1327,14 +1387,58 @@ def declared_effects(path):
     return out
 
 
+def line_of(node):
+    import axon_surface as AS
+    return {"line": AS.LINES[id(node)]} if id(node) in AS.LINES else {}
+
+
+def locate(e, seen):
+    """Add the line and the file to an error that stops the loading of a surface program (v0.106). There is no module yet in which `node_line` could look the
+    path up, so this finds the declaration in the source and in it the word that the message is about."""
+    import axon_surface as AS
+    d, m = e.d, re.match(r"(fn|type|test):([^/]*)", e.d.get("path") or "")
+    if m: prefix = m.group(2).rpartition(":" if m.group(1) == "test" else ".")[0] or None
+    elif ":import " in (d.get("path") or ""): prefix = next((x["prefix"] for x in seen.values() if d["path"].startswith(x["path"] + ":import ")), None)
+    else: return
+    entry = next((x for x in seen.values() if x["prefix"] == prefix), None)
+    if entry is None or not entry["path"].endswith(".axs"): return
+    if prefix: d.setdefault("file", shown_path(entry["path"]))
+    if "line" in d: return
+    code = [re.sub(r"//.*", "", x) for x in entry["src"].split("\n")]
+    if not m:
+        name = re.escape(d["path"].partition(":import ")[2])
+        line = next((i for i, x in enumerate(code, 1) if re.match(rf"\s*import\s+{name}\s*(;|$)", x)), None)
+        if line: d["line"] = line
+        return
+    first = AS.ITEM_LINES.get(m.group(0))
+    if first is None: return
+    d["line"] = first
+    after = [n for k, n in AS.ITEM_LINES.items() if n > first and path_prefix(k) == prefix]
+    word = re.search(r"(?:unknown type |got |field |constructor |constraint |parameter name |type )'?([\w.]+)", d["message"])
+    word = re.escape(word.group(1).rpartition(".")[2]) if word else None
+    hits = [i for i in range(first, min(after + [len(code) + 1])) for _ in re.findall(rf"\b{word}\b", code[i - 1])] if word else []
+    if hits: d["line"] = hits[1 if "twice" in d["message"] and len(hits) > 1 else 0]
+
+
+def path_prefix(key):
+    kind, _, name = key.partition(":")
+    return name.rpartition(":" if kind == "test" else ".")[0] or None
+
+
 def load_file(path):
+    seen = {}
+    try: return load_graph(path, seen)
+    except AxError as e: locate(e, seen); raise
+
+
+def load_graph(path, seen):
     """Load a module graph (ToDo P1-3): the file at `path` plus its transitive imports, merged
     into one Module. Imported modules' functions/types are registered under `prefix.name` (the
     import name as written); the root module's names stay unprefixed. Modules are memoized by
     absolute path; import cycles are E_IMPORT_CYCLE, missing modules E_IMPORT, non-pub
     cross-module references E_PRIVATE, and a clash between two modules E_DUPLICATE."""
     path = os.path.abspath(path)
-    seen, notes = {}, []
+    notes = []
     import axon_surface
     axon_surface.INTERNAL.clear()
     axon_surface.reset_lines()
@@ -1451,6 +1555,7 @@ def load_file(path):
         return entry
 
     root = go(path, None, [])
+    SURFACE["on"] = path.endswith(".axs")  # not that of the module loaded last
     order, stack, placed = [], [root], set()
     while stack:
         e = stack.pop(0)
@@ -1819,7 +1924,8 @@ class Checker:
     def want(self, got, want, path, what):
         got, want = self._resolve_flex(got, want, path)  # ToDo R7: fix `?`-vars at their first use
         if join(got, want) is None:
-            raise self.conflict(path, tstr(want), path) or AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
+            raise self.conflict(path, tstr(want), path) or AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path,
+                          fix=surface_fix("convert it: (to_str x)", "convert it: `to_str(x)`") if want == "Str" and what.endswith("'+'") else None)
 
     def as_declared(self, node, i, got, path, name):
         """`let x: T = value`: the value must have the type T, and x has it (v0.105; the annotation used to be ignored). Returns the type of x."""
@@ -1847,7 +1953,7 @@ class Checker:
             if r == "Never": return r
             raise self._flex_conflict(i, f"a list ({what})", path)
         if isinstance(t, tuple) and t[0] == "List": return t[1]
-        raise self.conflict(path, f"a list ({what})", path) or AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
+        raise self.conflict(path, f"a list ({what})", path) or AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path, fix=surface_fix("(chars s)", "`s.chars()`") + " is the list of the characters" if t == "Str" else None)
 
     def _inst_fields(self, st, fields):
         """Instantiate a constructor's declared field types with the type arguments of the use
@@ -2043,8 +2149,8 @@ class Checker:
                 if wn in RESERVED or wn in env3:
                     raise AxError("E_SHADOW", f"'{wn}' is reserved or already bound", f"{path}/{wi}/{k}")
                 wt, we = self.tc(wx, env3, f"{path}/{wi}/{k}/1")
-                wt = self.as_declared(ws[k - 1], 1, wt, f"{path}/{wi}/{k}/1", wn)
-                env3[wn] = self.cur_lets[wn] = wt; effs = U(effs, we)
+                wt = self.as_declared(ws[k - 1], 1, self._flexify(wt), f"{path}/{wi}/{k}/1", wn)
+                env3[wn] = self.cur_lets[id(ws[k - 1])] = wt; effs = U(effs, we)
             ni, nexts = cl["next"]
             for k, (nx, (n, _, _, _)) in enumerate(zip(nexts, lvars), 1):
                 nt, ne = self.tc(nx, env3, f"{path}/{ni}/{k}")
@@ -2074,7 +2180,7 @@ class Checker:
             vt = self.as_declared(e, 2, vt, P(2), e[1])
             before = self.inferred.get(P(2))
             if before and self.known(before) == vt: vt = before  # its variables still tell where the type comes from
-            self.cur_lets[e[1]] = vt
+            self.cur_lets[id(e)] = vt
             bt, be = sub(3, {**env, e[1]: vt})
             return bt, U(ve, be)
         if h == "do":
@@ -2088,7 +2194,7 @@ class Checker:
             arity(1); t, ef = sub(1)
             if self.cur_fail_type is None:
                 raise AxError("E_EFFECT", "this function does not declare fail", path,
-                              fix="declare it: (effects fail) or (effects (fail T))")
+                              fix=surface_fix("declare it: (effects fail) or (effects (fail T))", "declare it in the head of the function: `effects fail`"))
             self.want(t, self.cur_fail_type, P(1), "fail payload")
             return "Never", U(ef, {"fail": path})
         if h == "with-resource":
@@ -2113,7 +2219,7 @@ class Checker:
         if h == "nil":
             arity(1); return ("List", parse_type(e[1], P(1), self.tparams)), {}
         if h == "list":
-            if not args: raise AxError("E_FORM", "(list) needs elements", path, fix="use (nil T) for an empty list")
+            if not args: raise AxError("E_FORM", "(list) needs elements", path, fix=surface_fix("use (nil T) for an empty list", "write `[]`"))
             t0, effs = sub(1)
             for i in range(2, len(e)):
                 t, ef = sub(i); effs = U(effs, ef)
@@ -2154,7 +2260,7 @@ class Checker:
                 fields = self._inst_fields(st, ctors[ctor])
                 if len(binders) != len(fields):
                     raise AxError("E_ARITY", f"pattern '{ctor}' needs {len(fields)} binder(s)", f"{cp}/1",
-                                  fix=f"({ctor}{''.join(' ' + f for f, _ in fields)})")
+                                  fix=surface_fix(f"({ctor}{''.join(' ' + f for f, _ in fields)})", "write " + pattern_text(ctor, fields)))
                 env2 = dict(env)
                 for b, (_, ft) in zip(binders, fields):
                     if b == "_": continue
@@ -2169,8 +2275,8 @@ class Checker:
             missing = [c for c in ctors if c not in seen]
             if missing:
                 raise AxError("E_NONEXHAUSTIVE", f"match on {tstr(st)} does not handle: {', '.join(missing)}", path,
-                              fix="add " + " ".join(f"(case ({c}{''.join(' ' + f for f, _ in ctors[c])}) ...)"
-                                                    for c in missing))
+                              fix=surface_fix("add " + " ".join(f"(case ({c}{''.join(' ' + f for f, _ in ctors[c])}) ...)" for c in missing),
+                                              "add " + ", ".join(f"`{pattern_text(c, ctors[c])} => ...`" for c in missing)))
             return rt, effs
 
         if h == "Some":
@@ -2252,7 +2358,7 @@ class Checker:
                 if cft != self.cur_fail_type:
                     raise AxError("E_EFFECT",
                                   f"'{h}' fails with {tstr(cft)} but this function declares {tstr(self.cur_fail_type)}",
-                                  path, fix="make both functions declare the same (effects (fail T)), "
+                                  path, fix=surface_fix("make both functions declare the same (effects (fail T)), ", "make both functions declare the same `effects fail T`, ") +
                                             "or introduce a sum type covering both")
             effs = {}
             # Positional is fine in tests (literals), for recursive self-calls, and — since
@@ -2327,7 +2433,7 @@ class Checker:
             if is_kw(a):
                 raise AxError("E_FORM", f"builtin '{h}' takes positional arguments only", P(i)) \
                     if h in RESERVED else AxError("E_UNBOUND", f"unknown function '{h}'", path,
-                                                  fix=suggest(h, list(self.mod.fns) + list(CTORS)))
+                                                  fix=suggest_call(h, self.mod))
 
         ts, effs = [], {}
         for i in range(1, len(e)):
@@ -2410,7 +2516,7 @@ class Checker:
         if h == "=":
             arity(2)
             if join(ts[0], ts[1]) is None:
-                raise AxError("E_TYPE", f"'=' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
+                raise AxError("E_TYPE", f"'{surface_fix('=', '==')}' compares {tstr(ts[0])} with {tstr(ts[1])}", path)
             return "Bool", effs
         if h == "range": return sig(["Int"] * max(1, min(2, len(args))), ("List", "Int"))
         if h in ("min", "max"):
@@ -2438,7 +2544,7 @@ class Checker:
             raise AxError("E_TYPE", f"'{h}' is a {tstr(env[h])}, not a function", path,
                           fix="only values of a function type Fn(...) -> T can be called")
         raise AxError("E_UNBOUND", f"unknown function '{h}'", path,
-                      fix=suggest(h, list(self.mod.fns) + list(CTORS) + sorted(RESERVED | set(WORLD))))
+                      fix=suggest_call(h, self.mod))
 
     def lib_type(self, h, ts, effs, path, arity, sig):
         P = lambda i: f"{path}/{i}"
@@ -2495,7 +2601,7 @@ class Checker:
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
         t, effs = self.tc_expect(fn.body, env, f"{p}/body", fn.ret, "return value")
         for el, at in self.sorted: self.sortable(el, at)
-        # ToDo R7: the resolved types of `?`-carrying let bindings, for the Rust backend (which
+        # ToDo R7: the resolved types of `?`-carrying let bindings (by node: two branches may use one name, v0.106), for the Rust backend (which
         # re-derives types on its own). A variable no use resolved is unconstrained, so `()` is a
         # valid Rust type for it; `_` is not always inferable (R16: `Result<Rc<Vec<_>>, i64>`).
         self.mod.infer_lets[fn.name] = {n: subst_flex(self.flex, tt, unresolved="Unit")
@@ -2519,7 +2625,7 @@ class Checker:
         if extra:
             k = sorted(extra)[0]
             raise AxError("E_EFFECT", f"body performs undeclared effect '{k}'", effs[k],
-                          fix=f"declare it: (effects {' '.join(sorted(fn.effects | extra))})",
+                          fix=surface_fix(f"declare it: (effects {' '.join(sorted(fn.effects | extra))})", f"declare it in the head of '{fn.name}': `effects {', '.join(sorted(fn.effects | extra))}`"),
                           declared=sorted(fn.effects), inferred=sorted(effs))
         for k in sorted(fn.effects - set(effs)):
             self.warnings.append({"code": "W_UNUSED_EFFECT", "path": p,

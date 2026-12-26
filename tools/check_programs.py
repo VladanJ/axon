@@ -8,12 +8,14 @@ All programs must check and all tests must pass. CASES below are fixed programs,
 
 With --rust the programs are compiled together and their tests run in Rust (needs cargo).
 
-usage: python3 tools/check_programs.py [--n PROGRAMS] [--from SEED] [--jobs N] [--rust] [--keep DIR]        exit 0 iff everything holds
-AXON_ROOT=DIR tests another checkout (negative control: 254 of the first 400 programs fail in v0.104).
+Since v0.106 the programs also use patterns (literals, ranges, `|`, nested, guards, several values), `if let`, `let ... else`, slices and `a..=b`.
+
+usage: python3 tools/check_programs.py [--n PROGRAMS] [--from SEED] [--jobs N] [--rust] [--old] [--keep DIR]        exit 0 iff everything holds
+AXON_ROOT=DIR tests another checkout; --old leaves out what is new in v0.106 (negative control: 254 of the first 400 such programs fail in v0.104).
 
 Of two broken contracts or overflows in the same iteration of a loop either may be reported; the tool accepts both.
 """
-import argparse, collections, concurrent.futures as cf, json, os, random, re, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures as cf, itertools, json, math, os, random, re, signal, subprocess, sys, tempfile
 
 ROOT = os.environ.get("AXON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -78,7 +80,14 @@ def lit(v, t, rust=False):
     return "A" if v[0] == "A" else f"B({lit(v[1], 'Int')})" if v[0] == "B" else f"C({lit(v[1], E)}, {lit(v[2], E)})"
 
 
+def closed(lo, hi, incl):
+    """Python function of a range pattern."""
+    return lambda v: (lo is None or lo <= v) and (hi is None or (v <= hi if incl else v < hi))
+
+
 class Gen:
+    patterns = True  # v0.106: `match` with any patterns, `if let`, `let ... else`, early exits in values, slices, a..=b
+
     def __init__(self, seed, prefix=""): self.r, self.fns, self.n, self.prefix, self.rust = random.Random(seed), [], 0, prefix, bool(prefix)
 
     def name(self, p="v"): self.n += 1; return f"{p}{self.n}"
@@ -101,6 +110,87 @@ class Gen:
         if not vs: return None
         n = self.r.choice(vs); return n, lambda e: e[n]
 
+    # ---- patterns: (text, matcher(value, bindings) -> bool, [(variable, type)])
+    def pat(self, t, d, side):
+        r = self.r; k = r.random()
+        if k < .16: return "_", lambda v, b: True, []
+        if k < .34 or t in (LI, LS) or d <= 0 and t in (OI, P, E):
+            n = self.name("w")
+
+            def bind(v, b): b[n] = v; return True
+            return n, bind, [(n, t)]
+        if t == "Bool": c = r.random() < .5; return str(c).lower(), lambda v, b: v == c, []
+        if t in ("Int", U, "Str"):
+            vals = {"Int": [0, 1, 2] if self.few else [0, 1, 2, 3, 5, 7, -1, -2, 10, -7], U: [0, 1, 2, 3, 9], "Str": ["", "a", "b", "ab", "c0", "-"]}[t]; tests = []
+            for _ in range(r.choice([1, 1, 1, 2, 3])):
+                c = r.choice(vals); q = str(c) if t == "Int" else lit(c, t)
+                if r.random() < .7: tests.append((q, closed(c, c, True))); self.seen[t].add(c); continue
+                c2 = r.choice(vals); incl = r.random() < .5; op = "..=" if incl else ".."; z = str(c2) if t == "Int" else lit(c2, t)
+                if r.random() < .3 and c not in ("", 0): tests.append((q + "..", closed(c, None, True)) if side else (op + z, closed(None, c2, incl)))
+                elif c < c2 or incl and c == c2: tests.append((q + op + z, closed(c, c2, incl)))
+                else: tests.append((q, closed(c, c, True)))
+                self.seen[t] |= {c, c2}
+            return " | ".join(q for q, _ in tests), lambda v, b: any([f(v) for _, f in tests]), []
+        if t == OI:
+            if k < .5: return "None", lambda v, b: v is None, []
+            a, f, vs = self.pat("Int", d - 1, side); return f"Some({a})", lambda v, b: v is not None and f(v[0], b), vs
+        if t == P:
+            ps = [self.pat(x, d - 1, side) for x in ("Int", "Str", LI)]
+            return f"P({', '.join(a for a, _, _ in ps)})", lambda v, b: all([f(x, b) for (_, f, _), x in zip(ps, v[1:])]), [x for _, _, vs in ps for x in vs]
+        if k < .5: return "A", lambda v, b: v[0] == "A", []
+        if k < .75: a, f, vs = self.pat("Int", d - 1, side); return f"B({a})", lambda v, b: v[0] == "B" and f(v[1], b), vs
+        if k < .82: a, f, vs = self.pat("Int", 0, side); return f"A | B({a if not vs else '_'})", lambda v, b: v[0] == "A" or v[0] == "B" and f(v[1], b), []
+        (a, f, vs), (c, g, ws) = self.pat(E, d - 1, side), self.pat(E, d - 1, side)
+        return f"C({a}, {c})", lambda v, b: v[0] == "C" and f(v[1], b) and g(v[2], b), vs + ws
+
+    def pool(self, t, d):
+        """Values of every kind that the patterns tell apart: their literals and the neighbours of these, in constructors up to the depth d."""
+        near = lambda xs: sorted({y for x in xs for y in (x - 1, x, x + 1)})
+        if t == "Int": return near(self.seen["Int"]) or [0]
+        if t == U: return [x for x in near(self.seen[U]) if x >= 0] or [0]
+        if t == "Str": return sorted({y for x in self.seen["Str"] for y in (x, x + "!", x[:-1] + chr(ord(x[-1]) - 1) + "z" if x else "")} | {"zz"})
+        if t == "Bool": return [True, False]
+        if t in (LI, LS): return [()]
+        if t == OI: return [None] + [(x,) for x in self.pool("Int", 0)]
+        if t == P: return [("P", x, y, ()) for x in self.pool("Int", 0) for y in self.pool("Str", 0)]
+        low = [("A",)] + [("B", x) for x in self.pool("Int", 0)]
+        if d == 0: return low
+        sub = self.pool(E, d - 1); return low + [("C", x, y) for x in sub for y in sub]
+
+    def rows(self, env, pure, result, most=5):
+        """A `match` on one to three values. `result(env)` makes the body of a case: (text, function)."""
+        r = self.r; ts = [r.choice(["Int", "Int", "Bool", "Str", OI, OI, E, E, P, U]) for _ in range(r.choice([1, 1, 1, 1, 2, 2, 3]))]
+        vals = [self.expr(t, env, 1, pure) for t in ts]; side = r.random() < .5; self.seen = {"Int": set(), U: set(), "Str": set()}; self.few = E in ts
+        deep = 2 if len(ts) == 1 else 1; found = []
+        for _ in range(r.randint(1, most)):  # (a, b) | (c, d) => ...: only without variables here
+            row = [[self.pat(t, deep, side) for t in ts] for _ in range(2 if len(ts) > 1 and r.random() < .4 else 1)]
+            found.append((row if not any(vs for ps in row for _, _, vs in ps) else row[:1], r.random() < .25))
+        pools = [self.pool(t, deep) for t in ts]
+        while math.prod(map(len, pools)) > 20000: pools.pop(); ts.pop(); vals.pop(); found = [([ps[:-1] for ps in row], g) for row, g in found]
+        left = list(itertools.product(*pools)); cases = []
+        def fits(row, vs, b): return any(all([p[1](v, b) for p, v in zip(ps, vs)]) for ps in row)
+        for row, guarded in [*found, ([[("_", lambda v, b: True, [])] * len(ts)], False)]:
+            hit = [vs for vs in left if fits(row, vs, {})]; ps = row[0]
+            if not hit: continue  # another case covers it, which is an error
+            if not cases and not guarded and len(hit) == len(left): continue
+            names = [x for _, _, vs in ps for x in vs]; env2 = {**env, **{n: (t, False) for n, t in names}}
+            g, fg = self.expr("Bool", env2, 1, pure) if guarded else (None, None)
+            if not guarded: hits = set(map(id, hit)); left = [vs for vs in left if id(vs) not in hits]
+            head = ps[0][0] if len(ts) == 1 else "_" if all(a == "_" for a, _, _ in ps) else " | ".join("(" + ", ".join(a for a, _, _ in ps) + ")" for ps in row)
+            cases.append((head + (f" if {g}" if g else ""), row, fg, result(env2)))
+        if not cases: return None
+        what = vals[0][0] if len(ts) == 1 else "(" + ", ".join(a for a, _ in vals) + ")"
+
+        def go(e):
+            vs = [f(e) for _, f in vals]
+            for _, row, fg, (_, f) in cases:
+                b = {}
+                if fits(row, vs, b):
+                    e.update(b)
+                    if fg is None or fg(e): return f(e)
+            raise AssertionError("no case")
+        return what, [(h, x) for h, _, _, (x, _) in cases], go
+
     def lam(self, ts, rt, env, d):
         """A lambda: (text, function of the frame that gives a Python function)."""
         ps = [self.name("k") for _ in ts]; x, f = self.expr(rt, {**env, **{p: (t, False) for p, t in zip(ps, ts)}}, d, True)
@@ -120,6 +210,9 @@ class Gen:
             if v: return v
             c = self.value(t, 1); return lit(c, t, self.rust), lambda e: c
         X = lambda ty, dd=d - 1: self.expr(ty, env, dd, pure)
+        if self.patterns and d > 1 and r.random() < .12:
+            m = self.rows(env, pure, lambda env2: self.expr(t, env2, d - 2, pure))
+            if m: return f"(match {m[0]} {{ {', '.join(f'{h} => {x}' for h, x in m[1])} }})", m[2]
         k = r.random()
         if k < .10:
             (c, fc), (a, fa), (b, fb) = X("Bool"), X(t), X(t)
@@ -233,6 +326,10 @@ class Gen:
                 xs, j, q = fa(e), fi(e), fb(e)
                 if not 0 <= j <= q <= len(xs): raise Err("E_REQUIRES")
                 return xs[j:q]
+            w = r.random() if self.patterns else 1
+            if w < .3: return f"{a}[{i}..{b}]", sl
+            if w < .5: return f"{a}[{i}..]", lambda e: (lambda xs, j: xs[j:] if 0 <= j <= len(xs) else idx((), 0))(fa(e), fi(e))
+            if w < .7: return f"{a}[..{b}]", lambda e: (lambda xs, q: xs[:q] if 0 <= q <= len(xs) else idx((), 0))(fa(e), fb(e))
             return f"{a}.slice({i}, {b})", sl
         if k == 9: a, fa = X("Int"); return f"range({a} % 5)", lambda e: (lambda n: tuple(range(n)) if n >= 0 else idx((), 0))(rem(fa(e), 5))
         if k == 10: (a, fa), (b, fb) = X("Int"), X(LI); return f"cons({a}, {b})", lambda e: size((fa(e),) + fb(e))
@@ -300,8 +397,49 @@ class Gen:
 
     def body(self, lines): return ["    " + x for x in lines]
 
+    def choice(self, env, d, loop, ret):
+        """Statements of v0.106."""
+        r = self.r; k = r.random(); D = self.depth; body = lambda env2: self.block(env2, max(d - 1, 0), loop, ret, r.randint(1, 2))
+        if k < .5:
+            m = self.rows(env, False, lambda env2: self.block(env2, max(d - 1, 0), loop, ret, 1), 2)  # code after a `return` in a case is copied into the others
+            return m and ([f"match {m[0]} {{"] + [y for h, x in m[1] for y in [f"    {h} => {{"] + self.body(self.body(x)) + ["    },"]] + ["}"], m[2])
+        o, fo = self.expr(OI, env, D); n = self.name("m"); w = r.choice(vals := [None, None, 0, 1, 2, 5]) if k < .75 else None; x = self.name()
+        x1, f1 = self.expr(ret, env, 1); out = r.random() < .3 and loop
+        if k < .75:  # if let
+            env2 = env if w is not None else {**env, n: ("Int", False)}; (a, fa), (b, fb) = body(env2), body(env)
+
+            def il(e):
+                v = fo(e)
+                if v is None or w is not None and v[0] != w: return fb(e)
+                if w is None: e[n] = v[0]
+                fa(e)
+            return [f"if let Some({n if w is None else w}) = {o} {{"] + self.body(a) + ["} else {"] + self.body(b) + ["}"], il
+
+        def leave(e):
+            if out: raise Brk()
+            raise Ret(f1(e))
+        end = "break" if out else f"return {x1}"
+        if k < .87:  # let ... else
+            env[n] = ("Int", False)
+
+            def le(e):
+                v = fo(e)
+                if v is None: leave(e)
+                e[n] = v[0]
+            return [f"let Some({n}) = {o} else {{ {end} }}"], le
+        a, fa = self.expr("Int", {**env, n: ("Int", False)}, 1); up = [q for q, (t, m) in env.items() if m and t == "Int"]; plus = up and r.random() < .5; q = r.choice(up) if plus else x
+        if not plus: env[x] = ("Int", True)
+
+        def ea(e):
+            old = e[q] if plus else 0; v = fo(e)
+            if v is None: leave(e)
+            e[n] = v[0]; e[q] = i64(old + fa(e))
+        return [f"{q} += " * bool(plus) + f"var {x} = " * (not plus) + f"match {o} {{ None => {end}, Some({n}) => {a} }};"], ea
+
     def stmt(self, env, d, loop, ret):
-        r = self.r; k = r.random(); D = self.depth
+        r = self.r; D = self.depth
+        if self.patterns and r.random() < .14: return self.choice(env, d, loop, ret)
+        k = r.random()
         if k < .22 or not any(m for _, m in env.values()):
             t = r.choice(TYPES); mut = r.random() < .65; x, f = self.expr(t, env, D); n = self.name(); env[n] = (t, mut)
             ann = f": {t}" if "[]" in x or "None" in x or r.random() < .2 else ""
@@ -348,7 +486,7 @@ class Gen:
                 if "[]" in x: q = self.name(); pre, x = [f"let {q}: {t} = {x};"], q  # the elements have no type of their own
                 head = f"for {n} in {x} {{"
             else:
-                (a, fa), (b, fb) = self.expr("Int", env, 1), self.expr("Int", env, 1); et = "Int"; head = f"for {n} in ({a} % 4)..({b} % 6) {{"; it = lambda e: range(rem(fa(e), 4), rem(fb(e), 6))
+                (a, fa), (b, fb) = self.expr("Int", env, 1), self.expr("Int", env, 1); et = "Int"; incl = self.patterns and r.random() < .4; head = f"for {n} in ({a} % 4)..{'=' * incl}({b} % 6) {{"; it = lambda e: range(rem(fa(e), 4), rem(fb(e), 6) + incl)
             a, fb_ = self.block({**env, n: (et, False)}, d - 1, True, ret, r.randint(1, 3))
             if w > .8:  # the same as a while loop
                 (c, fc) = self.expr("Bool", {**env, n: ("Int", False)}, 1); lim = r.randint(1, 5)
@@ -421,8 +559,30 @@ def program(seed, nf=8, nt=5, prefix=""):
     return "\n".join(f["text"] for f in g.fns), "\n".join(tests)
 
 
-def check(a):
-    seed, keep = a; import axon as A
+class Slow(BaseException): pass  # not caught by the programs or the tools
+def slow(*_): raise Slow
+
+
+def limited(f):
+    """`f`, stopped after LIMIT seconds: a program must not take exponential time to load (v0.106)."""
+    def g(a):
+        signal.signal(signal.SIGALRM, slow); signal.alarm(LIMIT)
+        try: return f(a)
+        except Slow: return SLOW[f.__name__](a)
+        finally: signal.alarm(0)
+    return g
+
+
+LIMIT, TOO_SLOW = 60, "took more than 60 s"
+SLOW = {"check_": lambda a: (os.path.join(a[1], f"r{a[0]}.axs"), 0, "time", TOO_SLOW), "case_": lambda a: {"file": case_file(a), "at": a[0], "got": TOO_SLOW}}
+def check(a): return limited(check_)(a)
+def case(a): return limited(case_)(a)
+def case_file(a): return os.path.join(a[3], "case_" + re.sub(r"\W+", "_", a[0]) + ".axs")
+
+
+def check_(a):
+    seed, keep, Gen.patterns = a; import axon as A, axon_surface as S
+    S.COPIES = 8 if seed % 3 else 1  # with 1, almost every early exit is noted in a variable (see join_exits)
     fns, tests = program(seed); p = os.path.join(keep, f"r{seed}.axs")
     with open(p, "w") as f: f.write(f"module r{seed}\n\n{HEAD}\n{fns}\n{tests}\n")
     try:
@@ -468,6 +628,30 @@ CASES = [  # (name, program, "ok" (it checks and its tests pass) or the code of 
     ("comparison of a comparison", "fn f(a: Int, b: Int, c: Bool) -> Bool { (a < b) == c }\ntest t: f(1, 2, true)", "ok"),
     ("sort before the type is known", I + "{ var xs = []; let ys = xs.sort(); xs.push([1]); ys.len() + xs.len() }", "E_TYPE"),
     ("a list in itself", I + "{ var xs = []; for i in 0..n { xs.push(xs); } xs.len() }", "E_TYPE"), ("chain", "fn f(a: Int, b: Int, c: Int) -> Bool { a < b < c }", "E_SYNTAX"),
+    # v0.106
+    ("read in vain in a loop", I + "{ var v = 1; if n > 1 { v = [1][n]; } for i in 0..3 { if n == n { continue; } var w = v; } 3 }" + R, "ok"),
+    ("read in vain in a while", I + "{ var v = 1; v = [1][n]; var i = 0; while i < 2 { i += 1; if n == n { continue; } let w = v; } 3 }" + R, "ok"),
+    ("assigned and read in vain in a loop", I + "{ var v = 1; for i in 0..3 { if n == 4 { continue; } v = [1][n]; if n > 9 { break; } for j in 0..2 { if n == n { continue; } var w = v; } } 3 }" + R, "ok"),
+    ("carried around a loop", I + "{ var v = 0; var s = 0; for i in 0..n { if i == 1 { continue; } s += v; v = i; } s }\ntest t: [f(1), f(3), f(4), f(5)] == [0, 0, 2, 5]", "ok"),
+    ("every constructor is listed", "fn f(p: P2) -> Int { match p { A2(Some(0), x) | A2(x, Some(0)) => 1, A2(_, _) => 2, B2 => 3 } }\ntype P2 = A2(a: Option<Int>, b: Option<Int>) | B2\ntest t: [f(B2), f(A2(None, Some(0)))] == [3, 1]", "ok, 0 warnings"),
+    ("a case stands for constructors", "fn f(p: P2, q: P2) -> Int { match (p, q) { (A2, _) => 1, (_, A2) => 2, _ => 3 } }\ntype P2 = A2 | B2 | C2\ntest t: [f(B2, B2), f(C2, A2)] == [3, 2]", "ok, 1 warnings"),
+    ("one constructor needs no other case", "fn f(o: Option<Int>, q: Q) -> Int { match (o, q) { (_, Q(_, 0)) => 1, (Some(3), _) => 2, (None, _) => 3, (_, Q(_, _)) => 4 } }\ntest t: [f(None, Q([], 0)), f(Some(3), Q([], 1)), f(None, Q([], 1)), f(Some(1), Q([], 1))] == [1, 2, 3, 4]", "ok"),
+    ("two ranges that are everything", I + "{ match n { ..=0 => 1, 1.. => 2 } }\ntest t: [f(0), f(1)] == [1, 2]", "ok"), ("two ranges that are not", I + "{ match n { ..=0 => 1, 2.. => 2 } }", "E_NONEXHAUSTIVE"),
+    ("alternatives of several values", "fn f(a: Option<Int>, b: Option<Int>) -> Int { match (a, b) { (Some(x), None) | (None, Some(x)) if x > 0 => x, (Some(x), Some(y)) => x * y, (None, None) => 0, _ => -1 } }\ntest t: [f(Some(3), None), f(None, Some(4)), f(None, Some(-4)), f(Some(2), Some(5)), f(None, None)] == [3, 4, -1, 10, 0]", "ok"),
+    ("an alternative without a value", "fn f(a: Bool, b: Bool) -> Int { match (a, b) { (true, _) | (_, true) => 1, (false, false) => 2 } }\ntest t: [f(true, true), f(false, true), f(false, false)] == [1, 1, 2]", "ok"),
+    ("a value is computed once", I + 'effects io { match say(n) { 0 => 1, 1 | 2 => 2, x if x > 9 => 3, _ => 4 } }\nfn say(n: Int) -> Int effects io { print("x"); n }', "ok"),
+    ("unread variable of a pattern", I + "{ match n / (n - 5) { x => 1 } }", "E_REDUNDANT_CASE"), ("a value that no case reads", I + "{ match (n, 1 / (n - 5)) { (1, _) => 1, _ => 2 } }" + R, "ok"),
+    ("a guard sees the variables of its case only", "fn f(o: Option<Int>) -> Int { match o { Some(x) if x > 3 => x, Some(y) if x > 1 => y, _ => 0 } }", "E_UNBOUND"),
+    ("the same name in two cases", "fn f(o: Option<Int>) -> Int { match o { Some(x) if x > 3 => x, Some(x) => { let y = x; y + 1 } None => { let y = 2; let x = 3; x * y } } }\ntest t: [f(Some(4)), f(Some(1)), f(None)] == [4, 2, 6]", "ok"),
+    ("a changed variable is looked at once", I + "{ var k = n; match k { 1 => { k = 2; } 2 => { k = 1; } j => { k = k + j; } } k }\ntest t: [f(1), f(2), f(4)] == [2, 1, 8]", "ok"),
+    ("a mistake in a guard", I + "{ match n { 1 if 1 / (n - 1) > 0 => 1, _ => 2 } }\ntest t fails E_REQUIRES: f(1)\ntest u: f(2) == 2", "ok"),
+    ("the variable of let and of the case", "fn f(o: Option<Int>) -> Int { let x = match o { Some(x) => x, None => return 0 }; var y = 1; y += x; y }\ntest t: [f(Some(4)), f(None)] == [5, 0]", "ok"),
+    ("let else in a loop", "fn f(xs: List<Option<Int>>) -> Int { var s = 0; for o in xs { let Some(x) = o else { continue }; if x < 0 { break } s += x; } s }\ntest t: f([Some(1), None, Some(2), Some(-1), Some(5)]) == 3", "ok"),
+    ("a hole in a copied case", "fn f(o: Option<Int>) -> Int { match o { Some(1) => 1, Some(2) if 1 > 2 => 2, _ => ?? } }", "ok"),
+    ("a variable that only another branch reads", "fn f(c: Bool, n: Int) -> Int { var s = 0; var t = 0; if n > 0 { var y = 0; if c { y = 1; s = 2; } if y > 0 { t = 1; } } s + t }\ntest t: [f(true, 1), f(false, 1)] == [3, 0]", "ok"),
+    ("many early returns", "fn f(s: Str) -> Int {\n" + "".join(f'    if s.len() > {i} {{ if s[{i}] == "x" {{ return {i} }} }}\n' for i in range(25)) + '    -1\n}\ntest t: [f("aaax"), f("aaa"), f("")] == [3, -1, -1]', "ok"),
+    ("many early exits of a loop", I + "{ var s = 0; for i in 0..n {\n" + "".join(f"    if i > {i} {{ if i % {i + 2} == {i + 1} {{ break }} else if i == {i + 7} {{ continue }} s += 1 }}\n" for i in range(12)) + "    s += 100 }\n    s }\ntest t: [f(1), f(2), f(3), f(9)] == [100, 100, 100, 100]", "ok"),
+    ("largest number", "fn f(n: Int) -> Int { match n { -9223372036854775808 => 1, 0..=9223372036854775807 => 2, _ => 3 } }\ntest t: [f(-9223372036854775807 - 1), f(9223372036854775807), f(-1)] == [1, 2, 3]", "ok"),
 ]
 
 
@@ -508,38 +692,67 @@ def core_import(keep):
     return {"file": p, "at": "a core program imports a surface module", "got": str(bad)} if bad else None
 
 
-def case(a):
-    name, src, want, keep = a; import axon as A; p = os.path.join(keep, "case_" + re.sub(r"\W+", "_", name) + ".axs")
+def case_(a):
+    name, src, want, keep = a; import axon as A; p = case_file(a)
     with open(p, "w") as f: f.write(f"module m\n\n{DECL}{src}\n")
     try:
         mod = A.load_file(p); ck = A.Checker(mod); ck.check()
         got = ck.errors[0]["code"] if ck.errors else next((f"{r.get('got') or r.get('error')}" for t in mod.tests for r in [A.run_unit_test(mod, *t)] if r["status"] != "passed"), "ok")
+        if got == "ok" and want != "ok": got = f"ok, {sum(w['code'] == 'W_WILDCARD' for w in ck.warnings)} warnings"
     except A.AxError as e: got = e.d["code"]
     except Exception as e: got = repr(e)
     return None if got == want else {"file": p, "at": name, "got": f"{got} instead of {want}"}
 
 
-def compiled(lo, n, keep):
+# v0.106: types that only the checker knows: a declared `None` in a loop, an element that is never read, one name for two variables, a bare `None` in a `match`
+KNOWN = """
+fn known1(n: Int) -> Int { var s = 0; for i in 0..n { var e: Option<List<Int>> = None; if i > 1 { s += 1 } match e { Some(x) => { s += x.len() } None => { s += 2 } } } s }
+fn known2(n: Int) -> Int { var s = 0; for i in 0..n { let e = None; let g = []; match e { Some(x) => { s += 1 } None => { s += 2 + g.len() } } } s }
+fn known3(c: Bool) -> Int { if c { let x = None; match x { Some(y) => abs(y), None => 1 } } else { let x = None; match x { Some(y) => y.reverse().len(), None => 2 } } }
+fn known4(n: Int) -> Int { match (None, n) { (Some(y), 1) => 1, _ => 2 } }
+test known: [known1(3), known2(3), known3(true), known3(false), known4(1)] == [7, 6, 1, 2, 2]
+"""
+LEFT_OUT = []
+BIG = 20000  # nodes of the core form: a few random programs are so large that rustc needs gigabytes for them
+
+
+def nodes(x):
+    n, todo = 0, [x]
+    while todo:
+        y = todo.pop(); n += 1
+        if isinstance(y, list): todo += y
+    return n
+
+
+def small(a):
+    s, keep = a; import axon as A; fns, _ = part = program(s, prefix=f"p{s}_"); p = os.path.join(keep, f"part{s}.axs")
+    with open(p, "w") as f: f.write(f"module part{s}\n\n{HEAD}\n{fns}\n")
+    try: return part if sum(nodes(f.body) for f in A.load_file(p).fns.values()) <= BIG else None
+    except A.AxError: return part  # reported by the crate
+
+
+def compiled(lo, n, keep, jobs):
     """All programs in one crate; their unit tests are the tests of the crate."""
-    parts = [program(s, prefix=f"p{s}_") for s in range(lo, lo + n)]; p, out = os.path.join(keep, "many.axs"), os.path.join(keep, "crate")
-    with open(p, "w") as f: f.write("module many\n\n" + HEAD + "\n" + "\n".join(x for x, _ in parts) + "\n" + "\n".join(t for _, t in parts) + "\n" + late().replace("type P { a: Int }\n", "").replace("P(a: xs[0]).a", "xs[0]"))
+    with cf.ProcessPoolExecutor(jobs) as ex: parts = [x for x in ex.map(small, [(s, keep) for s in range(lo, lo + n)]) if x]
+    LEFT_OUT.append(n - len(parts)); p, out = os.path.join(keep, "many.axs"), os.path.join(keep, "crate")
+    with open(p, "w") as f: f.write("module many\n\n" + HEAD + "\n" + "\n".join(x for x, _ in parts) + "\n" + "\n".join(t for _, t in parts) + "\n" + late().replace("type P { a: Int }\n", "").replace("P(a: xs[0]).a", "xs[0]") + KNOWN)
     r = subprocess.run([sys.executable, os.path.join(ROOT, "axon.py"), "rust", p, out], capture_output=True, text=True)
     if r.returncode: return 0, [{"file": p, "at": "rust", "got": (r.stdout + r.stderr)[-1500:]}]
     r = subprocess.run(["cargo", "test", "-q", "--offline"], cwd=out, capture_output=True, text=True); m = re.search(r"(\d+) passed; (\d+) failed", r.stdout)
-    if not m: return 0, [{"file": p, "at": "cargo", "got": r.stderr[:3000]}]
+    if not m: return 0, [{"file": p, "at": "cargo", "got": r.stderr[max(0, r.stderr.find("\nerror")):][:3000]}]
     return int(m[1]), [{"file": p, "at": x, "got": " ".join(y.split())[:300]} for x, y in re.findall(r"---- (\S+) stdout ----\n(.*?)(?=\n----|\nfailures:|\Z)", r.stdout, re.S)]
 
 
 def main():
     ap = argparse.ArgumentParser(); o = ap.add_argument
-    o("--n", type=int, default=400); o("--from", type=int, default=0, dest="lo"); o("--jobs", type=int, default=6); o("--rust", action="store_true"); o("--keep", default="")
-    a = ap.parse_args(); keep = a.keep or tempfile.mkdtemp(prefix="axon-programs-"); os.makedirs(keep, exist_ok=True)
-    if a.rust: tests, bad = compiled(a.lo, a.n, keep); wrong = len(bad)
+    o("--n", type=int, default=400); o("--from", type=int, default=0, dest="lo"); o("--jobs", type=int, default=6); o("--rust", action="store_true"); o("--keep", default=""); o("--old", action="store_true")
+    a = ap.parse_args(); Gen.patterns = not a.old; keep = a.keep or tempfile.mkdtemp(prefix="axon-programs-"); os.makedirs(keep, exist_ok=True)
+    if a.rust: tests, bad = compiled(a.lo, a.n, keep, a.jobs); wrong = len(bad)
     else:
-        with cf.ProcessPoolExecutor(a.jobs) as ex: done = list(ex.map(check, [(s, keep) for s in range(a.lo, a.lo + a.n)], chunksize=2))
+        with cf.ProcessPoolExecutor(a.jobs) as ex: cases = ex.map(case, [(*c, keep) for c in [*CASES, ("late types", late(), "ok")]]); done = list(ex.map(check, [(s, keep, Gen.patterns) for s in range(a.lo, a.lo + a.n)], chunksize=2)); cases = list(cases)
         bad = [{"file": p, "at": at, "got": got[:300]} for p, _, at, got in done if at]; tests = sum(n for _, n, _, _ in done); wrong = len(bad)
-        bad = [b for b in map(case, [(*c, keep) for c in [*CASES, ("late types", late(), "ok")]]) if b] + [b for b in [core_import(keep)] if b] + sorted(bad, key=lambda b: os.path.getsize(b["file"])); wrong = len(bad)
-    ok = not bad; what = f"{a.n} random programs{' compiled to Rust' if a.rust else f' and {len(CASES) + 2} cases'}"
+        bad = [b for b in cases if b] + [b for b in [core_import(keep)] if b] + sorted(bad, key=lambda b: os.path.getsize(b["file"])); wrong = len(bad)
+    ok = not bad; what = f"{a.n - sum(LEFT_OUT)} random programs{f' compiled to Rust ({sum(LEFT_OUT)} larger ones left out)' if a.rust else f' and {len(CASES) + 2} cases'}"
     if ok and not a.keep: import shutil; shutil.rmtree(keep, ignore_errors=True)
     print(json.dumps({"ok": ok, "summary": f"OK: {what} compute what an independent evaluator computes ({tests} tests)" if ok else
                       f"FAIL: {wrong} {'tests' if a.rust else 'programs'} of {what} differ", "tests": tests, "failures": bad[:20], "groups": dict(collections.Counter(
