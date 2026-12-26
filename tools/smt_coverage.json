@@ -41,6 +41,14 @@
     "self-call without structural decrease (R14)": "depth_and_noterm",
     "call argument with an overflow obligation (contract must not discharge it, F15)": "arg_ovf_call",
     "recursive argument with an overflow obligation (hypothesis must not discharge it, F15)": "count_up",
-    "typed empty list [] / (nil T) (F25)": "nil_len_wrong"
+    "typed empty list [] / (nil T) (F25)": "nil_len_wrong",
+    "== on nested lists of Float": "nested_zero",
+    "tuple and record values, field access": "tuple_rem",
+    "match (obligations of a case)": "case_index",
+    "constructor of a sum type / Option": "bad_opt",
+    "do (values that nothing reads)": "unread_index",
+    "names of a contract in the induction hypothesis": "name_clash",
+    "let whose type its place tells (None) before a loop": "best_wrong",
+    "elements of a list are 64-bit": "element_min"
   }
 }

@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.107)
+# Axon language specification (prototype, v0.108)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -71,7 +71,7 @@ imported by several modules is loaded once.
 A local variable or parameter may have the name of a function or builtin. `f(x)` then calls the local if it is a function, and otherwise the function or builtin
 of that name; everywhere else the name means the local. Imported modules and the Rust output follow the same rule (v0.103).
 
-**Tuples** (v0.107). `(A, B)` in the surface is the generic record `Tuple__2<A, B>` with the fields `_0` and `_1`; there is one such type for each size from 2 to 12, added to a program that uses it and shared by all its modules. So the rules for records hold: `==`, contracts, random values in `test`, Rust output (a struct) and hashes need nothing of their own. A value is shown, and given to `run`, as `(tuple 1 "a")`. As with every record, `prove` cannot reason about a function that returns a tuple (`unsupported return type`); with a small `domain` for its parameters it is proved by trying every case.
+**Tuples** (v0.107). `(A, B)` in the surface is the generic record `Tuple__2<A, B>` with the fields `_0` and `_1`; there is one such type for each size from 2 to 12, added to a program that uses it and shared by all its modules. So the rules for records hold: `==`, contracts, random values in `test`, Rust output (a struct) and hashes need nothing of their own. A value is shown, and given to `run`, as `(tuple 1 "a")`.
 
 ### 3.1 User-defined sum types
 
@@ -400,7 +400,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 axon.py check   FILE              static checks -> {ok, errors, warnings, functions: {name: hash}}
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/test only what changed since the last verify
-axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
+axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for Int/Bool/Str/List/U64/Float and, since v0.108, tuples, records, sum types and Option of these (not of Float, and no type that contains itself) (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
 axon.py evidence FILE [FN...|--full]  how well each contract is established: proved | proved_in_domain | tested | assumed | unchecked | refuted, with the weakest link (§9.2)
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)

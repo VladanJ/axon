@@ -81,6 +81,104 @@ I64_LO, I64_HI = (z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1)) if z3 else (None, N
 # `if z3 else` used to bind only the second element, so IntVal ran on None and crashed without z3
 
 
+
+# ------------------------------------------------------------ tuples, records and sum types (v0.108)
+
+DATA = {}   # (type, its constructors) -> Data
+SORTS = {}  # name of the z3 sort -> Data
+
+
+class Data:
+    """The z3 datatype of an instance of a declared type, a tuple or Option. Each gets names of its own: z3 keeps every datatype of the process in one table,
+    and two modules (or two versions of one, in `diff`) may declare different types with one name."""
+
+    def __init__(self, t, ctors, sorts):
+        self.t, self.ctors = t, ctors
+        k = len(DATA); d = z3.Datatype(f"{t[1] if t[0] == 'Adt' else 'Option'}!{k}")
+        for c, fields in ctors: d.declare(f"{c}!{k}", *[(f"{c}.{f}!{k}", s) for (f, _), s in zip(fields, sorts[c])])
+        self.sort = d.create()
+        self.make = {c: self.sort.constructor(i) for i, (c, _) in enumerate(ctors)}
+        self.test = {c: self.sort.recognizer(i) for i, (c, _) in enumerate(ctors)}
+        self.read = {c: [self.sort.accessor(i, j) for j in range(len(fields))] for i, (c, fields) in enumerate(ctors)}
+        SORTS[str(self.sort)] = self
+
+    def is_(self, c, v):
+        """Was `v` built with the constructor c?"""
+        if len(self.ctors) == 1: return z3.BoolVal(True)
+        for c2, make in self.make.items():
+            if v.decl().eq(make): return z3.BoolVal(c == c2)
+        return self.test[c](v)
+
+    def fields(self, c, v):
+        return v.children() if v.decl().eq(self.make[c]) else [r(v) for r in self.read[c]]
+
+
+def fields_of(t):
+    """[(constructor, [(field, type)])] of a type with constructors, with its arguments put in."""
+    cs = A.ctors_of(t); sub = dict(zip(A.TARITY.get(t[1], []), t[2])) if t[0] == "Adt" else {}
+    return [(c, [(f, A.subst(sub, ft)) for f, ft in fs]) for c, fs in cs.items()]
+
+
+def data_of(v):
+    """The Data of a z3 value, or None."""
+    return SORTS.get(str(v.sort())) if v.sort_kind() == z3.Z3_DATATYPE_SORT else None
+
+
+def subst(e, new, used=None):
+    """`e` with other expressions for its free variables. Names of fields and constructors stay, and a variable that `e` declares gets another name if
+    one of the new expressions uses it: in `match o { Some(v) => k == v }` with v + 1 for k, the two v are different (v0.108)."""
+    if used is None:
+        used, todo = set(), list(new.values())
+        while todo:
+            x = todo.pop()
+            if isinstance(x, list): todo += x
+            elif isinstance(x, A.Sym): used.add(str(x))
+    if isinstance(e, A.Sym): return new.get(e, e)
+    if not isinstance(e, list) or not e: return e
+
+    def under(names, body):
+        """The names that `body` sees, renamed if necessary, and the body."""
+        m = {k: v for k, v in new.items() if k not in names}; out = []
+        for n in names:
+            n2 = str(n)
+            while n2 != "_" and n2 in used: n2 += "$"
+            out.append(A.Sym(n2))
+            if n2 != str(n): m[n] = out[-1]
+        return out, subst(body, m, used | {str(n) for n in out})
+    h = e[0]
+    if h == "field": return [h, subst(e[1], new, used), e[2]]
+    if h == "case": names, body = under(e[1][1:], e[2]); return [h, [e[1][0], *names], body]
+    if h == "let" and len(e) == 4: (n,), body = under([e[1]], e[3]); return [h, n, subst(e[2], new, used), body]
+    if h in ("forall", "exists") and len(e) == 3: (n,), body = under(e[1][:1], e[2]); return [h, [n, *(subst(x, new, used) for x in e[1][1:])], body]
+    if h == "nil": return e
+    return [h if isinstance(h, A.Sym) else subst(h, new, used), *(subst(x, new, used) for x in e[1:])]
+
+
+def type_of(sort):
+    """The Axon type of a z3 sort."""
+    if sort.kind() == z3.Z3_DATATYPE_SORT: return SORTS[str(sort)].t
+    if sort == z3.StringSort(): return "Str"
+    if sort.kind() == z3.Z3_SEQ_SORT: return ("List", type_of(sort.basis()))
+    return {z3.Z3_INT_SORT: "Int", z3.Z3_BOOL_SORT: "Bool", z3.Z3_BV_SORT: "U64", z3.Z3_FLOATING_POINT_SORT: "Float"}[sort.kind()]
+
+
+def has_float(sort):
+    """Can z3's `==` differ from Axon's? It compares parts of values bit by bit, so 0.0 and -0.0 in a list would differ."""
+    def there(t): return t == "Float" or isinstance(t, tuple) and any(there(x) for x in (t[2] if t[0] == "Adt" else t[1:]))
+    return there(type_of(sort))  # a declared type with a Float field has no sort
+
+
+def bounds(v, lengths=True):
+    """What holds for every value of a type: an Int has 64 bits, a list or string fewer than 2^62 elements; also for the parts of a tuple or record."""
+    if z3.is_int(v): return [z3.And(I64_LO <= v, v <= I64_HI)]
+    if z3.is_seq(v): return [z3.And(0 <= z3.Length(v), z3.Length(v) <= I64_HI / 2)] if lengths else []
+    d = data_of(v); out = []
+    for c, _ in d.ctors if d else []:
+        part = [b for x in d.fields(c, v) for b in bounds(x, lengths)]
+        if part: out.append(z3.Implies(d.is_(c, v), z3.And(*part)))
+    return out
+
+
 class SMT:
     def __init__(self, fn, mod):
         self.fn, self.mod = fn, mod
@@ -97,6 +195,7 @@ class SMT:
         # actually evaluated (`&&`/`||` short-circuit, the branches of a value-level `if`). Every
         # obligation and every callee assumption created inside is conditional on it.
         self.guard = []
+        self.untyped = False  # v0.108: the last None came from a value such as `None`, whose type its place has to tell
         # ToDo R14: set by _z3_induct while it translates the step case: {"xs": decreasing
         # parameter, "is_int": bool}. A self-call is then an induction-hypothesis call.
         self.induct = None
@@ -132,13 +231,107 @@ class SMT:
         if isinstance(t, tuple) and t[0] == "List":
             s = self.sort(t[1])
             return z3.SeqSort(s) if s is not None else None
+        if isinstance(t, tuple) and t[0] in ("Adt", "Option"): return self.data_sort(t)
         return None
+
+    def data_sort(self, t, inside=()):
+        """v0.108. None for a type that contains itself (z3 could, but a contract about it needs induction over the type) or a Float (its `==`)."""
+        if t in inside or A.has_hole(t) or A.ctors_of(t) is None: return None
+        ctors, sorts = fields_of(t), {}
+        for c, fs in ctors:
+            sorts[c] = []
+            for _, ft in fs:
+                s = self.part_sort(A.subst(self.inst, ft), (*inside, t))
+                if s is None: return None
+                sorts[c].append(s)
+        key = (t, repr(ctors), repr(sorts))
+        if key not in DATA: DATA[key] = Data(t, ctors, sorts)
+        return DATA[key].sort
+
+    def part_sort(self, t, inside):
+        if t == "Float": return None
+        if isinstance(t, tuple) and t[0] == "List":
+            s = self.part_sort(t[1], inside)
+            return z3.SeqSort(s) if s is not None else None
+        return self.data_sort(t, inside) if isinstance(t, tuple) and t[0] in ("Adt", "Option") else self.sort(t)
+
+    def several(self, parts, want):
+        """The values of expressions that have one type, each `(condition, bindings, e)` under its condition. If one of them does not tell its type
+        (`None`, `Leaf`), the others do."""
+        def one(p, want):
+            cond, binds, e = p
+            saved = dict(self.env); self.env.update(binds)
+            try: return self.guarded(cond, lambda: self.val(e, want)) if cond is not None else self.val(e, want)
+            finally: self.env.clear(); self.env.update(saved)
+        n, k = len(self.obl), len(self.call_assume); out = []
+        for p in parts:
+            v = one(p, want)
+            if v is None and not self.untyped: return None
+            if v is not None and want is None: want = v.sort()
+            out.append(v)
+        if all(v is not None for v in out): return out
+        if want is None: return None
+        del self.obl[n:], self.call_assume[k:]; self.untyped = False
+        out = [one(p, want) for p in parts]
+        return out if all(v is not None for v in out) else None
+
+    def construct(self, h, args, want):
+        """A constructor call. The type arguments come from where the value goes (`want`), or else from the values of the fields."""
+        d = SORTS.get(str(want)) if want is not None and want.kind() == z3.Z3_DATATYPE_SORT else None
+        if d is None or h not in d.make: d = None
+        if h in ("Some", "None"): decl, tps, make = [("value", ("Var", "T"))] if h == "Some" else [], ["T"], lambda a: ("Option", a[0])
+        else: tn = A.CTORS[h]; decl, tps, make = A.TYPES[tn][h], A.TARITY.get(tn, []), lambda a: ("Adt", tn, tuple(a))
+        if len(args) != len(decl): return None
+        if d is None and not tps:
+            s = self.sort(make([]))
+            if s is None: self.unsupported = f"unsupported type {A.tstr(make([]))}"; return None
+            d = SORTS[str(s)]
+        if d is not None:
+            vs = [self.val(a, r.range()) for a, r in zip(args, d.read[h])]
+            return None if any(v is None for v in vs) else d.make[h](*vs)
+        vs, sub = [self.val(a) for a in args], {}
+        if any(v is None for v in vs): return None
+
+        def match(p, t):
+            if isinstance(p, tuple) and p[0] == "Var": sub.setdefault(p[1], t)
+            elif isinstance(p, tuple) and isinstance(t, tuple):
+                for x, y in zip(p[2] if p[0] == "Adt" else p[1:], t[2] if t[0] == "Adt" else t[1:]): match(x, y)
+        for (_, ft), v in zip(decl, vs): match(ft, type_of(v.sort()))
+        if any(tp not in sub for tp in tps): self.untyped = True; return None
+        s = self.sort(make([sub[tp] for tp in tps]))
+        if s is None: self.unsupported = f"unsupported type {A.tstr(make([sub[tp] for tp in tps]))}"; return None
+        return SORTS[str(s)].make[h](*vs)
+
+    def bare(self, e):
+        """Is it a constructor call whose type its place has to tell, such as `None` or `Two(1, None)`? Its other parts have been translated then."""
+        if not isinstance(e, list) or not e or not (e[0] in ("Some", "None") or str(e[0]) in A.CTORS): return False
+        for x in e[1:]:
+            self.untyped = False
+            if self.val(x) is None and not (self.untyped and self.bare(x)): return False
+        return True
+
+    def match(self, e, want):
+        v = self.val(e[1]); d = data_of(v) if v is not None else None
+        if d is None: return None
+        parts = []
+        for c in e[2:]:
+            ctor, binders, body = A.case_parts(c, "")
+            parts.append((None if len(d.ctors) == 1 else d.is_(ctor, v), {b: x for b, x in zip(binders, d.fields(ctor, v)) if b != "_"}, body))
+        vs = self.several(parts, want)
+        if vs is None: return None
+        out = vs[-1]  # the cases are complete
+        for (cond, _, _), x in zip(parts[-2::-1], vs[-2::-1]): out = z3.If(cond, x, out)
+        return out
+
+    def equal(self, a, b):
+        """Values of two expressions that are compared; the one that tells its type gives it to the other."""
+        return self.several([(None, {}, a), (None, {}, b)], None) or (None, None)
 
     def vars(self):
         for n, t in self.fn.params:
             s = self.sort(t)
             if s is None:
-                self.unsupported = f"unsupported parameter type {A.show(t)}"
+                self.unsupported = f"unsupported parameter type {A.tstr(t)}"
                 return None
             self.env[n] = z3.Const(n, s)
         # A list or string cannot have more than 2^63-1 elements (len is an Int, itself i64), and two
@@ -151,6 +344,7 @@ class SMT:
         # Int parameters are i64 values by construction (every Int is 64-bit in both backends).
         self.assume += [z3.And(I64_LO <= self.env[n], self.env[n] <= I64_HI)
                         for n, t in self.fn.params if self.sort(t) == z3.IntSort()]
+        self.assume += [b for n, _ in self.fn.params if data_of(self.env[n]) for b in bounds(self.env[n])]  # v0.108
         # Float inputs must be non-NaN — not as an assumption but as *obligations* (ToDo P0-2):
         # IEEE NaN breaks `==`-reflexivity, so a contract without a non-NaN precondition is refuted
         # by the interpreter on NaN, and `proved` must say so. The provers add these obligations.
@@ -201,31 +395,25 @@ class SMT:
         if h == "not" and len(e) == 2:
             v = self.bool(e[1]); return z3.Not(v) if v is not None else None
         if h in CMP and len(e) == 3:
-            a = self.val(e[1]); b = self.val(e[2])
+            a, b = self.equal(e[1], e[2])
             if a is None or b is None: return None
-            if h == "=":
-                if z3.is_fp(a):
-                    return self._fpeq(a, b)
-                if z3.is_seq(a) and str(a.sort()).startswith("Seq(FPSort"):
-                    # ToDo R1: Z3 sequence equality is structural, but the interpreter compares
-                    # list elements with Python `==` (0.0 == -0.0, and two computed NaNs differ).
-                    return None
-                return a == b
-            if h == "!=":
-                if z3.is_fp(a):
-                    return z3.Not(self._fpeq(a, b))
-                if z3.is_seq(a) and str(a.sort()).startswith("Seq(FPSort"):
-                    return None
-                return a != b
+            if h in ("=", "!="):
+                if z3.is_fp(a): return self._fpeq(a, b) if h == "=" else z3.Not(self._fpeq(a, b))
+                # ToDo R1: Z3 sequence equality is structural, but the interpreter compares list elements with Python `==` (0.0 == -0.0, and two
+                # computed NaNs differ). v0.108: also in lists of lists, where [[0.0]] == [[-0.0]] was "proved" to be false.
+                if has_float(a.sort()): self.unsupported = "== on lists of Float"; return None
+                return a == b if h == "=" else a != b
             return self._cmp(h, a, b)
         if h == "if" and len(e) == 4:
             c = self.bool(e[1])
             if c is None: return None
             a = self.guarded(c, lambda: self.bool(e[2])); b = self.guarded(z3.Not(c), lambda: self.bool(e[3]))
             return z3.If(c, a, b) if a is not None and b is not None else None
+        if h in ("match", "field", "let", "do"): return self.val(e)  # v0.108
         return None
 
-    def val(self, e):
+    def val(self, e, want=None):
+        """`want`: the sort of the place where the value goes, if it is known (v0.108)."""
         if isinstance(e, bool): return z3.BoolVal(e)
         if isinstance(e, A.U64): return z3.BitVecVal(int(e), 64)  # before `int`: U64 subclasses int
         if isinstance(e, int): return z3.IntVal(e)
@@ -237,22 +425,32 @@ class SMT:
         if h == "if" and len(e) == 4:
             c = self.bool(e[1])
             if c is None: return None
-            a = self.guarded(c, lambda: self.val(e[2])); b = self.guarded(z3.Not(c), lambda: self.val(e[3]))
-            return z3.If(c, a, b) if a is not None and b is not None else None
+            both = self.several([(c, {}, e[2]), (z3.Not(c), {}, e[3])], want)
+            return z3.If(c, *both) if both else None
         if h == "let" and len(e) == 4:
-            v = self.val(e[2])
-            if v is None: return None
+            self.untyped = False; v = self.val(e[2])
+            if v is None: return self.val(subst(e[3], {e[1]: e[2]}), want) if self.untyped and self.bare(e[2]) else None
             saved = self.env.get(e[1]); self.env[e[1]] = v
-            r = self.val(e[3])
+            r = self.val(e[3], want)
             if saved is None: self.env.pop(e[1], None)
             else: self.env[e[1]] = saved
             return r
+        if h == "do" and len(e) > 1:  # v0.108: values that nothing reads are computed all the same, and may fail
+            if any(self.val(x) is None for x in e[1:-1]): return None
+            return self.val(e[-1], want)
+        if h == "match": return self.match(e, want)
+        if h == "field" and len(e) == 3:
+            a = self.val(e[1]); d = data_of(a) if a is not None else None
+            if d is None: return None
+            (c, fs), = d.ctors
+            return d.fields(c, a)[[f for f, _ in fs].index(str(e[2]))]
+        if h in ("Some", "None") or str(h) in A.CTORS: return self.construct(str(h), e[1:], want)
         if h in CMP and len(e) == 3:
             return self.bool(e)  # comparisons are Bool-valued (body-level `x == y`, `s == "x"`, ...)
         if h in ("not", "and", "or"):
             return self.bool(e)  # Bool connectives in body position (v0.70, ToDo R5)
         if h == "+" and len(e) == 3:
-            a = self.val(e[1]); b = self.val(e[2])
+            a, b = self.several([(None, {}, e[1]), (None, {}, e[2])], want) or (None, None)
             if a is None or b is None: return None
             if z3.is_seq(a) or z3.is_string(a):  # Str/List concatenation
                 return z3.Concat(a, b)
@@ -289,29 +487,27 @@ class SMT:
                 return j - i
             a = self.val(e[1]); return z3.Length(a) if a is not None else None
         if h == "cat" and len(e) == 3:
-            a = self.val(e[1]); b = self.val(e[2])
+            a, b = self.several([(None, {}, e[1]), (None, {}, e[2])], want) or (None, None)
             return z3.Concat(a, b) if a is not None and b is not None else None
         if h == "cons" and len(e) == 3:
-            a = self.val(e[1]); b = self.val(e[2])
+            b = self.val(e[2], want); a = self.val(e[1], b.sort().basis() if b is not None else None)
             return z3.Concat(z3.Unit(a), b) if a is not None and b is not None else None
         if h == "push" and len(e) == 3:
-            a = self.val(e[1]); b = self.val(e[2])
+            a = self.val(e[1], want); b = self.val(e[2], a.sort().basis() if a is not None else None)
             return z3.Concat(a, z3.Unit(b)) if a is not None and b is not None else None
         if h == "list":
             if not e[1:]: return None
-            first = self.val(e[1])
-            if first is None: return None
-            acc = z3.Empty(z3.SeqSort(first.sort()))
-            for x in e[1:]:
-                v = self.val(x)
-                if v is None: return None
-                acc = z3.Concat(acc, z3.Unit(v))
+            vs = self.several([(None, {}, x) for x in e[1:]], want.basis() if want is not None else None)
+            if vs is None: return None
+            acc = z3.Empty(z3.SeqSort(vs[0].sort()))
+            for v in vs: acc = z3.Concat(acc, z3.Unit(v))
             return acc
         if h == "nil" and len(e) == 2:  # (nil T) names the element type (R.2 F25)
             try:
                 s = self.sort(("List", A.parse_type(e[1], "", list(getattr(self.fn, "type_params", [])))))
             except A.AxError:
                 return None
+            if s is None and want is not None and want.kind() == z3.Z3_SEQ_SORT: s = want  # (nil ?)
             return z3.Empty(s) if s is not None else None
         if h == "slice" and len(e) == 4:
             a = self.val(e[1]); i = self.val(e[2]); j = self.val(e[3])
@@ -322,6 +518,8 @@ class SMT:
             a = self.val(e[1]); i = self.val(e[2])
             if a is None or i is None: return None
             self.obligation(z3.And(0 <= i, i < z3.Length(a)), "get(xs, i): 0 <= i < len(xs)")
+            facts = bounds(a[i], lengths=False)  # v0.108: elements are values of their type, so an Int has 64 bits
+            if facts: self.call_assume.append(z3.Implies(z3.And(*self.guard, 0 <= i, i < z3.Length(a)), z3.And(*facts)))
             return a[i]
         if h == "pop" and len(e) == 2:
             a = self.val(e[1])
@@ -392,7 +590,7 @@ class SMT:
             self.unsupported = f"callee arity mismatch at {h}"
             return None
         o_args = len(self.obl)
-        avs = [self.val(x) for x in e[1:]]
+        avs = [self.val(x, self.sort(t)) for x, (_, t) in zip(e[1:], callee.params)]
         if any(v is None for v in avs):
             return None
         # ToDo R.2 F15: the call only happens if evaluating its arguments did not fail
@@ -413,7 +611,7 @@ class SMT:
             self.unsupported = f"unsupported callee requires of {h}"
             return None
         r = self.fresh(ret_s, f"call.{h}")
-        facts = [z3.And(I64_LO <= r, r <= I64_HI)] if ret_s == z3.IntSort() else []
+        facts = bounds(r, lengths=False)
         if callee.ensures:
             saved = dict(self.env)
             for (n, _), v in zip(callee.params, avs):
@@ -478,20 +676,20 @@ class SMT:
         reqs = []
         for r in fn.requires:
             o0 = len(self.obl)
-            rz = self.bool(A._subst_many(r, actual))
+            rz = self.bool(subst(r, actual))
             del self.obl[o0:]
             if rz is None:
                 self.unsupported = self.unsupported or "unsupported recursive requires"
                 return None
             reqs.append(rz)
             self.obligation(rz, f"recursive call {fn.name}: requires")
-        ih = self.fresh(z3.IntSort(), "ih")
-        facts = [z3.And(I64_LO <= ih, ih <= I64_HI)]
+        ih = self.fresh(self.sort(fn.ret), "ih")  # v0.108: any result type, not only Int
+        facts = bounds(ih, lengths=False)
         saved = self.env.get("result"); self.env["result"] = ih
         try:
             for en in fn.ensures:
                 o0 = len(self.obl)
-                enz = self.bool(A._subst_many(en, actual))
+                enz = self.bool(subst(en, actual))
                 # evaluating the ensures cannot fail in any state satisfying the requires: the
                 # base and step cases verify exactly that, so by induction it holds here too
                 del self.obl[o0:]
@@ -579,6 +777,14 @@ def _fp_num(v):
 
 
 def _model_val(smt, v):
+    d = data_of(v)
+    if d:  # v0.108
+        v = z3.simplify(v)
+        for c, make in d.make.items():
+            if v.decl().eq(make):
+                xs = [_model_val(smt, x) for x in v.children()]
+                return None if any(x is None for x in xs) else A.Con(c, xs)
+        return None
     if z3.is_int(v): return v.as_long()
     if z3.is_bv(v): return A.U64(v.as_long())
     if z3.is_bool(v): return z3.is_true(v)
@@ -630,8 +836,14 @@ def _unquote(s):
 
 
 def _split_top(s):
-    parts, depth, cur = [], 0, []
+    parts, depth, cur, quoted, skip = [], 0, [], False, False
     for c in s:
+        if quoted or c == '"':  # v0.108: blanks and brackets in strings are no structure
+            cur.append(c)
+            if skip: skip = False
+            elif c == "\\": skip = True
+            elif c == '"': quoted = not quoted
+            continue
         if c == "(": depth += 1
         elif c == ")": depth -= 1
         if c.isspace() and depth == 0:
@@ -645,7 +857,7 @@ def _split_top(s):
 def cex_val(s, t):
     """Parse a `vshow`-rendered counterexample value back into an interpreter value."""
     if s is None: return None
-    if t == "Int": return int(s)
+    if t == "Int": return n if -2**63 <= (n := int(s)) < 2**63 else None  # v0.108: there is no such Int; elements of lists have no bounds in z3
     if t == "U64": return A.U64(int(s))
     if t == "Float": return float(s)
     if t == "Bool": return s == "true"
@@ -654,8 +866,15 @@ def cex_val(s, t):
         s = s.strip()
         if s == "(nil ?)": return []
         if s.startswith("(list ") and s.endswith(")"):
-            return [cex_val(x, t[1]) for x in _split_top(s[len("(list "):-1])]
+            xs = [cex_val(x, t[1]) for x in _split_top(s[len("(list "):-1])]
+            return None if any(x is None for x in xs) else xs
         return None
+    if isinstance(t, tuple) and t[0] in ("Adt", "Option") and s[:1] == "(" and s[-1:] == ")":  # v0.108
+        name, *parts = _split_top(s[1:-1])
+        for c, fs in fields_of(t):
+            if len(fs) == len(parts) and name == ("tuple" if A.tuple_size(c) else c.rpartition(".")[2]):
+                xs = [cex_val(x, ft) for x, (_, ft) in zip(parts, fs)]
+                return None if any(x is None for x in xs) else A.Con(c, xs)
     return None
 
 
@@ -859,8 +1078,8 @@ def z3_prove(fn, mod, timeout=5, proved=None):
     smt = SMT(fn, mod)
     smt.proved = set(proved or ())
     ret = A.subst(smt.inst, fn.ret)
-    if ret not in ("Int", "Bool", "Str", "U64", "Float"):
-        return "unknown", "unsupported return type"
+    if smt.sort(ret) is None:  # v0.108: also lists, tuples, records, sum types and Option
+        return "unknown", f"unsupported return type {A.tstr(ret)}"
     # No `ensures` is fine (ToDo R5): "proved" then means total — every obligation holds under the
     # requires — and a caller may assume nothing about the result but the callee's requires.
     if smt.vars() is None:
@@ -919,8 +1138,8 @@ def _z3_body(fn, mod, smt, timeout):
             continue
         # peel `let` bindings off the result expression (loops live under them)
         lets, core = [], res_expr
-        while isinstance(core, list) and core and core[0] == "let" and len(core) == 4:
-            lets.append((core[1], core[2])); core = core[3]
+        while isinstance(core, list) and core and (core[0] == "let" and len(core) == 4 or core[0] == "do" and len(core) == 3):
+            lets.append((core[1], core[2]) if core[0] == "let" else (None, core[1])); core = core[-1]
         if isinstance(core, list) and core and core[0] == "loop":
             st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc],
                                assume=pc_assume)
@@ -933,7 +1152,7 @@ def _z3_body(fn, mod, smt, timeout):
         as1 = len(smt.call_assume)
         for c in smt.nan_obl:  # the contract must imply non-NaN Float inputs
             smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
-        rv = smt.val(res_expr)
+        rv = smt.val(res_expr, smt.sort(fn.ret))
         if rv is None:
             return "unknown", smt.unsupported or "unsupported body expression"
         obls = smt.obl[obl1:]
@@ -973,6 +1192,12 @@ def _decrease(fn, cond, step):
     return None
 
 
+def subst_loop(node, new):
+    """The same for a loop: the variables it declares are new names (the checker allows no shadowing), so only their types and the names stay."""
+    return [node[0], *([c[0], *([v[0], v[1], subst(v[2], new)] for v in c[1:])] if c[0] == "vars" else [c[0], *([v[0], subst(v[1], new)] for v in c[1:])] if c[0] == "with"
+                       else [c[0], *(subst(x, new) for x in c[1:])] for c in node[1:])] if new else node
+
+
 def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     """Verify a `(loop ...)` result expression under the path context `ctx` (list of z3 bools).
     `assume` carries the proved callees' ensures from outside the loop (ToDo R5).
@@ -983,18 +1208,22 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     ensures. A loop without `invariant` clauses can still be refuted (exit check over all states)
     but not proved, mirroring the interpreter's own guarantees."""
     asms = list(assume)
+    late = {}  # v0.108: variables such as `None`, whose type the loop tells
     for n, e in lets:
+        e = subst(e, late); smt.untyped = False
         obl_let = len(smt.obl)
         as_let = len(smt.call_assume)
         v = smt.val(e)
-        if v is None:
+        if v is None and not (n is not None and smt.untyped and smt.bare(e)):
             return "unknown", smt.unsupported or "unsupported let binding before loop"
         st, cex = _verify(smt, ctx, smt.obl[obl_let:], [], timeout,  # ToDo R1: let obligations
                           assume=asms + smt.call_assume[as_let:])
         if st != "proved":
             return st, cex
         asms += smt.call_assume[as_let:]
-        smt.env[n] = v
+        if v is None: late[n] = e
+        elif n is not None: smt.env[n] = v
+    node = subst_loop(node, late)
     lvars, cl = A.loop_parts(node, "")
     names = [n for n, _, _, _ in lvars]
     invs = cl.get("invariant", (0, []))[1]
@@ -1023,7 +1252,9 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
         smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
     inits = {}
     for (n, t, init, _) in lvars:
-        iv = smt.val(init)
+        try: want = smt.sort(A.parse_type(t, "", list(getattr(fn, "type_params", []))))
+        except A.AxError: want = None
+        iv = smt.val(init, want)
         if iv is None:
             return "unknown", smt.unsupported or "unsupported loop init"
         inits[n] = iv
@@ -1045,7 +1276,7 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     # ---- arbitrary iteration state V (fresh consts: "for all states") ----
     vc = {n: smt.fresh(iv.sort(), "lv") for n, iv in inits.items()}
     # loop variables are i64 values in the interpreter; bound the arbitrary state the same way
-    vb = [z3.And(I64_LO <= v, v <= I64_HI) for v in vc.values() if z3.is_int(v)]
+    vb = [b for v in vc.values() for b in bounds(v, lengths=False)]
     saved1 = set_vars(vc)
     obl1 = len(smt.obl)
     as1 = len(smt.call_assume)
@@ -1095,7 +1326,7 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
         smt.env[wn] = wv
     obl4 = len(smt.obl)
     as4 = len(smt.call_assume)
-    vp = [smt.val(nx) for nx in nexts]
+    vp = [smt.val(nx, inits[n].sort()) for n, nx in zip(names, nexts)]
     obl_next = smt.obl[obl4:]
     restore(saved1)  # drop the V bindings; `with` names stay (the result cannot reference them)
     if any(v is None for v in vp):
@@ -1124,7 +1355,7 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     saved3 = set_vars(vc)
     obl6 = len(smt.obl)
     as6 = len(smt.call_assume)
-    rv = smt.val(res)
+    rv = smt.val(res, smt.sort(fn.ret))
     obl_res = smt.obl[obl6:]
     restore(saved3)
     if rv is None:
@@ -1143,9 +1374,9 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     if any(en is None for en in ens):
         return "unknown", smt.unsupported or "unsupported ensures"
     return _verify(smt, exit_ctx, ens_obls, ens, timeout, assume=smt.call_assume[as_ens:])
+
+
 def _z3_induct(fn, mod, smt, timeout):
-    if fn.ret != "Int":
-        return "unknown", "induction only for Int results"
     body = fn.body
     if not (isinstance(body, list) and len(body) == 4 and body[0] == "if"):
         return "unknown", "induction needs a top-level if"
@@ -1169,7 +1400,7 @@ def _z3_induct(fn, mod, smt, timeout):
     as_base = len(smt.call_assume)
     for c in smt.nan_obl:  # the contract must imply non-NaN Float inputs
         smt.obligation(c, "Float parameter is non-NaN (a NaN input breaks ==)")
-    bv = smt.val(base)
+    bv = smt.val(base, smt.sort(fn.ret))
     if bv is None: return "unknown", smt.unsupported or "unsupported base"
     base_obls = smt.obl[obl1:]
     base_assume = smt.call_assume[as_base:]
@@ -1219,7 +1450,7 @@ def _z3_induct_steps(fn, smt, step, pos0, timeout):
         pos = [*pos0, *pc]
         obl2 = len(smt.obl)
         as2 = len(smt.call_assume)
-        sv = smt.val(res_expr)
+        sv = smt.val(res_expr, smt.sort(fn.ret))
         if sv is None: return "unknown", smt.unsupported or "unsupported step"
         step_obls = smt.obl[obl2:]
         step_assume = smt.call_assume[as2:]

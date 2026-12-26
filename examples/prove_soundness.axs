@@ -460,3 +460,49 @@ fn nil_len_wrong(k: Int) -> Int
 requires k >= 0 && k <= 10
 ensures result == 1
 { let xs: List<Int> = []; xs.len() + k * 0 }
+
+// ---- v0.108: tuples, records, sum types, Option. All of these are false, or fail for some input. ----
+
+// "proved" at least from v0.67 to v0.107: == on lists of lists of Float compared bit by bit, but 0.0 == -0.0
+fn nested_zero(x: Float) -> Bool
+requires x == 0.0
+ensures !result
+{ [[0.0]] == [[-0.0 * (x + 1.0)]] }
+
+// the remainder of a negative number is negative
+fn tuple_rem(a: Int) -> (Int, Int)
+requires a >= -100 && a <= 100
+ensures result.1 >= 0
+{ (a / 7, a % 7) }
+
+// the index in the case Some(i) is not checked
+fn case_index(o: Option<Int>, xs: List<Int>) -> Int
+ensures true
+{ match o { Some(i) => xs[i], None => 0 } }
+
+// a value that nothing reads is computed all the same
+fn unread_index(xs: List<Int>) -> Int
+ensures result == 0
+{ let x = xs[0]; 0 }
+
+// the v of the body is not the v of the contract: name_clash(1, 5) is 0 (found by tools/prove_data_fuzz.py before the release)
+fn name_clash(n: Int, k: Int) -> Int
+requires n >= 0 && n <= 9
+ensures match Some(5) { Some(v) => k != v || result == 1, None => true }
+{ if n == 0 { if k == 5 { 1 } else { 0 } } else { let v = 3; name_clash(n - 1, v) } }
+
+// None says nothing about the elements that the loop has not seen
+fn best_wrong(xs: List<Int>) -> Option<Int>
+ensures result != None
+{
+    var best: Option<Int> = None
+    var i = 0
+    while i < xs.len() invariant i >= 0 && i <= xs.len() { best = Some(xs[i]); i += 1 }
+    best
+}
+
+// an element can be the smallest Int there is, but not smaller
+fn element_min(xs: List<Int>) -> Bool
+requires xs.len() > 0
+ensures result
+{ xs[0] > -9223372036854775807 - 1 }

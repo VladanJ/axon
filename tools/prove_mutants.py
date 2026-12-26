@@ -9,6 +9,7 @@ is a soundness violation (the prover claimed a contract the runtime refutes).
 usage: python3 tools/prove_mutants.py [FILE...]   (default: all examples)
 """
 import glob, json, os, sys
+from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import axon as A
 
@@ -50,65 +51,46 @@ def require_drop_mutants(requires):
         yield requires[:i] + requires[i + 1:]
 
 
+def refute(mod, fn):
+    """A counterexample from the property tester, or None. E_DEPTH does not count: it is the interpreter's limit on recursion, not the meaning of the program
+    (as in tools/prove_fuzz.py); the search then goes on with other inputs (v0.108: until then no recursion with an unbounded parameter was mutated)."""
+    for seed in range(3):
+        try: p = A.prop_test(mod, fn, n=200, seed=seed, quiet=True)
+        except Exception: return None
+        if p.get("status") != "counterexample": return None
+        if (p.get("error") or {}).get("code") != "E_DEPTH": return p
+    return None
+
+
+def audit(path):
+    """(mutants, refutable ones, violations) of one file."""
+    total = refutable = 0; violations = []
+    try: mod = A.load_file(path)
+    except A.AxError: return 0, 0, []
+    ck = A.Checker(mod); ck.check()
+    if ck.errors: return 0, 0, []
+    for r in A.prove(mod, list(mod.fns))["functions"]:
+        if r["status"] != "proved": continue
+        fn = mod.fns[r["fn"]]; params = [n for n, _ in fn.params]; req, ens = fn.requires, fn.ensures
+        # mutate each clause; drop one clause of the requires
+        todo = [("ensures", ens[:i] + [m] + ens[i + 1:], json.dumps(m, default=str)[:120]) for i, e in enumerate(ens) for m in expr_mutants(e, params)]
+        todo += [("requires", req[:i] + [m] + req[i + 1:], json.dumps(m, default=str)[:120]) for i, e in enumerate(req) for m in expr_mutants(e, params)]
+        todo += [("requires", m, "dropped requires") for m in require_drop_mutants(req)]
+        for clause, mutant, text in todo:
+            setattr(fn, clause, mutant); total += 1
+            p = refute(mod, fn)
+            if p:
+                refutable += 1
+                if any(x["status"] == "proved" for x in A.prove(mod, [fn.name]).get("functions", [])):
+                    violations.append({"file": os.path.basename(path), "fn": fn.name, "mutant": text, "input": p.get("input"), "error": (p.get("error") or {}).get("code")})
+            fn.requires, fn.ensures = req, ens
+    return total, refutable, violations
+
+
 def main():
     paths = sys.argv[1:] or sorted(glob.glob("examples/*.ax") + glob.glob("examples/*.axs"))
-    total_mutants = refutable = 0
-    violations = []
-    for path in paths:
-        try:
-            mod = A.load_file(path)
-        except A.AxError:
-            continue
-        ck = A.Checker(mod); ck.check()
-        if ck.errors:
-            continue
-        res = A.prove(mod, list(mod.fns))
-        for r in res["functions"]:
-            if r["status"] != "proved":
-                continue
-            fn = mod.fns[r["fn"]]
-            params = [n for n, _ in fn.params]
-            orig_req, orig_ens = fn.requires, fn.ensures
-            # mutate each ensures clause
-            for en_i, en in enumerate(orig_ens):
-                for mutant in expr_mutants(en, params):
-                    fn.ensures = orig_ens[:en_i] + [mutant] + orig_ens[en_i + 1:]
-                    total_mutants += 1
-                    try: p = A.prop_test(mod, fn, n=200, quiet=True)
-                    except Exception: fn.ensures = orig_ens; continue
-                    if p.get("status") == "counterexample":
-                        refutable += 1
-                        pr = A.prove(mod, [fn.name])
-                        if any(x["status"] == "proved" for x in pr.get("functions", [])):
-                            violations.append({"file": os.path.basename(path), "fn": fn.name,
-                                               "mutant": json.dumps(mutant, default=str)[:120]})
-                    fn.ensures = orig_ens
-            # mutate requires: mutate each clause, and drop one clause
-            for rq_i, rq in enumerate(orig_req):
-                for mutant in expr_mutants(rq, params):
-                    fn.requires = orig_req[:rq_i] + [mutant] + orig_req[rq_i + 1:]
-                    total_mutants += 1
-                    try: p = A.prop_test(mod, fn, n=200, quiet=True)
-                    except Exception: fn.requires = orig_req; continue
-                    if p.get("status") == "counterexample":
-                        refutable += 1
-                        pr = A.prove(mod, [fn.name])
-                        if any(x["status"] == "proved" for x in pr.get("functions", [])):
-                            violations.append({"file": os.path.basename(path), "fn": fn.name,
-                                               "mutant": json.dumps(mutant, default=str)[:120]})
-                    fn.requires = orig_req
-            for mutant in require_drop_mutants(orig_req):
-                fn.requires = mutant
-                total_mutants += 1
-                try: p = A.prop_test(mod, fn, n=200, quiet=True)
-                except Exception: fn.requires = orig_req; continue
-                if p.get("status") == "counterexample":
-                    refutable += 1
-                    pr = A.prove(mod, [fn.name])
-                    if any(x["status"] == "proved" for x in pr.get("functions", [])):
-                        violations.append({"file": os.path.basename(path), "fn": fn.name,
-                                           "mutant": "dropped requires"})
-                fn.requires = orig_req
+    with ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: rs = list(ex.map(audit, paths))
+    total_mutants, refutable, violations = sum(r[0] for r in rs), sum(r[1] for r in rs), [v for r in rs for v in r[2]]
     print(json.dumps({
         "ok": not violations,
         "mutants": total_mutants,

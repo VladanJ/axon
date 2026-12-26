@@ -1,8 +1,8 @@
 // Prover completeness suite (ToDo P0-1). Every contract here is TRUE (so `test` finds no
 // counterexample); `prove` should report as many as possible as "proved". The goal is to show what
 // the provers *can* prove and to guard against regressions in coverage. Since v0.63 the SMT backend
-// (z3) proves 29 of the original 30 (the Option/sum-type `match` still reports "unbounded" — an honest
-// gap); the short-circuit cases at the end were added by the review of v0.75.
+// (z3) proves all but one of the original 30, and since v0.108 also that one, a `match` on an Option;
+// the short-circuit cases were added by the review of v0.75.
 module prove_complete
 
 // ---- linear integer arithmetic (symbolic_prove) ----
@@ -213,3 +213,46 @@ fn nil_len(k: Int) -> Int
 requires k >= 0 && k <= 10
 ensures result == k
 { let xs: List<Int> = []; xs.len() + k }
+
+// ---- v0.108: tuples, records, sum types, Option ----
+type Span { lo: Int, hi: Int }
+type Shape = Dot | Circle(r: Int) | Rect(w: Int, h: Int)
+
+fn div_rem(a: Int, b: Int) -> (Int, Int)
+requires b > 0 && a >= 0
+ensures result.0 * b + result.1 == a && result.1 >= 0 && result.1 < b
+{ (a / b, a % b) }
+
+// the contract of div_rem is all that this needs
+fn minutes(s: Int) -> Int
+requires s >= 0 && s <= 1000000
+ensures result * 60 <= s && s < result * 60 + 60
+{ let (m, _) = div_rem(s, 60); m }
+
+fn ordered(a: Int, b: Int) -> Span
+ensures result.lo <= result.hi && (result == Span(a, b) || result == Span(b, a))
+{ if a < b { Span(a, b) } else { Span(b, a) } }
+
+fn first_of(xs: List<Int>) -> Option<Int>
+ensures match result { Some(x) => xs.len() > 0 && x == xs[0], None => xs.len() == 0 }
+{ if xs.len() == 0 { None } else { Some(xs[0]) } }
+
+fn area_of(s: Shape) -> Int
+requires match s { Dot => true, Circle(r) => r >= 0 && r <= 1000, Rect(w, h) => w >= 0 && w <= 1000 && h >= 0 && h <= 1000 }
+ensures result >= 0
+{ match s { Dot => 0, Circle(r) => 3 * r * r, Rect(w, h) => w * h } }
+
+fn last_seen(xs: List<Int>) -> Option<Int>
+ensures (result == None) == (xs.len() == 0)
+{
+    var best: Option<Int> = None
+    var i = 0
+    while i < xs.len() invariant i >= 0 && i <= xs.len() && (best == None) == (i == 0) { best = Some(xs[i]); i += 1 }
+    best
+}
+
+// a recursion whose result is a pair, with a parameter that has the name of a field
+fn count_down(lo: Int, s: Span) -> (Int, Int)
+requires lo >= 0 && lo <= 100
+ensures result == (0, s.lo)
+{ if lo == 0 { (0, s.lo) } else { count_down(lo - 1, s) } }
