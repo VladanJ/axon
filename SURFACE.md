@@ -54,7 +54,7 @@ Imports resolve relative to the importing file first, then the working directory
 by several modules is loaded once.
 
 Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `U64` (unsigned 64-bit, wrapping like C's `uint64_t`; literals `123u64`, `0xffu64`; convert with `to_u64(n)` / `to_int(u)`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
-`Option<T>`, and declared types. Comments: `// ...`.
+`Option<T>`, tuples `(Int, Str)`, and declared types. Comments: `// ...`.
 
 ## Statements (inside `{ }`, one per line or separated by `;`)
 
@@ -62,15 +62,20 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 |---|---|
 | `let x = e` / `let x: T = e` | Immutable binding |
 | `var x = e` / `var x: T = e` | Variable that may be reassigned |
-| `x = e`, `x += e`, `x -= e`, `x *= e` | Reassign a `var` (assigning a `let` or a parameter is an error) |
+| `x = e`, `x += e`, `-=`, `*=`, `/=`, `%=` | Reassign a `var` (assigning a `let` or a parameter is an error) |
 | `xs[i] = e` | Replace element i of a `var` list (in place in compiled code) |
-| `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last |
+| `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last. As the last line of a block that is used as a value, they are that value: `if c { xs } else { xs.push(n) }` (v0.105) |
 | `if c { ... } else if d { ... } else { ... }` | Statement or expression |
-| `match e { Ctor(a, b) => ..., Other => ... }` | Lists **every** constructor. A last `_ => ...` stands for those not listed and warns which it hides (`W_WILDCARD`) |
+| `match e { Ctor(a, b) => ..., Other => ... }` | Covers **every** value. A last `_ => ...` stands for the constructors not listed and warns which it hides (`W_WILDCARD`). See [Patterns](#patterns-v0106) |
+| `if let Some(x) = e { ... } else { ... }` | The first block if the pattern fits (v0.106) |
+| `let Some(x) = e else { return ... }` | Binds x for the rest of the block; the `else` block must end with `return`, `break`, `continue` or `fail` (v0.106) |
 | `while cond { ... }` | Optionally followed by `invariant e` and `decreases e` lines before `{` |
-| `for i in a..b { ... }` | i = a, a+1, ..., b-1 (bounds evaluated once) |
+| `for i in a..b { ... }`, `for i in a..=b { ... }` | i = a, a+1, ..., b-1, or up to and including b (bounds evaluated once) |
 | `for x in xs { ... }` | Each element of a list |
-| `return e` | Anywhere, including inside nested loops |
+| `return e` | Anywhere, including inside nested loops and in a branch or case of a value: `let d = match m { 2 => 28, _ => return 0 }` |
+| `let (a, b) = e`, `var (a, b) = e`, `let (mut a, b) = e` | Take a tuple apart (v0.107); `_` leaves a part out |
+| `(a, b) = (b, a)`, `(xs[i], xs[j]) = ...` | Assign several at once: the right side is computed first |
+| `for (a, b) in ps { ... }`, `for (i, x) in xs.enumerate() { ... }` | A list of tuples; each element with its index |
 | `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
 | `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
 | `assume "text"` | Records an unconfirmed assumption; no runtime effect, listed in every report (also at the top level or as a clause) |
@@ -79,6 +84,11 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).
+
+**Every value counts (v0.105).** A value that nothing reads is still checked and computed: `let x = xs[9]` or `let ok = check(n)` breaks a contract although `x`
+and `ok` are never used, and `let x = p.typo` is an error. The declared type of a variable is compared with its value and is the type of the variable.
+The order is that of the text: `for i in a..b` evaluates `a` and then `b`, and `xs[i] = v` evaluates `v` and then `i`. One freedom remains: if two
+statements in the same iteration of a loop break a contract or overflow, the error can name the second one. A declared `fail` keeps its place.
 
 **Names.** A name may not be redeclared in the same scope or shadow one from an enclosing scope (a second
 `let x` inside the scope of `x` is an error; use `var` + assignment). Reusing a name in **sibling** scopes is fine:
@@ -115,10 +125,12 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `+ - *` | Int or Float arithmetic; `+` also concatenates strings and lists |
 | `/ %` | Division and remainder **truncating toward zero** for Int (like Rust/C); `/` is real division for Float. Floor versions: `div(a, b)`, `mod(a, b)`. Int→Float: `to_float(n)` |
 | `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63; a left shift that overflows 64 bits is an error in compiled code, like `*`) |
-| `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
+| `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain; `(a < b) == c` with parentheses is fine |
 | `&& \|\| !` | Boolean logic (short-circuit) |
 | `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
+| `s[a..b]`, `s[a..=b]`, `s[a..]`, `s[..b]` | Part of a string or list, as `slice` (v0.106) |
 | `p.x` | Record field |
+| `(a, b)`, `p.0`, `p.1` | A tuple and its parts (v0.107). See [Tuples](#tuples-v0107) |
 | `x.f(args)` | Method style: same as `f(x, args)` (works for library and your own functions) |
 | `f(a: 1, b: 2)` | Named arguments, any order |
 | `[1, 2, 3]`, `[]` | List literals |
@@ -132,6 +144,44 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `result` | The return value, inside `ensures` |
 
 Binary operators, tightest first (as in Rust and Python): `* / %`, then `+ -`, then `&`, `^`, `|`, then the comparisons, then `&&`, then `||`. So `a + b & 255` is `(a + b) & 255`, and `x & 1 == 0` is `(x & 1) == 0` (unlike C, where `==` binds tighter than `&`).
+
+### Patterns (v0.106)
+
+```rust
+match month { 2 if leap => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, 1..=12 => 31, _ => 0 }
+match points { 90.. => "A", 80..90 => "B", ..80 => "C" }          // complete: no `_` needed
+match (n % 3, n % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => to_str(n) }
+match e { Add(Num(0), x) | Add(x, Num(0)) => x, Neg(Neg(x)) => x, _ => e }
+```
+
+A pattern is a constructor with patterns for its fields, in their order; a number, string, `true` or `false`; a range `a..b`, `a..=b`, `a..`, `..b`;
+a tuple of patterns; a name, which binds the value; or `_`. `p | q` fits if one of them fits (both bind the same names). `if` after a pattern is a guard. `match (a, b)` looks at
+several values. The first case that fits counts; the value is computed once.
+
+The cases must cover everything: `E_NONEXHAUSTIVE` names what has no case, such as "other values of A(_)", and a guard covers nothing. A case that can never
+match is `E_REDUNDANT_CASE`. `W_WILDCARD` appears where a whole case `_ => ...` stands for constructors, not for `_` or a name inside a pattern.
+In a pattern a capitalized name is a constructor, so names of variables start with a small letter there.
+
+### Tuples (v0.107)
+
+```rust
+fn div_rem(a: Int, b: Int) -> (Int, Int) requires b != 0 { (a / b, a % b) }
+let (q, r) = div_rem(17, 5)                                       // or: let p = div_rem(17, 5), then p.0 and p.1
+for (i, (word, n)) in counts.enumerate() { ... }                  // counts: List<(Str, Int)>
+counts.map(|(word, n)| word + to_str(n))
+let (name, Some(age)) = person else { return 0 }                  // a part that may not fit needs `else`
+```
+
+A tuple has 2 to 12 values, of any types. It can stand wherever a value can: in lists, options, fields of types, contracts and type parameters
+(`fn swap<A, B>(p: (A, B)) -> (B, A)`). Tuples are equal if all parts are; there is no `<` for them. Parts cannot be assigned (`p.0 = 1`); make a new tuple.
+The parameters of a function have names, not patterns. Where the parts mean something, prefer a record: two `Int`s in the wrong order are no error.
+
+### Habits from other languages
+
+These are read as the Axon form, with the warning `W_RUST_SYNTAX` once per kind: `let mut x`; the types `i64`, `f64`, `bool`, `String`, `&str`, `Vec<T>`, `[T]`, `&T`;
+`struct P { ... }`, `type P = { ... }`, `P { a: 1 }`; `Type::Constructor`; `fn f(x: Int): Int`; `and`, `or`, `elif`; `# comment` and `#[...]`; a function declared in a
+function (it does not see the variables around it). What has no Axon form is an error whose fix says what to write instead: macros and format strings, `as`, `?`, `c ? a : b`,
+`x++`, maps, `impl`, `enum`, `while let`, `loop`, `unwrap`, iterators, 32-bit integers. The list is the table in `tools/check_mistakes.py`.
 
 ### Named arguments
 

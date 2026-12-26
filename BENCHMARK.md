@@ -359,7 +359,8 @@ and the last protocol gap (self-driven tool use).
 
 ### What a decisive next benchmark would need
 
-(Built in v0.97, not run with a model yet: [maintenance/](./maintenance/README.md).)
+(Built in v0.97: [maintenance/](./maintenance/README.md). In [120 attempts](./maintenance/results/2026-12-26-hard/README.md) with two cheap models nearly
+everything was solved in both languages, Axon used about twice the input tokens, and its extra tools made attempts longer without a visible benefit.)
 
 - **Maintenance tasks:** modify an existing 2–5k-line codebase (add a feature, fix a bug report, refactor), with
   hidden regression tests, so context, existing contracts and refactoring safety come into play.

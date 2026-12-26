@@ -4,6 +4,220 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.107: tuples, and large functions load in seconds
+
+Tuples were the most frequent reason why a program that a model wrote was refused, and deeply nested code could take minutes to load.
+
+**Tuples.** `(Int, Str)` is a type and `(1, "a")` a value: `let (q, r) = div_rem(17, 5)`, `p.0`, `(a, b) = (b, a)`, `for (a, b) in ps`, `for (i, x) in xs.enumerate()`, `|(a, b)| a + b`, and
+patterns such as `(Some(x), 0)` in `match`, `if let` and `let ... else`. A tuple is a generic record that the program gets when it uses one, so the checker, hashes, contracts, `test` and Rust output
+treat it like any record. It has 2 to 12 values. Refused with a fix: patterns as parameters of functions, `p.0 = 1`, the wrong number of names, a name for a tuple type. `examples/tuples.axs`.
+
+**A wrong result, fixed.** In v0.106, `let P(a, Some(b)) = p else { return 0 }` gave `a` the value 0: a field next to a nested pattern was lost, with no error.
+
+**Large functions.** Several translations of the surface doubled the code with every repetition of a statement. The translator now counts its steps, and a function that takes more than 5,000 (the
+largest in the repository takes 1,376) is translated in a second form, in which each branch and loop appears once.
+
+| | v0.106 | v0.107 |
+|---|---|---|
+| random program 40153: size after translation | 1,382,966 nodes | 11,048 nodes |
+| the same: time to load | over a minute | 1.2 s |
+| loops with a `return`, one after another | 12 in 14.5 s, doubling with each | 100 in 0.4 s |
+
+Fixed on the way:
+
+- **Complete cases that were refused**: overlapping ranges next to a guard, as in `match n { 0..5 => a, 3.. if g => b, 5.. => c, ..0 => d }`.
+- **Rust output that did not compile**: a call of a generic function whose result type is only known through its arguments.
+
+Checked: the random programs now use tuples, and every fifth is translated in the second form (3,600 programs with 143,989 tests, 119 others compiled to Rust; 65 fixed cases, of which the four new ones that
+need no tuple fail in v0.106). `check_mistakes.py` has 119 habits, and 97.5% of its mistakes give exactly one error.
+
+What it brought: 64 instead of 61 of the 102 programs that models wrote pass `check`. None of the three new ones passes all hidden tests of its task (112 of 143, 33 of 153, 86 of 149). Whether models solve
+more tasks with tuples was not measured.
+
+Limits: `prove` cannot reason about functions that return a tuple, as with every record; a small `domain` still proves them by trying every case. A program over the 5,000 steps gets a new hash; there is none in
+the repository.
+
+Hashes: none of the programs in the repository that were accepted before changes. The Rust output of all examples is unchanged.
+
+## v0.106: programs as models write them
+
+Of the 102 programs that models wrote in the benchmark rounds, 49 do not pass `check`, most of them because of syntax that other languages have. This version adds what has one clear meaning and
+answers the rest with an error that says what to write.
+
+**Patterns.** `match` takes numbers, strings, truth values, ranges (`1..=9`, `90..`, `..0`), `p | q`, patterns in patterns, guards (`x if x > 3`) and several values
+(`match (a, b) { (0, _) => ... }`, without tuples). New: `if let`, `let Some(x) = o else { return ... }`, `return`, `break` and `continue` in a branch or case of a value, `for i in a..=b`,
+`s[a..b]` and `xs[a..]`, `/=` and `%=`. All of it is translated to the core as it was: a `match` on numbers has the hash of the same chain of `if`s, contracts can use it, and `prove` works
+through it. A `match` must cover every value (`E_NONEXHAUSTIVE` names what is missing, such as "other values of A(_)"), and a case that can never match is an error. `examples/patterns.axs`.
+
+**One answer to one mistake.** A wrong token used to end in up to eight errors, most of them not about the mistake. The parser now goes on where the next item starts, says once that a
+`}` is missing, and every error has a line and a file. In 6,700 examples with one token deleted, doubled or replaced (`tools/check_mistakes.py --n 200`, new gate step `mistakes`):
+
+| | v0.105 | v0.106 |
+|---|---|---|
+| exactly one error | 78.6% | 97.8% |
+| first error at most one line from the mistake | 95.4% | 99.3% |
+
+**Habits.** 87 forms from other languages have a fixed answer in the same tool. Read as the Axon form with one warning per kind: Rust's types, `struct`, `P { a: 1 }`, `Type::Constructor`, `and`,
+`or`, `elif`, `#` comments, functions in functions. Refused with the Axon form in the fix: macros, `as`, `?`, maps, `impl`, `enum`, `x++`, `unwrap`, iterators and others.
+
+Fixed on the way, all of it older than this version:
+
+- **Exponential translation.** What follows a branch that may leave the function was copied into the other branches, so 14 times `if a { if b { return x } }` took 11 s to load (now 0.15 s) and 25 times did not finish.
+  Where more than 8 copies would be made, the branch notes how it ends and the rest comes once.
+- **"unknown variable" in correct programs**: a variable declared in a branch, assigned in a nested one, and read only for a value that nothing needs.
+- **A lost error**: in `v = xs[9]; for ... { if c { continue; } var w = v; }` nothing reads `w`, but the loop still counted as a reader of `v`, so the wrong index was dropped. v0.105 has it
+  too; one of 4,000 random programs found it.
+- **Rust output that did not compile**: a declared `Option` or an empty list in a loop that is never filled, and two variables with one name but different types in two branches.
+- **Crashes and errors without a line**: `0x` without digits, `x²`, a type or constructor in small letters.
+
+Checked: random programs with patterns (`check_programs.py`, 4,000 in the gate and 12,000 others, 61 fixed cases), 510 others compiled to Rust, 130 cut into modules. Programs above 20,000 nodes are left
+out of the Rust check, because `rustc` needs gigabytes for them; the tool says how many.
+
+What it brought: 61 instead of 53 of the 102 programs pass `check`. Three of the eight new ones pass all hidden tests of their task, five have mistakes of their own. Whether models solve more
+tasks with the new syntax was not measured. Tuples are now the most frequent reason for a refusal.
+
+Hashes: none of the 225 programs in the repository that were accepted before changes. The Rust output of all examples is unchanged.
+
+Not covered: a branch that changes several variables is still translated once per variable, so deeply nested ones grow: 3 of the 12,000 random programs took more than a minute to load. `W_WILDCARD` appears only where a whole case stands for constructors.
+A capitalized name in a pattern is always a constructor: `Some(X) => X` is refused now, `let MAX = 5` works as before.
+
+## v0.105: a program computes what it says
+
+`tools/check_programs.py` (new gate step `programs`) writes random programs that mix everything (expressions, lambdas, `if` and `match` as values and as statements, loops,
+assignments, `break`, `continue`, `return`, `fail`) and computes the result of every call with an evaluator of its own that shares no code with Axon. With `--rust` the same programs are
+compiled. On v0.104, 255 of the first 400 programs and 31 of 36 fixed cases give something else than they should. Fixed:
+
+- **Values that nothing reads were left out**, with their errors and type errors. `let x = xs[9]`, `let ok = check(n)` in a branch, or `y = xs[9]` before `y` is assigned again did
+  nothing; `let x = p.typo` and `let x = 1 + "a"` passed `check`. The same held for a loop or a condition whose results nobody used.
+- **The declared type of a variable was ignored**: `let x: Str = 5; x + 1` passed `check`. It is compared now, also at every later assignment, and it is the type of the variable.
+- **A declared failure could overtake a mistake before it**: `xs[9] = 2; if c { fail("no") }` returned the failure instead of the broken contract. `for i in a..b` evaluated `b` first.
+- **Crashes of the tools**: an assignment to an unknown variable in a loop, and an argument called `name` next to several variables that change in a loop or branch
+  (`P(name: [1, 2])`), ended in an internal error. In a branch the unknown variable was accepted, and so was an assignment to a variable of a pattern.
+- **What a loop shows about a type was forgotten**: after `var out = []; for ... { out.push(x); }`, `out.sort()` was refused, and so were `out[0] + "a"` and `out[0] < "b"` for strings.
+- **`push` and `pop` as the value of a block** (`if c { xs } else { xs.push(n) }`) and **`(a < b) == c`** were refused.
+- **Rust**: tests with `fails` did not compile when the function declares `fail`. A variable was moved although a later `let` still reads it, so 3 of 320 random programs did not compile.
+- An unused record of another module was kept and one of the same module left out, so cutting a program into modules could change a hash. `check_split.py --random N` cuts random programs.
+
+Checked with 24,000 random programs (960,000 results), 800 of them also compiled to Rust, and 1,200 cuts of 400 of them into modules. The seeds are fixed, so the numbers can be repeated.
+
+Hashes: functions that build a record of another module in a branch or loop get the hash that they have in one file. Of the 315 programs in `examples/` and `benchmark/` that existed before, only two copies of one solution change (a range whose two ends can both fail). Functions that compute something
+in vain get a new hash, because they now mean something else. The Rust output of the examples is unchanged except for tests with `fails`; the benchmark program copies a list less.
+
+Not covered: Float, effects (`check_effects.py` does those), generic functions, contracts, and functions that call themselves. Loading is about 40% slower (0.37 s for all examples).
+A variable without a declared type may still be assigned a value of another type where nothing reads it.
+
+## v0.104: names change nothing
+
+A program must mean the same whatever its functions, variables and types are called. `tools/check_names.py` (new gate step `names`) declares a function under each of 78 builtin
+names, with 76 signatures each, next to a program that uses all operators and loops, and gives everything in the examples awkward names: Rust keywords, names of Rust's standard
+library, names from the generated file. On v0.103 it finds 154 differences. Fixed:
+
+- **`for x in xs` called a function `len` of the program, and `xs[i] = v` a function `set`.** With `fn len(xs: List<Int>) -> Int` in the module a loop ran as often as that function said:
+  a wrong result without any error. With `fn len(s: Stack) -> Int` or `fn set(s: State, ...)`, both likely, no such loop or assignment in the module was accepted.
+- **A program's own `type File { ... }`** was declared, but `File` went on to mean the builtin type of an open file. The own type hides it now.
+- **`type Option<T> = Some(value: T) | None`** declares what is builtin. It worked within one file, but its values did not fit `Some(x)` in another module, and the Rust output did not
+  compile. It now is the builtin type, with the warning `W_BUILTIN`.
+- **`Some` or `None` as constructors of another type** (`type Color = Red | None`) are refused where they are declared. Before, `None` still meant the builtin one, and the error came later and
+  somewhere else. "type 'Int' defined twice" now says that `Int` is builtin.
+- **Rust output that did not compile:** types named `String`, `Vec`, `Rc`, `Clone`, `PartialEq`, `Ord`, `FnMut`, `FnOnce`, `Drop`, `Sized` or `Self`, and functions whose name starts with `ax_`.
+  They get another name in Rust only. The output for all examples is unchanged, and so is every hash.
+
+`examples/own_types.axs` has types with such names.
+
+## v0.103: hashes change exactly when they should; locals named like functions
+
+`verify` and `diff` skip whatever has an unchanged hash, so a wrong hash means a wrong "OK". `tools/check_hash.py` (new gate step `hash`) now tests this directly: in every
+example it changes one function, or one type, at a time and compares which hashes change with which should, then gives one parameter at a time the name of an unrelated
+function, which must change nothing. 1,633 changes in 68 programs; on v0.102 about half go wrong. Fixed:
+
+- **Two different programs had the same hash.** `fn go(inc: Fn(Int) -> Int, x: Int) -> Int { inc(x) }` calls its parameter; with the parameter renamed to `f` it calls the
+  function `inc`. Both had the same hash, so `diff` answered "OK: no semantic change" for that edit, and `verify` did not test `go` again.
+- **The name of a parameter was part of the hash** if the function calls it (always), or if a function of that name exists in the module (since v0.101). Renaming never changes a hash now.
+- **A change seven or more types away was missed**: type hashes were computed in six rounds. There are now as many as the types are deep, and the result is kept, so `check` is
+  faster (0.36 s to 0.22 s for the warehouse).
+- **`impact` and `context` listed false callers**: every function with a parameter, local or *field* of the same name, for example five dependents instead of one.
+- **Correct modules were refused when imported** ("'size' is a Int, not a function") if a parameter or local that is not a function has the name of a function that is called in its scope:
+  for locals always, for parameters since v0.101. `tools/check_split.py` skipped just these programs; it no longer does.
+- **The Rust output did not compile** for `let size = 3; size(n)`. In Rust any local hides the function, so such calls are now written `self::size(n)`.
+
+The rule itself is unchanged: `f(x)` calls the local `f` if that is a function, and otherwise the function or builtin `f`. `examples/local_names.axs` has all cases,
+`examples/recursive_types.axs` types that contain themselves.
+
+**Hashes:** only functions that call through a parameter or local, and their callers, have a new hash (17 example files, 12 of them programs that must not check); `verify` tests them once more.
+
+**Shorter `evidence`:**
+
+- In the benchmark of v0.102 `evidence` printed more than 8,000 characters every time, 6% of everything that was sent to the models, mostly "no_contract" for one function after another.
+  Without names it now describes the functions that have a contract, an assumption or something weak below them, and only names the others: 4,300 characters instead of 9,400
+  for the warehouse. `--full` prints what it printed before. `tools/check_trust.py` checks that nothing weak is ever left out.
+
+## v0.102: the maintenance benchmark with harder requests: no difference in what is solved, Axon costs more
+
+- **120 attempts, 2 cheap models, the 10 harder requests** ([results](./maintenance/results/2026-12-26-hard/README.md)): 118 solved, one failure in each language. The requests are still too
+  easy to tell the conditions apart by success.
+- **Effort can be compared, and it speaks against Axon here:** without extra tools about as many turns as Rust (1.13 times, interval 0.95 to 1.34) but 1.9 times the input tokens.
+  With `diff`, `context`, `impact` and `evidence` Axon attempts take 1.34 times the turns of those without, and nothing gets better. The behavioural diff never led to an edit.
+- **The first run of the same attempts** was worth more for what it broke: the bugs fixed in v0.99 and v0.100. Without those fixes Axon took 1.68 times the turns of Rust.
+- `maintenance/effort.py` compares turns, tokens and time in pairs. Of a reply with too many actions only the ones carried out are kept.
+
+## v0.101: cutting a program into modules changes nothing; hashes of mutual recursion
+
+The two module bugs of v0.99 were found by accident, so this version looks for more on purpose. `tools/check_split.py` cuts every single-file example into
+2 to 6 random modules and compares: the program must load, keep every function's hash and warning, and have the same outcome of every unit and property
+test. On v0.98, 41 of 88 cuts fail. It found, and this version fixes:
+
+- **A wrong result without any error:** in an imported module, a call through a parameter that has the name of one of the module's functions went to the
+  *function*. `pub fn go(xs: List<Int>, twice: Fn(Int) -> Int) -> List<Int> { xs.map(|x| twice(x)) }` ignored its argument if the module had a `twice` too.
+- **A module's own function as a value** (`xs.map(inc)`) was an "unbound name" as soon as the module was imported.
+- **A private function** of another module could be used as a value. Now `E_PRIVATE`, as for a call.
+- **Hashes depended on the module's name** for functions with a declared `fail` type or mutual recursion, against SPEC §2.1.
+
+Found while fixing the last one:
+
+- **`verify` missed what a change breaks in mutual recursion.** If `a` and `b` call each other, a change of `a` could leave the hash of `b` as it was, and `b` was
+  not tested again. Functions that call each other are now hashed as a group. **This changes the hashes** of such functions and of their callers (66 functions in 7 of
+  the examples, no others), so `verify` tests them once more.
+- `context`, `impact` and the other commands accept a function that is named like a builtin (`get`); `diff` no longer says "FAIL: OK: ...".
+- New gate step `split`; the full gate also compiles 29 of the cut programs to Rust and runs their tests. Not covered: programs with `extern`, and those where a local
+  variable has the name of a function (the new checks in `tools/check_lines.py` cover that case).
+
+## v0.100: random values of recursive types end; the benchmark understands how models really write actions
+
+- **Fixed: `check`, `test`, `verify` and `diff` never finished** if a parameter had a type like `type Tree { value: Int, children: List<Tree> }`, a syntax tree
+  of two types, or a state that keeps its past states. Every constructor contains the type again, so the random value grew without end. Lists
+  of such types now get shorter with depth and are empty in the end; the values of all other types are the same as before. A model lost 300 s and its
+  design to this in the `undo` request. New gate step `gen` (`tools/check_gen.py`, 23 checks).
+- **A type without any value** (`type T { t: T }`) also hung; functions that take one are now `skipped` with the reason.
+- **Fixed: a generic type used above its declaration** was refused ("type 'Pair' takes 0 type argument(s), got 2"). The order of types does not matter now.
+- **The benchmark dropped actions without a word** when a model forgot the line break (`Let me read it.@READ app.axs`) or wrote its own tool format
+  (`<tool_call>READ app.axs`). That happened 131 times to one model in Axon and at most a few times in Rust, so it distorted the comparison. Both are accepted now,
+  and replies without an action are counted.
+
+## v0.99: two old module bugs; ten harder change requests
+
+- **Fixed, a wrong-result bug:** named arguments in a call into another module (`m.f(b: 1, a: 2)`, `m.P(y: 1, x: 2)`) were read **by position**, and
+  an unknown or repeated name was accepted. `check` said nothing. It has been so since imports exist (v0.65). Calls inside one module were
+  always right. Now both work the same way. Programs that named their arguments in the declared order keep their meaning; no definition
+  hash in the repository changes. Writing the solution of a new benchmark request (`rename`) found it. The first trial's Axon attempts
+  were scored again with the fix: every outcome is the same.
+- **Fixed: correct programs refused as "defined twice".** If a module imports `a` and then `b`, and `a` imports `b` too, `b` was loaded twice and
+  `check` said that its first type or function is "defined twice". With the two import lines swapped, the same program worked. Also since v0.65.
+  A model in the harder benchmark run below lost a whole attempt to it: it renamed the function twice, and the new name was "defined twice" as well.
+- **A function that really is defined twice** is now reported with both lines, and with the file in an imported module. There was no line before.
+- **Callers of a function with errors are not run.** `test` and `verify` ran their property tests anyway and reported the same mistake again as a
+  crash (`E_INTERNAL: ValueError: 'taxes' is not in list`). They are now `skipped` with the reason, as unit tests were, and tested after the repair.
+- **Ten harder requests** in `maintenance/`, 30 in all, with solutions in both languages and 600 more hidden sessions.
+- **`--provider lmstudio`** for a local model in LM Studio, also from WSL, and `--context N` for a small context window (the oldest results are forgotten first).
+  At most 30 actions per reply are carried out, and repeated reads in one reply are skipped: a local model once wrote 979 reads in one reply.
+- `tools/check_lines.py` has 22 new checks for all of this.
+
+## v0.98: the maintenance benchmark after a first trial with models
+
+- **Trial:** 40 attempts, 2 cheap models, 5 requests, $0.63 ([results](./maintenance/results/2026-12-25-trial/README.md)). 35 solved; all 5 failures come
+  from the benchmark itself. No conclusion about Axon against Rust or about the tools: the requests were too easy.
+- **Fixed:** two requests did not say which error text a bad amount gets; the limit of 8,000 tokens per reply left a thinking model no room to answer (now 32,000,
+  and a cut-off reply is reported and counted); the prompt now says that the guide's `axon.py` commands are not available in the loop.
+
 ## v0.97: a maintenance benchmark; errors that name their file
 
 - **`maintenance/`:** the benchmark that BENCHMARK.md asks for before more language work. One program in Axon and in Rust, 20 change

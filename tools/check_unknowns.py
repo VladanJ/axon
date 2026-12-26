@@ -114,11 +114,8 @@ def unit():
     expect("`_` on an Option", not ck.errors and A.Interp(m).call("f", [A.NONE()]) == 7, ck.errors)
     fails("`_` that hides nothing", SHAPE + "fn f(s: Shape) -> Int { match s { Circle(r) => r, Square(q) => q, Dot => 0, _ => 1 } }",
           "E_REDUNDANT_CASE", "every constructor")
-    fails("`_` alone", SHAPE + "fn f(s: Shape) -> Int { match s { _ => 1 } }", "E_FORM", "at least one named")
+    fails("`_` alone", SHAPE + "fn f(s: Shape) -> Int { match s { _ => 1 } }", "E_REDUNDANT_CASE", "always matches")
     fails("`_` before another case", SHAPE + "fn f(s: Shape) -> Int { match s { _ => 1, Dot => 2 } }", "E_FORM", "last case")
-    for what, src in (("type", "fn f(p: (Int, Str)) -> Int { 1 }"), ("value", "fn f() -> Int { let x = (1, 2)\n 1 }"),
-                      ("pattern", "fn f() -> Int { let (a, b) = 1\n 1 }")):
-        fails(f"tuple {what}", src, "E_SYNTAX", "declare a record")
 
     m, _ = load((SPIN % "result > 0") + "test t: spin(1) == 1")
     A.TEST_SECONDS = 0.5

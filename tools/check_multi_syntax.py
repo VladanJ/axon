@@ -8,15 +8,15 @@ import json, os, subprocess, sys, tempfile
 
 SRC = '''fn days_in_month(year: Int, month: Int) -> Int {
     match month {
-        2 => if is_leap(year) { 29 } else { 28 },
+        2 => is_leap(year) ? 29 : 28,
         _ => 31
     }
 }
 
-fn parse_date(date: Str) -> Option<(Int, Int, Int)> {
+fn parse_date(date: &mut Str) -> Option<Int> {
     let mut parts = date.split("-")
     parts = parts.push("x")
-    let r = date[0..4]
+    let r = format!("{}", date)
     0
 }
 '''
@@ -38,10 +38,10 @@ def main():
         except json.JSONDecodeError:
             msg = ""
         n = msg.count("\nline ")
-        # line 3: match-on-Int; line 8: tuple in the signature (a signature error skips that
+        # line 3: a ternary; line 8: `&mut` in the signature (a signature error skips that
         # item's body, so the planted errors on lines 9-11 are intentionally not reported)
         missing = [w for w in ("line 3:", "line 8:") if w not in msg]
-        ok = n >= 3 and not missing and "syntax errors:" in msg
+        ok = n >= 2 and not missing and "syntax errors:" in msg
         print(json.dumps({"ok": ok, "errors_reported": n, "missing": missing,
                           "summary": (f"OK: {n} syntax errors in one pass" if ok else
                                       f"FAIL: reported {n}, missing {missing}")}))

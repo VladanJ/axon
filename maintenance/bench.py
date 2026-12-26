@@ -2,7 +2,7 @@
 """The maintenance benchmark: an agent changes an existing program that it did not write; hidden tests decide.
 
   bench.py selftest [--jobs N] [--lang axon,rust] [--tasks a,b]   check the benchmark itself (no model)
-  bench.py run MODEL --out DIR [--provider openrouter|ollama|scripted] [--langs axon,rust] [--tools off,on]
+  bench.py run MODEL --out DIR [--provider openrouter|ollama|lmstudio|scripted] [--langs axon,rust] [--tools off,on]
                [--tasks a,b] [--repeat N] [--jobs N] [--turns N] [--spend]
   bench.py report DIR
 
@@ -19,6 +19,7 @@ import tasks as T  # noqa: E402
 
 SRC = {"axon": "", "rust": "src"}  # where the source files are in a workspace
 LIMIT = 8000  # characters of tool output that an agent sees
+ACTIONS = 30  # actions carried out per reply: small models can repeat one endlessly
 
 
 # ------------------------------------------------------------------ running a program
@@ -163,7 +164,8 @@ ACTION = re.compile(r"^@(READ|RUN|TRY|EDIT|WRITE|DONE)\b[ \t]*(.*)$", re.M)
 
 def system_prompt(lang, tools):
     ts = dict(TOOLS, **(dict(MORE["both"], **MORE[lang]) if tools == "on" else {}))
-    guide = "\n\nThe program is written in Axon. This is the complete language guide:\n\n" + \
+    guide = "\n\nThe program is written in Axon. This is the complete language guide. "\
+        "Here, the guide's `axon.py` commands exist only as the tools listed above; `@RUN check` does both `check` and `test`.\n\n" + \
         open(os.path.join(REPO, "AXON_FOR_LLMS.md")).read() if lang == "axon" else ""
     return f"""You maintain an existing program, a warehouse with a text command line, written in {'Axon' if lang == 'axon' else 'Rust'}.
 You get one change request. Change the program so that it does what the request says and otherwise behaves exactly as before. Hidden
@@ -187,12 +189,30 @@ Tools for @RUN:
 """ + "\n".join(f"- {k}: {v}" for k, v in ts.items()) + "\n\nWrite @DONE alone, when you are finished and have seen the results of your last actions." + guide
 
 
+GLUED = re.compile(r"(?<=[^\s`*\"'(@])@(?=(?:READ|EDIT|WRITE)[ \t]+[\w./-]+\.(?:axs|rs)\b|RUN[ \t]+[a-z]+|(?:TRY|DONE)[ \t]*$)", re.M)
+NATIVE = re.compile(r"[ \t]*<tool_call>[ \t]*@?(?=(?:READ|RUN|TRY|EDIT|WRITE|DONE)\b)")
+
+
+def tidy(text):
+    """Every action at the start of a line. Models forget the line break ("Let me read it.@READ app.axs") or fall into the
+    format of their own tools ("<tool_call>READ app.axs"); until v0.99 such an action was dropped without a word."""
+    return GLUED.sub("\n@", NATIVE.sub("\n@", text.replace("</tool_call>", "\n")))
+
+
+TIDY = [("Let me read it.@READ app.axs", ["READ app.axs"]), ("<tool_call>READ a.axs<tool_call>READ b.axs", ["READ a.axs", "READ b.axs"]),
+        ("@READ main.rs@READ lib.rs", ["READ main.rs", "READ lib.rs"]), (">>>>@RUN check", ["RUN check"]), ("Then@TRY\nreport stock", ["TRY"]),
+        ("- `@RUN check`: OK\n- **`@RUN diff`**: none\nI ran @RUN check before.", []), ("<tool_call>RUN check</tool_call>", ["RUN check"]),
+        ("mail a@b.axs\n@DONE", ["DONE"])]
+
+
 def do_actions(lang, ws, text, tools, log):
-    marks = list(ACTION.finditer(text)); out, done = [], False
-    if not marks: return "No action found. Write actions such as @READ, @EDIT, @RUN or @DONE.", False
-    for i, m in enumerate(marks):
+    marks = list(ACTION.finditer(text)); out, done, seen = [], False, set()
+    if not marks: log["no action"] += 1; return "No action found. Write actions such as @READ, @EDIT, @RUN or @DONE, each at the start of a line.", False
+    for i, m in enumerate(marks[:ACTIONS]):
         kind, arg = m.group(1), m.group(2).strip()
         body = text[m.end():marks[i + 1].start() if i + 1 < len(marks) else len(text)].strip("\n")
+        if kind == "READ" and arg in seen: log["repeated read"] += 1; continue  # shown above, and not edited since
+        seen = seen | {arg} if kind == "READ" else seen - {arg}
         log[kind.lower() if kind != "RUN" else "run " + arg.split(" ")[0]] += 1
         path = os.path.join(ws, SRC[lang], os.path.basename(arg))
         if kind in ("READ", "EDIT") and (not arg or not os.path.isfile(path)): res = f"no such file: {arg}"
@@ -209,9 +229,10 @@ def do_actions(lang, ws, text, tools, log):
             else: open(path, "w").write(s.replace(e.group(1), e.group(2))); res = "edited"
         elif kind == "WRITE":
             if not os.path.basename(arg).endswith((".axs", ".rs")): res = f"not a source file: {arg}"
-            else: open(path, "w").write(re.sub(r"\A```\w*\n|\n```\s*\Z", "", body) + "\n"); res = "written"
+            else: open(path, "w").write(re.sub(r"\A```\w*\n|\n```\s*\Z|\n>>>>\s*\Z", "", body) + "\n"); res = "written"
         else: done = len(marks) == 1; res = "" if done else "write @DONE alone, after you have seen these results"
         out.append(f"## {kind} {arg}\n{res}")
+    if len(marks) > ACTIONS: out.append(f"Only the first {ACTIONS} of your {len(marks)} actions were carried out."); log["too many actions"] += 1
     return "\n\n".join(out), done
 
 
@@ -222,7 +243,8 @@ def openrouter(model, messages, a):
         try:
             r = json.loads(urllib.request.urlopen(urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", json.dumps(req).encode(),
                            {"Content-Type": "application/json", "Authorization": "Bearer " + key}), timeout=600).read())
-            return r["choices"][0]["message"]["content"] or "", r.get("usage", {})
+            c = r["choices"][0]
+            return c["message"]["content"] or "", dict(r.get("usage", {}), cut=c.get("finish_reason") == "length")
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503) or i == 4: raise RuntimeError(f"HTTP {e.code}: {e.read()[:300]}")
             time.sleep(10 * (i + 1))
@@ -232,7 +254,38 @@ def ollama(model, messages, a):
     req = {"model": model, "messages": messages, "stream": False, "options": {"temperature": a.temp, "num_ctx": 32768, "num_predict": a.max_tokens}}
     r = json.loads(urllib.request.urlopen(urllib.request.Request("http://localhost:11434/api/chat", json.dumps(req).encode(),
                    {"Content-Type": "application/json"}), timeout=1800).read())
-    return r["message"]["content"], {"prompt_tokens": r.get("prompt_eval_count", 0), "completion_tokens": r.get("eval_count", 0)}
+    return r["message"]["content"], {"prompt_tokens": r.get("prompt_eval_count", 0), "completion_tokens": r.get("eval_count", 0),
+                                     "cut": r.get("done_reason") == "length"}
+
+
+def lmstudio(model, messages, a):
+    """LM Studio's local server. It listens on Windows only, so from WSL the request goes through Windows' curl.exe."""
+    url = a.url or "http://localhost:1234/v1/chat/completions"
+    body = json.dumps({"model": model, "messages": messages, "temperature": a.temp, "max_tokens": a.max_tokens}).encode()
+    curl = "/mnt/c/Windows/System32/curl.exe"
+    if os.path.exists(curl):
+        p = subprocess.run([curl, "-sS", "-m", "1800", "-H", "Content-Type: application/json", "--data-binary", "@-", url], input=body, capture_output=True)
+        raw = p.stdout
+        if p.returncode: raise RuntimeError(p.stderr.decode(errors="replace").strip()[:300])
+    else: raw = urllib.request.urlopen(urllib.request.Request(url, body, {"Content-Type": "application/json"}), timeout=1800).read()
+    r = json.loads(raw)
+    if "choices" not in r: raise RuntimeError(json.dumps(r.get("error", r))[:300])
+    c = r["choices"][0]
+    return c["message"].get("content") or "", dict(r.get("usage", {}), cut=c.get("finish_reason") == "length")
+
+
+GONE = "[This result was removed to save space. Repeat the action if you need it.]"
+
+
+def fit(messages, a, log):
+    """For a model with a small context window (--context): forget the oldest results first. About 3 characters are a token."""
+    room = 3 * (a.context - a.max_tokens)
+    for m in messages[3:-1]:
+        if sum(len(x["content"]) for x in messages) <= room: return
+        if m["role"] == "user" and len(m["content"]) > len(GONE): m["content"] = GONE; log["forgotten"] += 1
+
+
+CALL = {"openrouter": openrouter, "ollama": ollama, "lmstudio": lmstudio}
 
 
 def scripted(lang, task, tools):
@@ -261,11 +314,18 @@ def attempt(job, a):
     play = scripted(lang, task, tools) if a.provider == "scripted" else None
     for turn in range(a.turns):
         try:
-            text, u = (next(play), {}) if play else (openrouter if a.provider == "openrouter" else ollama)(a.model, messages, a)
+            if a.context: fit(messages, a, log)
+            text, u = (next(play), {}) if play else CALL[a.provider](a.model, messages, a)
         except Exception as e:  # noqa: BLE001 — recorded as such, not as a failed attempt
             err = f"{type(e).__name__}: {e}"; break
         for k in ("prompt_tokens", "completion_tokens"): usage[k] += u.get(k) or 0
-        res, done = do_actions(lang, ws, text, tools, log)
+        text = tidy(text)
+        if u.get("cut"):  # the token limit ended the reply: its last action may be incomplete, so it is not carried out
+            log["cut off"] += 1; marks = list(ACTION.finditer(text)); text = text[:marks[-1].start()] if marks else ""
+        res, done = do_actions(lang, ws, text, tools, log) if text.strip() or not u.get("cut") else ("", False)
+        if u.get("cut"): res += f"\n\nYour reply was cut off at {a.max_tokens} tokens, thinking included; its last action was not carried out. Act in smaller steps."
+        marks = list(ACTION.finditer(text))
+        if len(marks) > ACTIONS: text = text[:marks[ACTIONS].start()]  # the rest was not carried out, and could fill a small context window
         messages += [{"role": "assistant", "content": text}, {"role": "user", "content": res}]
         if done: break
     r = {"lang": lang, "tools": tools, "task": task, "repeat": rep, "model": a.model, "provider": a.provider, "turns": turn + 1, "done": done,
@@ -298,14 +358,15 @@ def wilson(k, n, z=1.96):
 
 def cmd_report(a):
     rows = [json.loads(l) for l in open(os.path.join(a.out, "attempts.jsonl"))]
-    print("\n| Model | Language | Tools | Solved | 95% interval | Broke old behaviour | Mean turns | Output tokens | Errors |\n|---|---|---|---|---|---|---|---|---|")
+    print("\n| Model | Language | Tools | Solved | 95% interval | Broke old behaviour | Mean turns | Input tokens | Output tokens | Cut-off replies | Errors |\n|---|---|---|---|---|---|---|---|---|---|---|")
     for key in sorted({(r["model"], r["lang"], r["tools"]) for r in rows}):
         mine = [r for r in rows if (r["model"], r["lang"], r["tools"]) == key]
         ok = [r for r in mine if "error" not in r]; k = sum(r["solved"] for r in ok); lo, hi = wilson(k, len(ok))
         broke = sum("build" not in r and r["keep"] < r["of"].get("keep", 0) for r in ok)
         mean = lambda f: round(sum(map(f, ok)) / max(1, len(ok)), 1)
         print("| " + " | ".join(map(str, [*key, f"{k}/{len(ok)}", f"{lo:.0%} to {hi:.0%}", broke, mean(lambda r: r["turns"]),
-                                          mean(lambda r: r["tokens"].get("completion_tokens", 0)), len(mine) - len(ok)])) + " |")
+                                          round(mean(lambda r: r["tokens"].get("prompt_tokens", 0))), round(mean(lambda r: r["tokens"].get("completion_tokens", 0))),
+                                          sum(r["actions"].get("cut off", 0) for r in ok), len(mine) - len(ok)])) + " |")
     return 0
 
 
@@ -333,6 +394,9 @@ def cmd_selftest(a):
     if not shutil.which("cargo"): a.langs = "axon"  # said in the summary
     jobs = [(l, t) for t in a.tasks.split(",") for l in a.langs.split(",")]
     with cf.ProcessPoolExecutor(a.jobs) as ex: bad = [b for r in ex.map(self_job, jobs) for b in r]
+    for text, want in TIDY:
+        got = [" ".join(x for x in m.groups() if x) for m in ACTION.finditer(tidy(text))]
+        if got != want: bad.append(f"actions in {text!r}: {got}")
     print(json.dumps({"summary": f"FAIL: {len(bad)} problems" if bad else
                       f"OK: {len(jobs)} pairs ({a.langs}) of program and request: the unchanged program matches the reference and fails the request, the gold patch passes",
                       "ok": not bad, "problems": bad}, indent=1, ensure_ascii=False))
@@ -351,9 +415,10 @@ if __name__ == "__main__":
         p.add_argument("--langs", default="axon,rust"); p.add_argument("--tools", default="off,on")
         p.add_argument("--tasks", default=",".join(T.TASKS)); p.add_argument("--jobs", type=int, default=6)
         p.add_argument("--repeat", type=int, default=1); p.add_argument("--turns", type=int, default=25)
-        p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=8000)
-        p.add_argument("--provider", choices=["openrouter", "ollama", "scripted"], default="openrouter")
-        p.add_argument("--spend", action="store_true")
+        p.add_argument("--temp", type=float, default=0.2); p.add_argument("--max-tokens", type=int, default=32000)  # thinking counts: 8000 left some models no room to answer
+        p.add_argument("--provider", choices=[*CALL, "scripted"], default="openrouter")
+        p.add_argument("--spend", action="store_true"); p.add_argument("--url", help="lmstudio: another address")
+        p.add_argument("--context", type=int, default=0, help="the context window in tokens, if it is small")
     a = ap.parse_args()
     if getattr(a, "out", None): a.out = os.path.abspath(a.out)
     sys.exit({"selftest": cmd_selftest, "run": cmd_run, "report": cmd_report}[a.cmd](a))

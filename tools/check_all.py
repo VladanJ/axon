@@ -396,7 +396,15 @@ def main(argv):
         failures.append(f"world: {j.get('summary') if isinstance(j, dict) else j}")
     # v0.97: lines and files of diagnostics across modules; the maintenance benchmark (its programs, tests and solutions)
     for name, cmd in [("lines", ["tools/check_lines.py"]),
-                      ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales"] if a.quick else []))]:
+                      ("gen", ["tools/check_gen.py"]),  # v0.100: random values of recursive types end
+                      # v0.101: cutting a program into modules changes nothing
+                      ("hash", ["tools/check_hash.py"]),  # v0.103: hashes change exactly when they should
+                      ("names", ["tools/check_names.py"] + (["--rounds", "2", "--cargo", "2"] if a.quick else ["--cargo", "12"])),  # v0.104
+                      ("split", ["tools/check_split.py"] + (["--rounds", "2", "--cargo", "4", "--random", "20"] if a.quick else ["--rounds", "6", "--cargo", "40", "--random", "60"])),
+                      ("programs", ["tools/check_programs.py"] + ([] if a.quick else ["--n", "4000"])),  # v0.105: a program computes what it says
+                      ("mistakes", ["tools/check_mistakes.py"] + ([] if a.quick else ["--n", "60"])),  # v0.106: a mistake gets one answer that helps
+                      ("programs_rust", ["tools/check_programs.py", "--rust", "--n", "15" if a.quick else "60"]),
+                      ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)
         report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
         if not (isinstance(j, dict) and j.get("ok")):

@@ -29,10 +29,7 @@ def lit(v, t):
         if not v: return f"Rc::new(Vec::<{R.rty(t[1])}>::new())"
         return "Rc::new(vec![" + ", ".join(lit(x, t[1]) for x in v) + "])"
     if t[0] == "Option": return f"Some({lit(v.fields[0], t[1])})" if v.ctor == "Some" else "None"
-    tn = str(t[1])
-    if "." in tn:
-        m, _, f = tn.partition(".")
-        tn = f"{R.ident(m)}::{R.ident(f)}"
+    tn = R.type_name(str(t[1]))
     fields = A.TYPES[t[1]][v.ctor]
     raw_fields = fields
     tps = A.TARITY.get(t[1], [])
@@ -40,7 +37,7 @@ def lit(v, t):
         sub = dict(zip(tps, t[2]))
         fields = [(n, A.subst(sub, ft)) for n, ft in fields]
     ctor_path = (tn + ("::<" + ", ".join(R.rty(a) for a in t[2]) + ">" if tps and len(t) > 2 and t[2] else "")
-                 + f"::{str(v.ctor).rpartition('.')[2] or v.ctor}")  # ToDo R6: the variant's local name
+                 + f"::{R.ident(str(v.ctor).rpartition('.')[2] or v.ctor)}")  # ToDo R6: the variant's local name
     if not fields: return ctor_path
     args = [f"Rc::new({lit(x, ft)})" if R.is_boxed(rft) else lit(x, ft)
             for x, (_, ft), (_, rft) in zip(v.fields, fields, raw_fields)]
@@ -130,7 +127,7 @@ def main():
                  "}", "fn ax_diff_cases() {"]
         paths = R.rust_paths(mod)  # v0.90: the crate uses the names as written (`max`, not `max__0`)
         for name, args, _, ptypes in cases:
-            rust = paths[name]
+            rust = f"{info['crate']}::{paths[name]}"  # with its crate: the function may be called `main`
             tps = [tp for tp in getattr(mod.fns[name], "type_params", [])]
             rust += "::<" + ", ".join(R.rty("Int") for _ in tps) + ">" if tps else ""
             call = f"{rust}(" + ", ".join(lit(a, t) for a, t in zip(args, ptypes)) + ")"

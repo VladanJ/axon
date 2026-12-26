@@ -1,14 +1,19 @@
 # The maintenance benchmark
 
 [BENCHMARK.md](../BENCHMARK.md) ended with: Axon doesn't help with small new functions, and its remaining case is
-**changing code the model did not write**. This benchmark measures that. **It has not been run with a model yet**; the numbers below only
-say that the benchmark itself works.
+**changing code the model did not write**. This benchmark measures that. Results so far, with two cheap models:
+
+- [2026-12-26](results/2026-12-26-hard/README.md): 120 attempts at the 10 harder requests, 118 solved. No difference between languages or tools in what gets solved. Axon
+  uses about twice the input tokens; its extra tools make attempts longer and did not help. The runs did expose several bugs in Axon.
+- [2026-12-25](results/2026-12-25-trial/README.md): a trial with 40 attempts at 5 of the easier requests.
 
 - **The program:** a warehouse with a text command line (products, stock per location, customers, coupons, orders, reports), written
   twice with the same modules: [axon/](axon/) (about 670 lines, 9 modules) and [rust/](rust/) (about 850 lines, ordinary Rust without
   dependencies). Smaller than the 2–5k lines the plan asked for, so it says little about programs that don't fit in a context window.
-- **20 change requests** ([tasks.py](tasks.py)): new commands, changed rules, three bug reports, changes across the data model.
-- **Hidden tests:** 60 random sessions per request (40 for `any-case`), 1,180 in all, with the output of a Python reference
+- **30 change requests** ([tasks.py](tasks.py)): 20 easier ones (new commands, changed rules, three bug reports, changes across the data model)
+  and 10 harder ones (`tasks.HARD`), where an obvious change quietly breaks something elsewhere: tax rates that must not touch old orders, renames,
+  undo, partial shipping, backorders.
+- **Hidden tests:** 60 random sessions per request (40 for `any-case`), 1,780 in all, with the output of a Python reference
   ([reference.py](reference.py)). In `change` sessions the request must show; in `keep` sessions nothing may change. A request is
   solved only if every session is right.
 - **Four conditions:** Axon or Rust, with tools `off` or `on`. `off` can read, edit, try commands, compile and test. `on` adds a
@@ -23,15 +28,17 @@ python3 maintenance/bench.py selftest                       # no model: about 30
 python3 maintenance/bench.py run x --provider scripted --out /tmp/m --tasks pay,note     # the whole loop, with the known solutions
 python3 maintenance/bench.py run MODEL --out DIR --repeat 3 --spend                      # OpenRouter: costs money
 python3 maintenance/bench.py run qwen2.5-coder:14b --provider ollama --jobs 1 --out DIR  # a local model
+python3 maintenance/bench.py run google/gemma-4-12b-qat --provider lmstudio --context 32000 --max-tokens 6000 --jobs 1 --out DIR   # LM Studio
 python3 maintenance/bench.py report DIR
+python3 maintenance/effort.py DIR                                                        # turns, tokens and time, compared in pairs
 ```
 
-With `--repeat 3` a model gets 240 attempts, 60 per condition. The report gives a 95% interval (Wilson) for each. With 60 attempts it is up to
-about 25 points wide, so only large differences between conditions mean anything. API errors are counted apart, not as failures.
+With `--repeat 3` a model gets 360 attempts, 90 per condition. The report gives a 95% interval (Wilson) for each. With 90 attempts it is up to
+about 20 points wide, so only large differences between conditions mean anything. API errors are counted apart, not as failures.
 
 ## Why the hidden tests can be trusted
 
-`selftest` checks for all 40 pairs of program and request that
+`selftest` checks for all 60 pairs of program and request that
 
 1. the unchanged program prints exactly what the reference prints, on every session;
 2. it fails every `change` session and passes every `keep` session, so each session tests what it says;
