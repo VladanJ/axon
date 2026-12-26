@@ -5026,7 +5026,7 @@ def prove(mod, names, budget=200_000):
                 results.append({"fn": name, "status": "refuted", how: True, **cex})
             else:
                 entry = {"fn": name, "status": "unbounded",
-                         "fix": "add (domain (param LO HI)) for every Int / (List Int) parameter"}
+                         "fix": surface_fix("add (domain (param LO HI)) for every Int / (List Int) parameter", "add `domain a in LO..HI` for every Int / List<Int> parameter: every case is tried then")}
                 if axon_smt.z3 is None:
                     entry["fix"] = f"{axon_evidence.solver_fix()}; or " + entry["fix"]
                 if isinstance(cex, str) and cex:  # the SMT's reason, e.g. `internal: ...` (ToDo R1)
@@ -5428,8 +5428,8 @@ def main(argv):
         surv = [f"{r['fn']} ({r['survived']})" for r in tested if r["survived"]]
         partial = any("warning" in r for r in res)
         if "--full" not in argv: res = [r for r in res if r.get("survived") or "warning" in r]
-        emit({"summary": f"mutation score {round(kil / tot, 2) if tot else 1.0} ({kil}/{tot} killed)"
-                         + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors")
+        emit({"summary": (f"mutation score {round(kil / tot, 2) if tot else 1.0} ({kil}/{tot} killed)" if tot else "NOTHING TESTED: `mutate` found nothing here that it can change")
+                         + (f"; survivors in {', '.join(surv)}" if surv else "; no survivors" if tot else "")
                          + ("; PARTIAL (time budget reached)" if partial else ""),
               "ok": all(r["survived"] == 0 for r in tested), "score": round(kil / tot, 2) if tot else 1.0,
               "mutants": tot, "killed": kil, "functions": res})

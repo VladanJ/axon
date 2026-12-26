@@ -158,7 +158,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
   position (`if n == 0 { acc } else { f(n - 1, acc + n) }`) run in constant stack.
 - `test name: expr` for examples, `test name fails CODE: expr` for expected errors (`E_OVERFLOW`,
   `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_DECREASES`, `fail`).
-- `prove` handles Int/Bool/Str/List/U64/Float, recursion with a structural decrease (`n - 1`,
+- `prove` handles Int/Bool/Str/List/U64/Float, tuples, records, sum types and `Option` (not with a Float inside, not recursive types), recursion with a structural decrease (`n - 1`,
   `xs.slice(1, xs.len())`), loops with `invariant`/`decreases`, and calls to proved functions. For a
   loop, write the invariant that makes the `ensures` follow.
 - Keep a helper's contract **as strong as its callers need**: callers may only assume what it ensures.
