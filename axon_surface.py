@@ -1437,6 +1437,66 @@ def contains_exit(stmts, kinds=("return",)):
     return False
 
 
+def toward(body, down, up):
+    """How does the body move the variables of `down`, which have to shrink, and of `up`, which have to grow? A set of "closer", "apart" (`n = 3 * n + 1`
+    or `queue.push(x)` for something that has to shrink), "somehow", "by" (`i += d`: only d knows where to), and "waits": on some way through the body they stand still, while another variable
+    changes that decides which way is taken (`if n % d == 0 { n = n / d } else { d += 1 }`) (v0.110)."""
+    out, changed, tests, from_ = set(), set(), set(), {}
+
+    def times(x, v): return isinstance(x, tuple) and x[:1] == ("bin",) and (x[1] == "*" and v in reads(x) or times(x[2], v) or times(x[3], v))
+
+    def look(st):
+        if st[0] == "assign": changed.add(st[1])
+        if st[0] in ("let", "var", "assign") and isinstance(st[1], str): from_.setdefault(st[1], set()).update(reads(st[3 if st[0] != "assign" else 2]))
+        if st[0] in ("if", "match", "while"): tests.update(reads(st[1]))
+        if st[0] == "assign" and (st[1] in down or st[1] in up):
+            v, e = st[1], st[2]
+            op = e[1] if e[0] in ("bin", "call") and isinstance(e[1], str) else ""
+            if op in ("+", "-") and v in reads(e) and not any(x[0] == "num" for x in e[2:4] if isinstance(x, tuple)): out.add("by")
+            if v in down and v in up: out.add("somehow")
+            elif v in down: out.add("apart" if op in ("+", "*", "push") and v in reads(e) or times(e, v) else "closer")
+            else: out.add("apart" if op in ("-", "/", "%", "pop", "slice") and v in reads(e) or e[0] == "num" else "closer")
+        for x in st:
+            if isinstance(x, (tuple, list)): look(x) if x else None
+
+    def always(stmts):
+        """Does every way through the statements move one of them?"""
+        for st in stmts:
+            if st[0] in ("return", "break") or st[0] == "assign" and (st[1] in down or st[1] in up): return True
+            if st[0] == "continue": return False
+            if st[0] == "expr" and st[1][0] in ("if", "match"):
+                ways = [st[1][2], st[1][3] or []] if st[1][0] == "if" else [a[2] for a in st[1][2]]
+                if all(map(always, ways)): return True
+                if any(contains_exit(w, ("continue",)) and not always(w) for w in ways): return False
+        return False
+    look(("body", body))
+    if out and not always(body):
+        while True:
+            more = set().union(*(from_.get(v, ()) for v in tests)) - tests
+            if not more: break
+            tests |= more
+        if (changed & tests) - set(down) - set(up): out.add("waits")
+    return out
+
+
+GUESS, GUESSES = Sym("%guess"), []
+
+
+def settle(clause, is_int=lambda x: True):
+    """(decreases (%guess K HI LO HI LO ...)) is a measure that nobody wrote, with the two ends of every distance that may count. Only the checker knows the
+    types, so it decides which of them are Ints (there is no distance between Strs or Floats), and the measure takes the place of the guess (v0.110)."""
+    m = clause[1]
+    if isinstance(m, list) and m and m[0] == GUESS:
+        sides = list(zip(m[2::2], m[3::2]))
+        clause[1] = GUESSES[m[1]]([k for k, s in enumerate(sides) if all(map(is_int, s))], sides)
+
+
+def looks_inside(e):
+    """Does the expression read an element or call something other than `len`? The distance between two elements (`a[j - 1] > x`) says nothing about the end of a loop."""
+    if isinstance(e, list): return any(map(looks_inside, e))
+    return isinstance(e, tuple) and (e[:1] == ("index",) or e[:1] == ("call",) and e[1] != "len" or e[:1] == ("mcall",) and e[2] != "len" or any(map(looks_inside, e[1:])))
+
+
 def contains_return(stmts): return contains_exit(stmts, ("return",))
 
 
@@ -2136,19 +2196,38 @@ class Translator:
             body = [S("do"), val, body] if name is None else [S("let"), S(name), val, body] if name == whole else let(name, val, body)
         return mark(body, ln)
 
-    def infer_measure(self, cond, env, ln):
+    def infer_measure(self, cond, body, env, ln):
         if impure(cond): return S("_")  # a measure is evaluated on its own, and must be pure
-        c = cond
-        while c[0] == "bin" and c[1] == "&&":
-            for side in (c[2], c[3]):
-                if side[0] == "bin" and side[1] in ("<", "<=", ">", ">="): c = side; break
-            else: break
-        if not (c[0] == "bin" and c[1] in ("<", "<=", ">", ">=")):
-            return S("_")  # v0.94: accepted; the checker warns (W_TERMINATION_UNCHECKED), nothing is proved
-        a, b = self.E(c[2], env), self.E(c[3], env)
-        if c[1] in ("<", "<="): a, b = b, a
-        m = [S("-"), a, b]
-        return [S("+"), m, 1] if c[1] in ("<=", ">=") else m
+        gaps, todo = [], [cond]
+        while todo:
+            c = todo.pop(0)
+            if c[0] == "bin" and c[1] == "&&": todo[:0] = [c[2], c[3]]
+            elif c[0] == "bin" and c[1] in ("<", "<=", ">", ">="):
+                gaps.append((c[3], c[2], c[1]) if c[1] in ("<", "<=") else (c[2], c[3], c[1]))  # what must shrink, what must grow
+        GUESSES.append(lambda keep, sides: mark(self.measure_of([(*gaps[k], *sides[k]) for k in keep], body), ln))
+        return [GUESS, len(GUESSES) - 1] + [self.E(x, env) for g in gaps for x in g[:2]]
+
+    def measure_of(self, gaps, body):
+        if not gaps: return S("_")  # v0.94: accepted; the checker warns (W_TERMINATION_UNCHECKED), nothing is proved
+        # v0.110: `i < a && j < b` needs both distances; until v0.109 only the first counted, and a correct merge stopped with E_DECREASES.
+        moved = [g for g in gaps if toward(body, *map(reads, g[:2]))]
+        moved = [g for g in moved if not looks_inside(list(g[:2]))] or moved or gaps[:1]
+        # `0 <= i && i < n` bounds a variable on both sides: only the bound that it moves to counts, and with `i += d` nobody knows which one that is.
+        each = [toward(body, *map(reads, g[:2])) for g in moved]
+        away = [w for w in each if "apart" in w and "closer" not in w]
+        if away and len(away) < len(moved):
+            if any("by" in w for w in away): return S("_")
+            moved = [g for g, w in zip(moved, each) if w not in away]
+        # A loop that goes both ways (a queue that grows while it is read, `n = 3 * n + 1`) may well end, but no guess can show it. One that stands still
+        # or only runs away keeps its measure: E_DECREASES names the line at once, where a test without a measure would run until its time is up.
+        ways = toward(body, *(set().union(*(reads(g[i]) for g in moved)) for i in (0, 1)))
+        if {"closer", "apart"} <= ways or "waits" in ways: return S("_")
+        m = None
+        for _, _, op, hi, lo in moved:
+            d = [S("-"), hi, lo]
+            if op in ("<=", ">="): d = [S("+"), d, 1]
+            m = d if m is None else [S("+"), m, d]
+        return m
 
     def while_(self, st, stmts, i, env, mode, k, ret, hide=(), prefix=()):
         """`prefix`: statements run at the start of every iteration before the body (used by for loops)."""
@@ -2183,7 +2262,7 @@ class Translator:
         until = [S("not"), c]
         flags = [S(x) for x in (done, brk) if x]
         if flags: until = [S("or")] + flags + [until]
-        measure = self.E(dec, lenv) if dec is not None else self.infer_measure(cond, lenv, ln)
+        measure = self.E(dec, lenv) if dec is not None else self.infer_measure(cond, body, lenv, ln)
         # straight-line prefix of the body -> `with` bindings shared by all next values
         withs, wenv, j, direct = [], dict(lenv), 0, {}
         prefix_len = 0

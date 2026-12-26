@@ -1279,6 +1279,27 @@ def own_gaps(e, out):
 def unchecked(measure): return isinstance(measure, Sym) and measure == "_"
 
 
+def is_guess(measure): return isinstance(measure, list) and bool(measure) and measure[0] == "%guess"
+
+
+def ensure_settled(mod):
+    """For whoever hashes or runs a module that nobody has checked: the types decide which measures the loops have (v0.110)."""
+    if getattr(mod, "settled", False): return
+    try: Checker(mod).check()
+    except AxError: settle_guesses(mod)
+
+
+def settle_guesses(mod):
+    """No guess survives the checker, also not in a function with an error, where no type helps: its number would be part of what is hashed and shown (v0.110)."""
+    import axon_surface
+    todo = [fn.body for fn in mod.fns.values()] + [x for fn in mod.fns.values() for x in (*fn.requires, *fn.ensures)]
+    while todo:
+        e = todo.pop()
+        if isinstance(e, list):
+            if len(e) == 2 and e[0] == "decreases" and is_guess(e[1]): axon_surface.settle(e)
+            todo += e
+
+
 def gaps(mod):
     """{function: {"hole": function that has it, "loop": ...}}, transitively through calls. No contract of
     such a function can be proved: the hole has no value, and the loop may not terminate."""
@@ -2222,6 +2243,12 @@ class Checker:
             ii, invs = cl.get("invariant", (0, []))
             for k, inv in enumerate(invs, 1): self.contract(inv, env2, f"{path}/{ii}/{k}")
             di, (dec,) = cl["decreases"]
+            if is_guess(dec):  # v0.110: the surface parser does not know the types
+                def is_int(x):
+                    try: t = self.tc(x, env2, f"{path}/{di}/1")[0]
+                    except AxError: return True  # reported below, as for any other expression
+                    return t in ("Int", "Never") or has_hole(t)
+                import axon_surface; axon_surface.settle(e[di], is_int); dec = e[di][1]
             if unchecked(dec):
                 self.warn_once({"code": "W_TERMINATION_UNCHECKED", "path": path,
                                 "message": "no termination measure could be inferred for this loop: nothing "
@@ -2752,6 +2779,7 @@ class Checker:
     def check(self):
         # The Comparable constraint of a generic function depends on the generic functions it calls,
         # so infer it to a fixpoint first; otherwise the result would depend on declaration order.
+        self.mod.settled = True  # set first: the hashes of types are needed while checking
         generic = [fn for fn in self.mod.fns.values() if getattr(fn, "type_params", None)]
         for fn in generic:  # a declared Ord holds for callers from the start (ToDo P1-4 part 3)
             fn.compared = {tp for tp, cs in (getattr(fn, "tbounds", {}) or {}).items() if "Ord" in cs}
@@ -2808,6 +2836,7 @@ class Checker:
             except AxError as err: self.errors.append(err.d)
             self.report_holes()
         self.in_test = False
+        if self.errors: settle_guesses(self.mod)
         return set() if broken_rules else ok  # code that makes such values cannot run
 
 
@@ -3111,6 +3140,7 @@ class Interp:
         for n, _, init, vp in lvars: env2[n] = self.ev(init, env, vp + "/2")
         ii, invs = cl.get("invariant", (0, []))
         di, (dec,) = cl["decreases"]
+        if is_guess(dec): ensure_settled(self.mod); dec = e[di][1]
         ui, (until,) = cl["until"]
         wi, ws = cl.get("with", (0, []))
         ni, nexts = cl["next"]
@@ -3380,6 +3410,7 @@ class Hasher:
         self.mod, self.memo, self.groups, self.labels = mod, {}, None, {}
         self.tparams, self.tvar = (), {}
         self.plain = False  # types without their invariants
+        ensure_settled(mod)
 
     def ty(self, t):
         """A type in canonical form: type parameters positional, and every Adt reference by the

@@ -95,9 +95,10 @@ match (a, b) { (Some(x), Some(y)) => x + y, (Some(x), None) | (None, Some(x)) =>
 match e { Add(Num(0), x) => x, Neg(Neg(x)) => x, _ => e }           // nested; fields by position, no names
 ```
 
-A `while` needs a measure: it is inferred only from a comparison (`i < n` gives `n - i`); any other
-condition (`while !done`) runs without one, with `W_TERMINATION_UNCHECKED`, and nothing that reaches it can
-be proved; `decreases EXPR` fixes that. Before every iteration that runs, the measure must be ≥ 0 and
+A `while` needs a measure: it is inferred only from comparisons (`i < n` gives `n - i`, `i < n && j < m` the
+sum of both). Any other condition (`while !done`, `while err > 0.001`), and a loop that also moves away from its end (a queue that
+grows, `n = 3 * n + 1`), runs without one, with `W_TERMINATION_UNCHECKED`, and nothing that reaches it can be
+proved; `decreases EXPR` fixes that. Before every iteration that runs, the measure must be ≥ 0 and
 smaller than before; the exiting check is not measured.
 
 **When you do not know something, say so instead of guessing:**
