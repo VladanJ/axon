@@ -92,12 +92,21 @@ def main():
         expect("partly proved is INCOMPLETE", rc == 0 and not j["complete"] and j["summary"].startswith("INCOMPLETE: 1 proved"), j)
         # evidence
         ev = write("ev.axs", LEVELS)
-        rc, j = axon("evidence", ev, z3=False)
+        rc, j = axon("evidence", ev, "--full", z3=False)
         got = {r["fn"]: r["level"] for r in j["functions"]}
         weak = {r["fn"]: r.get("weakest_link") for r in j["functions"]}
         expect("levels without z3", rc == 1 and got == {"inc": "tested", "small": "proved_in_domain", "sorted_copy": "tested",
                "plain": "no_contract", "wrong": "refuted", "uses_wrong": "refuted"}, got)
         expect("weakest link", weak["plain"] == {"fn": "sorted_copy", "level": "tested"}, weak)
+        # v0.103: the short form only names functions without a contract, and none that rests on something weak
+        for path in (ev, write("ev2.axs", LEVELS + "fn on_wrong(x: Int) -> Int { wrong(x) }\nfn on_plain(x: Int) -> Int assume \"x is small\" { x }\nfn above(x: Int) -> Int { on_plain(x) }\n"),
+                     os.path.join(ROOT, "examples/ffi_zlib.ax"), os.path.join(ROOT, "examples/unknowns.axs"), os.path.join(ROOT, "maintenance/axon/app.axs")):
+            (_, full), (_, short) = axon("evidence", path, "--full", z3=False), axon("evidence", path, z3=False)
+            named = [n for n in short.get("no_contract", "").split(", ") if n]
+            rest = {r["fn"]: r for r in full["functions"] if r not in short["functions"]}
+            expect(f"evidence, short form of {os.path.basename(path)}", sorted(named) == sorted(rest) and short["summary"] == full["summary"] and short["ok"] == full["ok"]
+                   and all(r["level"] == "no_contract" and not r.get("assumes") and r.get("weakest_link", {}).get("level") not in ("refuted", "unchecked", "assumed") for r in rest.values()), (named, rest))
+        expect("evidence, short form: something is left out", len(named) > 40, named)
         rc, j = axon("evidence", os.path.join(ROOT, "examples/ffi_zlib.ax"), "crc_zlib")
         expect("foreign code is assumed", j["functions"][0]["weakest_link"]["level"] == "assumed", j)
         has_z3 = subprocess.run([sys.executable, "-c", "import axon_smt, sys; sys.exit(axon_smt.z3 is None)"], cwd=ROOT).returncode == 0

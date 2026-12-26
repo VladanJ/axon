@@ -1024,7 +1024,7 @@ class RustGen:
             m, _, f = hh.partition(".")
             hh = f"{ident(m)}::{ident(f)}"
         else:
-            hh = ident(hh)
+            hh = ("self::" if any(ident(x) == ident(hh) for x in env) else "") + ident(hh)  # v0.103: in Rust any local hides the function
         return f"{hh}(" + ", ".join(args) + ")" + ("?" if "fail" in effs else ""), ret
 
     def emit_lambda(self, e, env):

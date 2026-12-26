@@ -1197,13 +1197,17 @@ def _re_expr(e, *args, **kw):
     return r
 
 
-def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=(), ctormap=()):
+def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound={}, ctors=(), ctormap=()):
     """Rewrite one module's expression: calls to its own functions/constructors gain the module
     prefix (ToDo R6: constructors register qualified), and qualified calls `X.f` are validated
     against the imports (existence and pub; constructors are always importable). Locals bound by
-    let/lambda/quantifiers/loop/match, and parameters (in `bound` from the start), shadow module functions and are
-    never rewritten. A function used as a value (`xs.map(inc)`) is an atom and is treated like a call of it (v0.101)."""
-    if isinstance(e, Sym) and str(e) not in bound:
+    let/lambda/quantifiers/loop/match, and parameters (in `bound` from the start), shadow module functions.
+    A function used as a value (`xs.map(inc)`) is an atom and is treated like a call of it (v0.101).
+    `bound` maps a name to what it is called as a value and as the head of a call (v0.103): a local that is no function does not hide the function in
+    `size(n)`. Only the checker knows the type of every local, so one that has the name of a function gets the function's new name, and the two stay as they
+    were to each other. Parameters keep their names, and their types are declared."""
+    if isinstance(e, Sym) and str(e) in bound: return bound[str(e)][0]
+    if isinstance(e, Sym):
         if str(e) in fns_own: return Sym(prefix + "." + str(e)) if prefix else e
         modn, dot, fn = str(e).partition(".")
         if dot and modn in imports and fn not in pubmap.get(modn, ()) and f"{modn}.{fn}" not in ctormap.get(modn, ()):
@@ -1213,7 +1217,10 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
         return e
     h = e[0]
     rec = lambda x, b=bound: _re_expr(x, fns_own, types_own, prefix, imports, pubmap, b, ctors, ctormap)
-    if isinstance(h, Sym) and (str(h) in fns_own or str(h) in ctors) and str(h) not in bound:
+    new = lambda n: Sym(prefix + "." + str(n)) if prefix and str(n) in fns_own else n
+    binds = lambda ns, b=bound: {**b, **{str(n): (new(n), new(n)) for n in ns}}
+    if isinstance(h, Sym) and str(h) in bound: return [bound[str(h)][1]] + [rec(x) for x in e[1:]]
+    if isinstance(h, Sym) and (str(h) in fns_own or str(h) in ctors):
         head = Sym((prefix + "." if prefix else "") + str(h))
         return [head] + [rec(x) for x in e[1:]]
     if isinstance(h, Sym) and "." in str(h):
@@ -1226,31 +1233,33 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
                           fix=f"declare it `pub` in module '{modn}', or use it only within that module")
         return [rec(x) for x in e]
     if h == "let" and len(e) == 4:
-        return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],))]
+        return [h, new(e[1]), rec(e[2]), rec(e[3], binds([e[1]]))]
     if h == "let" and len(e) == 3 and isinstance(e[1], list):  # (let ((N1 V1) (N2 V2)...) BODY), only in core
         out, b = [], bound
-        for n, v in e[1]: out.append([n, rec(v, b)]); b += (n,)
+        for n, v in e[1]: out.append([new(n), rec(v, b)]); b = binds([n], b)
         return [h, out, rec(e[2], b)]
     if h == "field" and len(e) == 3: return [h, rec(e[1]), e[2]]  # the field's name is not a function's
     if h in ("forall", "exists"):
-        return [h, [e[1][0]] + [rec(x) for x in e[1][1:]], rec(e[2], bound + (e[1][0],))]
+        return [h, [new(e[1][0])] + [rec(x) for x in e[1][1:]], rec(e[2], binds([e[1][0]]))]
     if h == "lambda":
-        ps = [p if isinstance(p, Sym) else [p[0], _rt_type(p[1], types_own, prefix)] for p in e[1]]
-        return [h, ps, rec(e[2], bound + tuple(lam_names(e)))]
+        ps = [new(p) if isinstance(p, Sym) else [new(p[0]), _rt_type(p[1], types_own, prefix)] for p in e[1]]
+        return [h, ps, rec(e[2], binds(lam_names(e)))]
     if h in ("nil", "??") and len(e) >= 2:
         return [h, _rt_type(e[1], types_own, prefix)] + e[2:]
     if h == "loop":
         out = [h]
         for c in e[1:]:
             if isinstance(c, list) and c and c[0] == "vars":
-                out.append([c[0]] + [[n, _rt_type(t, types_own, prefix), rec(init)]
+                out.append([c[0]] + [[new(n), _rt_type(t, types_own, prefix), rec(init)]
                                      for n, t, init in c[1:]])
-                bound = bound + tuple(n for n, _, _ in c[1:])
+                bound = binds([n for n, _, _ in c[1:]])
             elif isinstance(c, list) and c and c[0] == "with":
-                out.append([c[0]] + [[n, rec(x)] for n, x in c[1:]])
-                bound = bound + tuple(n for n, _ in c[1:])
+                b = bound
+                ws = [c[0]]
+                for n, x in c[1:]: ws.append([new(n), rec(x, b)]); b = binds([n], b)
+                out.append(ws); bound = b
             else:
-                out.append(rec(c))
+                out.append([c[0]] + [rec(x, bound) for x in c[1:]] if isinstance(c, list) and c else rec(c, bound))
         return out
     if h == "match":
         out = [h, rec(e[1])]
@@ -1259,10 +1268,10 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound=(), ctors=()
             phead = pat[0]
             if isinstance(phead, Sym) and str(phead) in ctors:  # ToDo R6: qualified ctor patterns
                 phead = Sym((prefix + "." if prefix else "") + str(phead))
-            out.append([c[0], [phead] + pat[1:], rec(c[2], bound + tuple(c[1][1:]))])
+            out.append([c[0], [phead] + [new(b) for b in pat[1:]], rec(c[2], binds(pat[1:]))])
         return out
     if h == "with-resource":
-        return [h, e[1], rec(e[2]), rec(e[3], bound + (e[1],)), rec(e[4], bound + (e[1],))]
+        return [h, new(e[1]), rec(e[2]), rec(e[3], binds([e[1]])), rec(e[4], binds([e[1]]))]
     return [rec(x) for x in e]
 
 
@@ -1367,7 +1376,8 @@ def load_file(path):
                 if any(isinstance(c, list) and c and c[0] == "pub" for c in f[2:]):
                     entry["pub"].add(str(f[1]))
                 nf = [f[0], Sym(((prefix + ".") if prefix else "") + str(f[1]))]
-                own = tuple(str(p) for c in f[2:] if c[0] == "params" for p, _ in c[1:])  # they shadow the module's functions
+                own = {str(p): (p, p if not prefix or str(p) not in fns_own or fn_type(t) else Sym(prefix + "." + str(p)))
+                       for c in f[2:] if c[0] == "params" for p, t in c[1:]}
                 for c in f[2:]:
                     if c[0] == "params":
                         nf.append([c[0]] + [[p, _rt_type(t, types_own, prefix)] for p, t in c[1:]])
@@ -1379,7 +1389,7 @@ def load_file(path):
                             for c1 in c[1:]])
                     elif c[0] in ("requires", "ensures"):
                         nf.append([c[0]] + [_re_expr(x, fns_own, types_own, prefix,
-                                                     entry["imports"], pubmap, own + ("result",) * (c[0] == "ensures"), ctors_own, ctormap)
+                                                     entry["imports"], pubmap, {**own, "result": (Sym("result"),) * 2} if c[0] == "ensures" else own, ctors_own, ctormap)
                                           for x in c[1:]])
                     elif c[0] == "body":
                         nf.append([c[0], _re_expr(c[1], fns_own, types_own, prefix,
@@ -1393,7 +1403,7 @@ def load_file(path):
                     trace, f = [[f[2][0], Str(os.path.join(os.path.dirname(p), str(f[2][1])))]], f[:2] + f[3:]
                 f = [f[0], Sym(((prefix + ":") if prefix else "") + str(f[1])), *trace,
                      _re_expr(f[2], fns_own, types_own, prefix, entry["imports"], pubmap,
-                              (), ctors_own, ctormap)]
+                              {}, ctors_own, ctormap)]
             elif f[0] == "assume" and prefix:
                 f = f[:2] + [Str(prefix)]
             out.append(f)
@@ -1419,11 +1429,17 @@ def load_file(path):
     return m
 
 
+TYPE_HASHES = [None, None]  # the declarations that the hashes below belong to, and the hashes
+
+
 def type_hashes():
     """Content hash per type (ToDo R6): constructor names (local), field names and field types
     with type parameters positional and referenced types by their own content hash. Iterated to a
     fixpoint, so mutually recursive types hash as one group — and moving a type between modules
     changes no hash."""
+    now = [(tn, cs, len(cs)) for tn, cs in TYPES.items()]
+    old = TYPE_HASHES[0]
+    if old is not None and len(old) == len(now) and all(a[0] == b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(old, now)): return TYPE_HASHES[1]
     def canon(tn, h):
         tps = TARITY.get(tn, [])
         ren = {p: f"$t{i}" for i, p in enumerate(tps)}
@@ -1441,12 +1457,23 @@ def type_hashes():
             entries.append([local, fields])
         return entries
 
+    def adts(x): return ({x[1]} if x[0] == "Adt" else set()).union(*map(adts, x)) if isinstance(x, tuple) and x else set()
+    inside = {tn: {a for fs in cs.values() for _, t in fs for a in adts(t) if a in TYPES} for tn, cs in TYPES.items()}
+
+    def deep(tn):
+        """How many steps away the farthest type is that `tn` depends on."""
+        far, todo = {tn: 0}, [tn]
+        for x in todo:
+            for y in inside[x]:
+                if y not in far: far[y] = far[x] + 1; todo.append(y)
+        return max(far.values())
     h = {tn: "0" * 12 for tn in TYPES}
-    for _ in range(6):
+    # every round brings in what is one step further away; until v0.103 there were always 6, so a change 7 steps down was missed
+    for _ in range(max(6, 1 + max(map(deep, TYPES), default=0))):
         nh = {tn: hashlib.sha256(json.dumps(canon(tn, h)).encode()).hexdigest()[:12] for tn in TYPES}
-        if nh == h:
-            return h
+        if nh == h: break
         h = nh
+    TYPE_HASHES[:] = now, h
     return h
 
 
@@ -3095,7 +3122,7 @@ class Hasher:
         self.tparams = getattr(fn, "type_params", []) or []
         # type parameters are positional, like params: renaming T to U keeps the hash
         self.tvar = {tp: ("Var", f"$t{i}") for i, tp in enumerate(self.tparams)}
-        sc = {p: f"$p{i}" for i, (p, _) in enumerate(fn.params)}
+        sc = {p: Slot(f"$p{i}", fn_type(t) or False) for i, (p, t) in enumerate(fn.params)}
         effs = sorted(fn.effects)
         ft = getattr(fn, "fail_type", None)
         if "fail" in fn.effects and ft and ft != "Str":
@@ -3103,7 +3130,7 @@ class Hasher:
         try:
             canon = ["fn", [self.ty(t) for _, t in fn.params], self.ty(fn.ret), effs,
                      [self.c(r, sc, name) for r in fn.requires],
-                     [self.c(r, {**sc, "result": "$r"}, name) for r in fn.ensures],
+                     [self.c(r, {**sc, "result": Slot("$r", fn_type(fn.ret))}, name) for r in fn.ensures],
                      self.c(fn.body, sc, name)]
             # ToDo P1-4 part 3: only an Ord the body does not already imply restricts the interface
             # beyond the body's meaning, so only that is hashed: making an inferred constraint
@@ -3133,7 +3160,7 @@ class Hasher:
                 # call head, so renaming the callee changes no hash
                 if e == me: return ["fnval", "@self"]
                 return ["fnval", "@cycle:" + self.labels[str(e)] if str(e) in self.labels else "@" + self.h(str(e))]
-            return sc.get(e, str(e))
+            return str(sc.get(e, e))
         # v0.53 lowers surface `-x` to (neg x) and `/` to (fdiv a b); for Int these mean exactly the
         # former (- 0 x) and (quot a b), so hash them as such. The Float forms of those spellings
         # are type errors, so no two valid programs share a hash.
@@ -3141,33 +3168,33 @@ class Hasher:
         elif e[0] == "fdiv": e = [Sym("quot")] + e[1:]
         h = e[0]
         if h == "let":
-            return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: f"$l{len(sc)}"}, me)]
+            return ["let", self.c(e[2], sc, me), self.c(e[3], {**sc, e[1]: Slot(f"$l{len(sc)}", fn_value(e[2], sc, self.mod))}, me)]
         if h == "with-resource":
-            sc2 = {**sc, e[1]: f"$l{len(sc)}"}
+            sc2 = {**sc, e[1]: Slot(f"$l{len(sc)}", False)}
             return ["with-resource", self.c(e[2], sc, me), self.c(e[3], sc2, me), self.c(e[4], sc2, me)]
         if h == "nil": return ["nil", self.ty(parse_type(e[1], "", self.tparams))]
         if h == "??": return ["??", self.ty(parse_type(e[1], "", self.tparams)) if len(e) > 1 and e[1] != "_" else "_"]
         if h == "lambda":
             sc2 = dict(sc)
             ps = lam_params(e)
-            for n, _ in ps: sc2[n] = f"$l{len(sc2)}"
+            for n, t in ps: sc2[n] = Slot(f"$l{len(sc2)}", fn_type(t))
             if all(t is None for _, t in ps):  # the v0.77 form: untyped lambdas keep their hashes
                 return ["lambda", len(e[1]), self.c(e[2], sc2, me)]
             return ["lambda", [self.ty(parse_type(t, "", self.tparams)) if t is not None else "?" for _, t in ps],
                     self.c(e[2], sc2, me)]
         if h == "field": return ["field", self.c(e[1], sc, me), str(e[2])]
         if h in ("forall", "exists"):
-            sc2 = {**sc, e[1][0]: f"$l{len(sc)}"}
+            sc2 = {**sc, e[1][0]: Slot(f"$l{len(sc)}", False)}
             return [str(h), self.c(e[1][1], sc, me), self.c(e[1][2], sc, me), self.c(e[2], sc2, me)]
         if h == "loop":
             lvars, cl = loop_parts(e, "")
             sc2 = dict(sc)
             inits = [["_" if t == "_" else self.ty(parse_type(t, "", self.tparams)), self.c(init, sc, me)] for _, t, init, _ in lvars]
-            for n, _, _, _ in lvars: sc2[n] = f"$l{len(sc2)}"
+            for n, t, init, _ in lvars: sc2[n] = Slot(f"$l{len(sc2)}", fn_value(init, sc, self.mod) if t == "_" else fn_type(t))
             g = lambda k, scope: [self.c(x, scope, me) for x in cl.get(k, (0, []))[1]]
             sc3, withs = dict(sc2), []
             for wn, wx in cl.get("with", (0, []))[1]:
-                withs.append(self.c(wx, sc3, me)); sc3[wn] = f"$l{len(sc3)}"
+                withs.append(self.c(wx, sc3, me)); sc3[wn] = Slot(f"$l{len(sc3)}", fn_value(wx, sc3, self.mod))
             return ["loop", inits, g("invariant", sc2), g("decreases", sc2), g("until", sc2),
                     withs, g("next", sc3), g("result", sc2)]
         if h == "match":
@@ -3175,7 +3202,8 @@ class Hasher:
             for c in e[2:]:
                 ctor, binders, body = c[1][0], c[1][1:], c[2]
                 sc2 = dict(sc)
-                for b in binders: sc2[b] = f"$l{len(sc2)}"
+                known = binder_slots(ctor, binders)
+                for b in binders: sc2[b] = Slot(f"$l{len(sc2)}", known[b].fn)
                 # ToDo R6: pattern constructors hash by their type's content + their index, so a
                 # type moving between modules changes no function hash
                 if ctor in CTORS:
@@ -3185,6 +3213,12 @@ class Hasher:
             return ["match", self.c(e[1], sc, me), sorted(cases)]
         head = str(h)
         cp_ = callee_params(self.mod, h)
+        if h in sc and sc[h].fn is not False:
+            # v0.103: a call through a local variable. It had the hash of a call to the function of that name, so two programs with
+            # different results could have the same hash, and the name of a parameter was part of it.
+            by_name = cp_ is not None or h in RESERVED or h in LIB
+            if sc[h].fn or not by_name: return ["callval", str(sc[h])] + [self.c(x, sc, me) for x in e[1:]]
+            return ["callval?", str(sc[h]), self.c(e, {n: s for n, s in sc.items() if n != h}, me), [self.c(x, sc, me) for x in e[1:]]]  # one or the other
         if cp_ is not None:
             try: args = [x for x, _ in resolve_args(e, cp_[0], "", h, allow_positional=True)]  # named -> decl. order
             except AxError: args = e[1:]
@@ -3616,24 +3650,92 @@ def _prop_loop(mod, fn, n, rnd, start):
 
 # ---------------------------------------------------------------- call graph & context
 
-def refs(e, out):
-    """Collect names of user functions and types referenced by an expression."""
-    if isinstance(e, list) and e:
-        h = e[0]
-        if isinstance(h, Sym):
-            if h in CTORS: out.add(("type", CTORS[h]))
-            elif not h in RESERVED: out.add(("fn", str(h)))
-        for x in e[1:]: refs(x, out)
-    elif isinstance(e, Sym) and e in TYPES: out.add(("type", str(e)))
-    elif isinstance(e, Sym) and e not in RESERVED:
-        out.add(("fn", str(e)))  # ToDo P1-4 part 2: maybe a function used as a value (callers filter)
+class Slot(str):
+    """The canonical name of a local variable, with what is known about its value: `fn` is True for a function, False for something else,
+    None if only the checker could tell. `f(x)` calls the local `f` if that is a function, and otherwise the function or builtin `f`."""
+    __slots__ = ("fn",)
+
+    def __new__(cls, name, fn=None): s = str.__new__(cls, name); s.fn = fn; return s
+
+
+NOT_FN = (set(ARITH) | set(PARTIAL) | set(PARTIAL_T) | set(CMP) | set(STR_BUILTINS) | {"and", "or", "not", "=", "concat", "show", "len", "range", "unit",
+          "list", "nil", "fdiv", "neg", "to_float", "to_u64", "to_int", "push", "set", "slice", "cons", "cat", "&", "|", "^", "<<", ">>", "~", "shl", "shr",
+          "forall", "exists", "Some", "None", "filter", "any", "all", "count", "position", "map"})  # their results are never functions
+
+
+def fn_type(t):
+    """Is a value of this type (parsed or as written) a function? None: not known here."""
+    if t is None or t == "_" or isinstance(t, tuple) and t[0] == "Var": return None
+    return isinstance(t, (list, tuple)) and len(t) > 0 and t[0] == "Fn"
+
+
+def fn_value(e, sc, mod=None):
+    """Is the value of this expression a function? None: not known here."""
+    if isinstance(e, Sym): return sc[e].fn if e in sc else None
+    if not isinstance(e, list) or not e: return False
+    h = e[0]
+    if h == "lambda": return True
+    if not isinstance(h, Sym) or h in sc and sc[h].fn is not False: return None
+    if h in CTORS or h in NOT_FN: return False
+    if h in RESERVED or mod is None: return None
+    p = callee_params(mod, h)
+    return fn_type(p[1]) if p else None
+
+
+def binder_slots(ctor, binders, name=lambda i: ""):
+    """The slots of the variables of a match pattern."""
+    fs = TYPES[CTORS[ctor]][ctor] if ctor in CTORS else []
+    return {b: Slot(name(i), fn_type(fs[i][1]) if i < len(fs) else None) for i, b in enumerate(binders) if isinstance(b, Sym)}
+
+
+def refs(e, out, sc=None):
+    """Collect names of user functions and types referenced by an expression. The name of a field, and one that is bound around the expression
+    (in `sc`: a parameter, a local variable), are not references to the function of that name (v0.103). Where only the checker could tell, they count."""
+    sc = sc or {}
+    if isinstance(e, Sym):
+        if e in sc or is_kw(e): return out
+        if e in TYPES: out.add(("type", str(e)))
+        elif e not in RESERVED: out.add(("fn", str(e)))  # ToDo P1-4 part 2: maybe a function used as a value (callers filter)
+        return out
+    if not isinstance(e, list) or not e: return out
+    h, part = e[0], lambda i: e[i] if i < len(e) and isinstance(e[i], list) else []
+    if isinstance(h, Sym):
+        if h in CTORS: out.add(("type", CTORS[h]))
+        elif h not in RESERVED and not (h in sc and sc[h].fn): out.add(("fn", str(h)))
+    if h == "field": return refs(e[1], out, sc) if len(e) > 1 else out
+    if h == "let" and len(e) == 4: refs(e[2], out, sc); return refs(e[3], out, {**sc, str(e[1]): Slot("", fn_value(e[2], sc))})
+    if h == "with-resource" and len(e) == 5:
+        refs(e[2], out, sc)
+        for x in e[3:]: refs(x, out, {**sc, str(e[1]): Slot("", False)})
+        return out
+    if h == "lambda" and len(e) == 3:
+        ps = [p if isinstance(p, list) else [p] for p in part(1)]
+        for p in ps: refs(p[1:], out, sc)  # its type
+        return refs(e[2], out, {**sc, **{str(p[0]): Slot("", fn_type(p[1]) if len(p) > 1 else None) for p in ps if p}})
+    if h in ("forall", "exists") and len(e) == 3:
+        for x in part(1)[1:]: refs(x, out, sc)
+        return refs(e[2], out, {**sc, **{str(x): Slot("", False) for x in part(1)[:1]}})
+    if h == "case" and len(e) == 3 and part(1): refs(part(1)[:1], out, sc); return refs(e[2], out, {**sc, **binder_slots(part(1)[0], part(1)[1:])})
+    if h == "loop":
+        cl = {str(c[0]): c[1:] for c in e[1:] if isinstance(c, list) and c}
+        for v in cl.get("vars", []): refs(v[1:] if isinstance(v, list) else v, out, sc)
+        inner = {**sc, **{str(v[0]): Slot("", fn_value(v[2], sc) if v[1] == "_" else fn_type(v[1])) for v in cl.get("vars", []) if isinstance(v, list) and len(v) == 3}}
+        after = inner
+        for w in cl.get("with", []):
+            if isinstance(w, list) and w:
+                for x in w[1:]: refs(x, out, after)
+                after = {**after, str(w[0]): Slot("", fn_value(w[-1], after))}
+        for k, xs in cl.items():
+            for x in xs if k not in ("vars", "with") else (): refs(x, out, after if k == "next" else inner)
+        return out
+    for x in e[1:]: refs(x, out, sc)
     return out
 
 
 def fn_refs(fn, part="all"):
     out = set()
     exprs = fn.requires + fn.ensures + ([fn.body] if part == "all" else [])
-    for x in exprs: refs(x, out)
+    for x in exprs: refs(x, out, {str(p): Slot("", fn_type(t) or False) for p, t in fn.params})
     ts = [t for _, t in fn.params] + [fn.ret]
     if getattr(fn, "fail_type", None) is not None: ts.append(fn.fail_type)
     for t in ts:
@@ -5052,11 +5154,12 @@ def main(argv):
         emit(r); return 0 if r["ok"] else 1
     if cmd == "evidence":
         import axon_evidence  # noqa: E402
-        bad = [n for n in argv[2:] if n not in mod.fns]
+        names = [n for n in argv[2:] if n != "--full"]
+        bad = [n for n in names if n not in mod.fns]
         if bad:
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                            "fix": suggest(bad[0], mod.fns)}]}); return 1
-        r = axon_evidence.evidence(mod, argv[2:])
+        r = axon_evidence.evidence(mod, names, "--full" in argv)
         emit(r); return 0 if r["ok"] else 1
     if cmd == "mutate":
         if ck.errors: emit({"ok": False, "errors": ck.errors}); return 1

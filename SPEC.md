@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.102)
+# Axon language specification (prototype, v0.103)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -67,6 +67,9 @@ imported by several modules is loaded once.
 `Int | Float | U64 | Bool | Str | Unit | (List T) | (Option T) | File | Name`, where `Name` is a declared type and `File` is the builtin resource type (an open file handle, only obtainable via `open` inside `with-resource`). `Int` is a **64-bit signed integer** (i64) in both the interpreter and compiled code: every overflowing operation — `+ - *`, unary `-`, `abs`, `sum`, `quot`/`div` of `-2^63` by `-1`, `rem`/`mod` of `-2^63` by `-1`, `shl` that loses bits, and out-of-range integer literals (a load-time error) — raises **`E_OVERFLOW`** with the exact message compiled Rust panics with, e.g. `attempt to add with overflow` (v0.64, ToDo P0-2). `Float` is a 64-bit IEEE-754 float (binary64) in both the interpreter (Python `float`) and compiled code (`f64`), so results agree bit for bit; float literals must be finite. `U64` is an unsigned 64-bit integer with C `uint64_t` semantics: `+ - *`, `neg`, bitwise operators and left shifts wrap modulo 2^64, right shift is logical, and `quot`/`rem`/`fdiv` are unsigned — identical in the interpreter and compiled code (`u64` with wrapping operations). Its literals carry a suffix: `123u64`, `0xcbf29ce484222325u64` (0 to 2^64−1). `U64` and `Int` never mix implicitly; convert with `to_u64`/`to_int`. `(Option T)` has the built-in constructors `(Some x)` and `(None)` and is matched like a sum type. The type `?` stands for an unknown element type, as in `(nil ?)` or `(None)`, and is fixed by context. A loop variable may be declared with type `_`, meaning the type is inferred from its initial value, refined from its `next` value when the initial value is `(nil ?)`. The internal type `Never` (from `fail`) is compatible with any type. There is no subtyping, no implicit conversion and no inference across function boundaries.
 
 **Function types** (v0.79, ToDo P1-4 part 2): `(Fn (T1 ... Tn) R)`, surface `Fn(T1, ..., Tn) -> R`. A function type is **pure**: it carries no effects, so only pure lambdas and pure, non-generic user functions are values. Function values are passed, returned, bound by `let`, captured by lambdas (closures over immutable values) and called (`(f x)`); they cannot be compared (`=`, `<`), shown, or stored in lists, options or declared types yet (`E_TYPE`), and a function type cannot instantiate a type parameter yet. The property tester and difftest skip functions that take function values (they are tested through their callers); the SMT backend reports them `unbounded`. Rust: `Rc<dyn Fn(T1, ..., Tn) -> R>`; a lambda is a `move` closure that clones the locals it captures. Hashes: a function used as a value hashes by the callee's content (renaming it changes no hash); an untyped lambda hashes as before v0.79.
+
+A local variable or parameter may have the name of a function or builtin. `f(x)` then calls the local if it is a function, and otherwise the function or builtin
+of that name; everywhere else the name means the local. Imported modules and the Rust output follow the same rule (v0.103).
 
 ### 3.1 User-defined sum types
 
@@ -394,7 +397,7 @@ axon.py check   FILE              static checks -> {ok, errors, warnings, functi
 axon.py test    FILE              check + unit tests + property tests (+ coverage warnings)
 axon.py verify  FILE [FN...]      hash-keyed incremental verification: re-check/test only what changed since the last verify
 axon.py prove   FILE [FN...]      contracts: bounded exhaustive over (domain ...); without a domain, an SMT backend (z3) for the Int/Bool/Str/List/U64/Float fragment (recursion with proved termination, loops with invariant/decreases); each contract proved / refuted (replayed counterexample) / unbounded
-axon.py evidence FILE [FN...]    how well each contract is established: proved | proved_in_domain | tested | assumed | unchecked | refuted, with the weakest link (§9.2)
+axon.py evidence FILE [FN...|--full]  how well each contract is established: proved | proved_in_domain | tested | assumed | unchecked | refuted, with the weakest link (§9.2)
 axon.py mutate  FILE [FN...]      mutation testing -> {score, mutants, killed, functions: [...survivors]}
 axon.py context FILE FN           minimal Axon text needed to edit FN (see below)
 axon.py diff    OLD NEW [FN...]   what an edit changed: the smallest input on which the two versions of a function differ, contracts/tests/domains that got weaker (§9.1); `diff FILE --rev REV` compares with a git revision
@@ -432,7 +435,7 @@ approved revision, where the author of the edit cannot change the baseline.
 
 ### 9.2 How certain is a result? (v0.93)
 
-`evidence FILE [FN...]` gives every contract the strongest level this run reached:
+`evidence FILE [FN...]` gives every contract the strongest level this run reached. Without names, functions that have no contract and rest on nothing weaker than `tested` are only named (`no_contract`); `--full` describes them all (v0.103).
 
 | Level | Meaning |
 |---|---|

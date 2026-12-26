@@ -36,7 +36,7 @@ def own_level(mod, fn, proof):
     return "tested", {**why, "cases": p["cases"], **({"weak": warn["message"]} if warn else {})}
 
 
-def evidence(mod, names=()):
+def evidence(mod, names=(), full=False):
     ck = A.Checker(mod)
     good = ck.check()
     if ck.errors: return {"summary": f"FAIL: {len(ck.errors)} errors", "ok": False, "errors": ck.errors}
@@ -69,6 +69,10 @@ def evidence(mod, names=()):
     out = {"summary": ("FAIL: " if bad else "") + ", ".join(f"{k} {lv.replace('_', ' ')}" for lv, k in count.items() if k),
            "ok": not bad, "functions": rows,
            "levels": {lv: MEANING[lv] for lv in LEVELS if any(lv in shown(r) for r in rows)}}
+    if not full and not names:  # v0.103: a function without a contract that rests on nothing weak is only named; nothing weak is ever left out
+        plain = [r for r in rows if r["level"] == "no_contract" and not r.get("assumes") and r.get("weakest_link", {}).get("level", "tested") in ("proved", "proved_in_domain", "tested")]
+        out["functions"] = [r for r in rows if r not in plain]
+        if plain: out["no_contract"] = ", ".join(r["fn"] for r in plain)
     note = solver_note()
     if note and any(r["level"] in ("tested", "unchecked") for r in rows): out["note"] = note
     return A.with_assumptions(out, mod)

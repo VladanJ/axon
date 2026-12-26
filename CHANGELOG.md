@@ -4,6 +4,33 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.103: hashes change exactly when they should; locals named like functions
+
+`verify` and `diff` skip whatever has an unchanged hash, so a wrong hash means a wrong "OK". `tools/check_hash.py` (new gate step `hash`) now tests this directly: in every
+example it changes one function, or one type, at a time and compares which hashes change with which should, then gives one parameter at a time the name of an unrelated
+function, which must change nothing. 1,633 changes in 68 programs; on v0.102 about half go wrong. Fixed:
+
+- **Two different programs had the same hash.** `fn go(inc: Fn(Int) -> Int, x: Int) -> Int { inc(x) }` calls its parameter; with the parameter renamed to `f` it calls the
+  function `inc`. Both had the same hash, so `diff` answered "OK: no semantic change" for that edit, and `verify` did not test `go` again.
+- **The name of a parameter was part of the hash** if the function calls it (always), or if a function of that name exists in the module (since v0.101). Renaming never changes a hash now.
+- **A change seven or more types away was missed**: type hashes were computed in six rounds. There are now as many as the types are deep, and the result is kept, so `check` is
+  faster (0.36 s to 0.22 s for the warehouse).
+- **`impact` and `context` listed false callers**: every function with a parameter, local or *field* of the same name, for example five dependents instead of one.
+- **Correct modules were refused when imported** ("'size' is a Int, not a function") if a parameter or local that is not a function has the name of a function that is called in its scope:
+  for locals always, for parameters since v0.101. `tools/check_split.py` skipped just these programs; it no longer does.
+- **The Rust output did not compile** for `let size = 3; size(n)`. In Rust any local hides the function, so such calls are now written `self::size(n)`.
+
+The rule itself is unchanged: `f(x)` calls the local `f` if that is a function, and otherwise the function or builtin `f`. `examples/local_names.axs` has all cases,
+`examples/recursive_types.axs` types that contain themselves.
+
+**Hashes:** only functions that call through a parameter or local, and their callers, have a new hash (17 example files, 12 of them programs that must not check); `verify` tests them once more.
+
+**Shorter `evidence`:**
+
+- In the benchmark of v0.102 `evidence` printed more than 8,000 characters every time, 6% of everything that was sent to the models, mostly "no_contract" for one function after another.
+  Without names it now describes the functions that have a contract, an assumption or something weak below them, and only names the others: 4,300 characters instead of 9,400
+  for the warehouse. `--full` prints what it printed before. `tools/check_trust.py` checks that nothing weak is ever left out.
+
 ## v0.102: the maintenance benchmark with harder requests: no difference in what is solved, Axon costs more
 
 - **120 attempts, 2 cheap models, the 10 harder requests** ([results](./maintenance/results/2026-12-26-hard/README.md)): 118 solved, one failure in each language. The requests are still too

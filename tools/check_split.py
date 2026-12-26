@@ -22,7 +22,7 @@ class Skip(Exception): pass
 
 
 def items(src):
-    """[(kind, name, text, names it declares)] of a program without imports."""
+    """[(kind, name, text, names it declares)] of a program without imports, and the names that are also those of local variables."""
     S.reset_lines(); S.DECL.clear(); S.PARENT.clear(); S.PARENT[0] = None; S.ERRS.clear(); S.NOTES.clear()
     its = S.Parser(src).program()
     if S.ERRS: raise Skip("syntax errors")
@@ -37,8 +37,7 @@ def items(src):
         out.append((it[0], it[1], text, {it[1]} | {c for c, _ in it[2]} if it[0] == "type" else {it[1]} if it[0] == "fn" else set()))
     names = [n for *_, ns in out for n in ns]
     if any(k == "test" and " replay " in t.split(":")[0] for k, _, t, _ in out): raise Skip("a test replays a recording")
-    if set(names) & local: raise Skip("a local variable is named like a function")
-    return out
+    return out, set(names) & local  # which of the two a name means is for the checker to say, so its uses stay in one module (skipped until v0.102)
 
 
 def references(text, names):
@@ -54,7 +53,7 @@ def references(text, names):
         yield m.start(), n, dot
 
 
-def cut(its, rnd):
+def cut(its, both, rnd):
     """{module: source}; the module `main` has the tests, or some of them, and imports what they need."""
     owner = {n: i for i, (*_, ns) in enumerate(its) for n in ns}
     group = list(range(len(its)))
@@ -66,7 +65,7 @@ def cut(its, rnd):
     for i, (_, _, text, _) in enumerate(its):
         for _, n, dot in references(text, owner):
             uses[i].add(owner[n])
-            if dot: group[find(i)] = find(owner[n])  # x.f(): only for functions of the same module
+            if dot or n in both: group[find(i)] = find(owner[n])  # x.f(): only for functions of the same module
     while True:  # what depends on each other stays together
         deps = collections.defaultdict(set)
         for i, us in enumerate(uses): deps[find(i)] |= {find(u) for u in us} - {find(i)}
@@ -152,12 +151,12 @@ def job(args):
     path, rounds, seed, keep, cases = args
     name, res = os.path.relpath(path, HERE), {"cuts": 0, "bad": [], "skipped": None, "modules": 0}
     try:
-        src = open(path).read(); its = items(src)
+        src = open(path).read(); its, both = items(src)
         if len(its) < 3: raise Skip("too small")
         with tempfile.TemporaryDirectory() as d:
             one = os.path.join(d, "main.axs"); open(one, "w").write(src); whole = meaning(one, cases)
         for r in range(rounds):
-            files = cut(its, random.Random(f"{seed} {name} {r}")); d = os.path.join(keep, name.replace("/", "_")[:-4] + f"-{r}")
+            files = cut(its, both, random.Random(f"{seed} {name} {r}")); d = os.path.join(keep, name.replace("/", "_")[:-4] + f"-{r}")
             os.makedirs(d, exist_ok=True)
             for m, s in files.items(): open(os.path.join(d, m + ".axs"), "w").write(s)
             res["cuts"] += 1; res["modules"] += len(files)

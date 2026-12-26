@@ -124,6 +124,10 @@ def main():
         expect("mutual recursion: names do not matter", h == hashes(names=("z", "m", "k")), h)
         hashes(); axon("verify", p); hashes(a="0"); j = axon("verify", p)
         expect("verify finds what a change breaks elsewhere in the cycle", "b" in [c["fn"] for c in j.get("counterexamples", [])], j)
+        for last in ("Int", "Str"):
+            write("one.axs", "".join(f"type T{i} {{ x: T{i + 1} }}\n" for i in range(1, 12)) + f"type T12 {{ v: {last} }}\nfn same(a: T1, b: T1) -> Str {{ if a == b {{ \"same\" }} else {{ show(a) }} }}\n")
+            h = (h if last == "Str" else []) + [axon("hash", p)["hashes"]["same"]]
+        expect("a change twelve types deep reaches the hash", h[0] != h[1], h)
         write("get.axs", "fn get(n: Int) -> Int { n }\ntest t: get(2) == 2\n")
         r = subprocess.run([sys.executable, os.path.join(os.environ.get("AXON_ROOT", ROOT), "axon.py"), "context", os.path.join(d, "get.axs"), "get"], capture_output=True, text=True)
         expect("a function named like a builtin can be named on the command line", r.returncode == 0, r.stdout)
