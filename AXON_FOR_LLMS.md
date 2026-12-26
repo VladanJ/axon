@@ -64,7 +64,7 @@ Other clauses: `effects io` (print/files), `effects fail` / `effects fail T` (ca
 
 `Int` (i64; overflow is the error `E_OVERFLOW`, never wraps), `Float` (f64), `U64` (wrapping, literals
 `5u64`), `Bool`, `Str` (Unicode code points), `Unit`, `List<T>`, `Option<T>` (`Some(x)`, `None`),
-declared types, function types `Fn(Int, Int) -> Int`. There are no implicit conversions: use
+tuples `(Int, Str)`, declared types, function types `Fn(Int, Int) -> Int`. There are no implicit conversions: use
 `to_float`, `to_int`, `to_u64`. Generic functions: `fn largest<T: Ord>(xs: List<T>) -> T`, with the
 constraints `Ord` (comparable with `< <= > >=`: Int, Float, U64, Str), `Eq` and `Show`.
 
@@ -78,6 +78,9 @@ for i in 0..n { ... }      for i in 1..=n { ... }      for x in xs { ... }    re
 let Some(x) = o else { return 0 }                 if let Some(x) = o { ... } else { ... }
 fail("msg")                print(s)   // needs effects io
 ```
+
+**Tuples** (v0.107): `fn f() -> (Int, Str) { (1, "a") }`, `let (n, s) = f()`, `p.0`, `(a, b) = (b, a)`, `for (a, b) in pairs { ... }`,
+`for (i, x) in xs.enumerate() { ... }`, `pairs.map(|(a, b)| a + b)`. For values with a meaning of their own prefer a record.
 
 **Patterns** (v0.106): the first case that fits counts, and the cases must cover everything.
 
@@ -105,12 +108,11 @@ strings and lists. Indexing `xs[i]`, `s[i]` (a 1-char Str); parts `s[a..b]`, `s[
 Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 
 **What Axon does not have:**
-- Tuples: `(Int, Str)` is no type and no value; declare a record. Only `match (a, b) { (p, q) => ... }` looks at several values.
 - Format strings and macros: build strings with `+` and `to_str(x)`: `"n = " + to_str(n)`.
 - Maps and sets: use a list of records, or `List<Bool>` / `List<Int>` indexed by a number.
 - Methods and `impl`: write functions; `p.f(x)` calls `f(p, x)`.
 - `?`, `unwrap`, `Result`: use `match`, `let ... else`, `unwrap_or(o, d)`, or `effects fail`.
-- References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators (`.iter().enumerate()`).
+- References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators.
 
 `let mut`, `struct`, `Type::Ctor`, `P { a: 1 }`, `i64`, `String`, `Vec<T>` and `&str` are read as the Axon form with a warning (`W_RUST_SYNTAX`);
 write `var`, `type`, `Ctor`, `P(a: 1)`, `Int`, `Str`, `List<T>`. `_ => ...` in a `match` on constructors gives `W_WILDCARD`: a constructor

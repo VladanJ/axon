@@ -140,6 +140,11 @@ def show(e):
     return str(e)
 
 
+def tuple_size(name):
+    """How many values the builtin type or constructor `name` holds: 2 for Tuple__2; 0 for any other name (v0.107)."""
+    return int(name[7:]) if name[:7] == "Tuple__" and name[7:].isdigit() else 0
+
+
 def vshow(v, limit=None):
     if isinstance(v, Rope): v = v._flatten()
     if v is None: return "unit"
@@ -148,7 +153,7 @@ def vshow(v, limit=None):
     if isinstance(v, Con):
         # constructors are registered qualified (mod.Ctor, ToDo R6); values print the local name,
         # matching Rust's AxShow (the variant name inside its `pub mod`)
-        return "(" + " ".join([v.ctor.rpartition(".")[2] or v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
+        return "(" + " ".join(["tuple" if tuple_size(v.ctor) else v.ctor.rpartition(".")[2] or v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
     if isinstance(v, FileHandle):
         return "(File)"
     if isinstance(v, list):
@@ -437,6 +442,7 @@ def tstr(t):
     if isinstance(t, str): return t
     if t[0] == "Flex": return "?"  # ToDo R7: an unresolved inference variable prints as `?`
     if t[0] == "Adt":
+        if tuple_size(t[1]): return "(" + ", ".join(tstr(a) for a in t[2]) + ")"
         return t[1] + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
     if t[0] == "Var": return t[1]
     if t[0] == "Fn": return "(Fn (" + " ".join(tstr(a) for a in t[1]) + ") " + tstr(t[2]) + ")"
@@ -759,7 +765,7 @@ CALLS = {**dict.fromkeys(("length", "size", "count_chars"), "len(x)"), **dict.fr
          **dict.fromkeys(("reduce", "foldl", "fold_left"), "xs.fold(init, f)"), **dict.fromkeys(("includes", "has"), "xs.contains(x)"), **dict.fromkeys(("extend", "concat_lists", "push_str"), "a + b"),
          **dict.fromkeys(("parse", "parseInt", "atoi", "int", "to_i64"), "s.parse_int(), an Option"), **dict.fromkeys(("ord", "charCodeAt"), "s.code()"), **dict.fromkeys(("chr", "fromCharCode", "from_code"), "str_from_code(n)"),
          **dict.fromkeys(("panic", "error", "raise", "throw"), "fail(\"message\"), and `effects fail` in the head"), **dict.fromkeys(("is_empty", "isEmpty", "empty"), "xs.len() == 0"), "strip": "s.trim()", "replace": "s.split(old).join(new)", "replace_all": "s.split(old).join(new)", "format": "a + to_str(b)", "float": "to_float(x)",
-         **dict.fromkeys(("for_each", "forEach"), "for x in xs { ... }"), "enumerate": "for i in 0..xs.len() { let x = xs[i] ... }", **dict.fromkeys(("unwrap", "expect", "unwrap_or_default"), "o.unwrap_or(d), or `match`"),
+         **dict.fromkeys(("for_each", "forEach"), "for x in xs { ... }"), "enumerate": "for (i, x) in xs.enumerate() { ... }", **dict.fromkeys(("unwrap", "expect", "unwrap_or_default"), "o.unwrap_or(d), or `match`"),
          **dict.fromkeys(("Ok", "Err"), "a value, or fail(\"message\") with `effects fail` in the head")}
 NEEDLESS = {"iter", "into_iter", "collect", "clone", "cloned", "copied", "to_owned", "as_str", "to_vec", "copy", "borrow", "as_ref", "iter_mut", "as_bytes"}
 
@@ -1138,8 +1144,21 @@ def take_types(x, out):
         take_types(x[i], out)
 
 
+def tuple_types(forms):
+    """The declarations of the builtin tuple types `Tuple__2<T1, T2>`, `Tuple__3<...>` that the program uses (v0.107). They belong to no module, so a pair
+    from one module is a pair in every other one."""
+    sizes, todo = set(), [forms]
+    while todo:
+        for x in todo.pop():
+            if isinstance(x, list): todo.append(x)
+            elif isinstance(x, Sym) and tuple_size(x): sizes.add(tuple_size(x))
+    return [[Sym("type"), Sym(f"Tuple__{n}"), [Sym("type-params")] + [Sym(f"T{i}") for i in range(n)],
+             [Sym(f"Tuple__{n}")] + [[Sym(f"_{i}"), Sym(f"T{i}")] for i in range(n)]] for n in sorted(sizes)]
+
+
 def load_forms(forms, surface=False, notes=()):
     fns, tests, externs, modname = {}, [], {}, "main"
+    forms = forms + tuple_types(forms)
     load_types(forms)
     notes, assumed, traces = list(notes), [], {}
     forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
@@ -1932,6 +1951,11 @@ class Checker:
         d = getattr(self.mod, "declared", {}).get((id(node), i))
         if d is None or d[0] is not node: return got
         want = parse_type(d[1], path, self.tparams)
+        if has_hole(want):  # v0.107: the pattern of `let (a, b) = value` says how many values there are
+            got, w = self._resolve_flex(got, want, path); t = join(got, w)
+            if t is not None: return t
+            raise AxError("E_TYPE", f"the pattern {tstr(want).replace('?', '_')} does not fit {tstr(got)}", path,
+                          fix=f"write a name or `_` for each of the {tuple_size(got[1])} values" if isinstance(got, tuple) and got[0] == "Adt" and tuple_size(got[1]) not in (0, tuple_size(want[1])) else None)
         try: self.want(got, want, path, f"the value of '{re.sub(r'__[0-9]+$', '', name)}'" if name != "it" else "a value that nothing reads")
         except AxError as x: x.d.setdefault("fix", f"it is declared {tstr(want)}: convert the value or change the declaration"); raise
         return want
@@ -2028,6 +2052,7 @@ class Checker:
             elif want_t is not None and not self._open(want_t) and not has_hole(want_t):
                 t = want_t
             else:
+                if pn[:7] == "match_t": raise AxError("E_TYPE", "cannot infer the types in the pattern of a lambda", path, fix="annotate a parameter and take it apart in the body: `|p: (Int, Str)| { let (a, b) = p ... }`")  # v0.107
                 raise AxError("E_TYPE", f"cannot infer the type of lambda parameter '{pn}'", path,
                               fix=f"annotate it, e.g. |{pn}: Int| ..., or pass the lambda where a function "
                                   "type is expected")
@@ -2254,6 +2279,10 @@ class Checker:
                 cp = P(i)
                 ctor, binders, body = case_parts(e[i], cp)
                 if ctor not in ctors:
+                    if tuple_size(ctor) or tuple_size(st[1]):  # v0.107
+                        what = f"a pattern for {tuple_size(ctor)} values, `({', '.join('_' * tuple_size(ctor))})`," if tuple_size(ctor) else f"the constructor '{ctor}'"
+                        raise AxError("E_TYPE", f"{what} does not fit {tstr(st)}", f"{cp}/1", fix=f"write ({', '.join('_' * tuple_size(st[1]))}) => ..." if tuple_size(st[1]) else
+                                      f"its constructors are {', '.join(ctors)}")
                     raise AxError("E_TYPE", f"'{ctor}' is not a constructor of {tstr(st)}", f"{cp}/1",
                                   fix=suggest(ctor, ctors), constructors=list(ctors))
                 if ctor in seen: raise AxError("E_REDUNDANT_CASE", f"case '{ctor}' appears twice", cp)
@@ -2293,12 +2322,15 @@ class Checker:
             if self.holes: st = subst_flex(self.flex, st)
             cs = ctors_of(st) if isinstance(st, tuple) and st[0] == "Adt" else None
             if not cs or len(cs) != 1:
+                if e[2][:1] == "_" and e[2][1:].isdigit(): raise AxError("E_TYPE", f"`.{e[2][1:]}` needs a tuple, got {tstr(st)}", P(1), fix=f"write xs[{e[2][1:]}]" if st == "Str" or st[0] == "List" else "use match for types with several constructors" if cs else None)
                 raise AxError("E_TYPE", f"field access '.{e[2]}' needs a record (a type with one constructor), "
                               f"got {tstr(st)}", P(1), fix="use match for types with several constructors")
             (cname, fields), = cs.items()
             fields = self._inst_fields(st, fields)
             for fname, ft in fields:
                 if fname == e[2]: return ft, ef
+            if e[2][:1] == "_" and e[2][1:].isdigit() or tuple_size(st[1]):  # v0.107
+                raise AxError("E_UNBOUND", f"{tstr(st)} has no `.{e[2].removeprefix('_')}`", path, fix=f"this tuple has .0 to .{len(fields) - 1}" if tuple_size(st[1]) else f"its fields are {', '.join(f for f, _ in fields)}")
             raise AxError("E_UNBOUND", f"{tstr(st)} has no field '{e[2]}'", path, fix=suggest(e[2], [f for f, _ in fields]),
                           fields=[f for f, _ in fields])
         if h in HOF and h not in self.mod.fns:
@@ -3998,11 +4030,11 @@ def context(mod, name, src):
             for k, m in fn_refs(g):
                 if k == "type": types.add(m)
                 elif m in mod.fns and m not in seen and m != name: seen.add(m); headers.append(m)
-    out = [f"; context for {name}"] + [type_sexpr(t) for t in sorted(types)] + out
+    out = [f"; context for {name}"] + [type_sexpr(t) for t in sorted(types) if not tuple_size(t)] + out
     out += ["; --- target (full definition)", header_sexpr(fn, hs)[:-len(f"  ; {hs.h(name)}") - 1]
             + f"\n  (body {show(fn.body)}))  ; {hs.h(name)}"]
     out += [f"; --- called by: {', '.join(f'{c} {hs.h(c)}' for c in callers) or '(none)'}"]
-    text = "\n".join(out)
+    text = re.sub(r"\(Tuple__\d+(?= )", "(tuple", "\n".join(out))  # v0.107: as in results
     return text + f"\n; size: {lexemes(text)} lexemes vs {lexemes(src)} for the whole file\n"
 
 
@@ -5175,7 +5207,9 @@ def rx(e):
         out = []; rs(e, 0, False, out); return "(" + " | ".join(x.strip() for x in out) + ")"
     if h == "match":
         return "(match " + rx(e[1]) + " | " + " | ".join(
-            f"{c[1][0]}({', '.join(c[1][1:])}) -> {strip(rx(c[2]))}" for c in e[2:]) + ")"
+            f"{rcase(c[1])} -> {strip(rx(c[2]))}" for c in e[2:]) + ")"
+    if tuple_size(h): return "(" + ", ".join(rx(x) for x in e[1:]) + ")"
+    if h == "field" and len(e) == 3 and str(e[2])[:1] == "_" and str(e[2])[1:].isdigit(): return f"{rx(e[1])}.{str(e[2])[1:]}"
     if h == "with-resource":
         return f"(with-resource {e[1]} {rx(e[2])} {strip(rx(e[3]))} {strip(rx(e[4]))})"
     if any(is_kw(a) for a in e[1:]):
@@ -5183,7 +5217,27 @@ def rx(e):
     return f"{h}(" + ", ".join(rx(x) for x in e[1:]) + ")"
 
 
-def strip(s): return s[1:-1] if s.startswith("(") and s.endswith(")") else s
+def rcase(c): return ("" if tuple_size(c[0]) else str(c[0])) + f"({', '.join(c[1:])})"
+
+
+def strip(s): return s[1:-1] if s.startswith("(") and s.endswith(")") and not is_tuple_text(s) else s
+
+
+def is_tuple_text(s):
+    """`(a, b)`: these parentheses belong to a tuple (v0.107)."""
+    if ", " not in s: return False
+    depth, i = 0, 0
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            i += 1
+            while s[i:i + 1] not in ('"', ""): i += 2 if s[i] == "\\" else 1
+        elif c in "([{": depth += 1
+        elif c in ")]}": depth -= 1
+        elif c == "," and depth == 1: return True
+        elif c == "|" and depth == 1: return False  # the parameters of a lambda
+        i += 1
+    return False
 
 
 def rs(e, ind, tail, out):
@@ -5214,7 +5268,7 @@ def rs(e, ind, tail, out):
     elif isinstance(e, list) and e and e[0] == "match":
         out.append(f"{pad}match {strip(rx(e[1]))}:")
         for c in e[2:]:
-            out.append(f"{pad}    case {c[1][0]}({', '.join(c[1][1:])}):"); rs(c[2], ind + 2, tail, out)
+            out.append(f"{pad}    case {rcase(c[1])}:"); rs(c[2], ind + 2, tail, out)
     elif isinstance(e, list) and e and e[0] == "fail":
         out.append(f"{pad}fail {rx(e[1])}")
     else:
@@ -5231,6 +5285,7 @@ def _type_text(t):
 def render(mod):
     hs, out = Hasher(mod), [f"# module {mod.name}   (rendered view; the .ax file is the source of truth)", ""]
     for tn, ctors in mod.types.items():
+        if tuple_size(tn): continue
         tps = TARITY.get(tn, [])
         out.append(f"type {tn}" + (f"<{', '.join(tps)}>" if tps else "") + " = " + " | ".join(
             f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" for c, fs in ctors.items()))
@@ -5465,7 +5520,10 @@ def main(argv):
         try:
             world = axon_world.Replay(opts["--replay"]) if opts["--replay"] else axon_world.Real(allow)
             if opts["--record"]: world = axon_world.Recorder(world); about = {"trace": opts["--record"]}
-            exprs = [parse(a)[0] for a in rest]
+            def tuples(x):  # `(tuple 1 2)`, as a result shows it (v0.107)
+                if not isinstance(x, list): return x
+                return [Sym(f"Tuple__{len(x) - 1}") if x[:1] == ["tuple"] and "tuple" not in mod.fns else x[0], *map(tuples, x[1:])] if x else x
+            exprs = [tuples(parse(a)[0]) for a in rest]
             if len(exprs) != len(fn.params):
                 raise AxError("E_ARITY", f"'{fn.name}' takes {len(fn.params)} argument(s)", "<cli>")
             for i, (x, (pn, pt)) in enumerate(zip(exprs, fn.params)):

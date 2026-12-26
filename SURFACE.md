@@ -54,7 +54,7 @@ Imports resolve relative to the importing file first, then the working directory
 by several modules is loaded once.
 
 Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IEEE-754, e.g. `3.14`, `1e-5`; literals must be finite), `U64` (unsigned 64-bit, wrapping like C's `uint64_t`; literals `123u64`, `0xffu64`; convert with `to_u64(n)` / `to_int(u)`), `Bool`, `Str` (Unicode), `Unit`, `List<T>`,
-`Option<T>`, and declared types. Comments: `// ...`.
+`Option<T>`, tuples `(Int, Str)`, and declared types. Comments: `// ...`.
 
 ## Statements (inside `{ }`, one per line or separated by `;`)
 
@@ -73,6 +73,9 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | `for i in a..b { ... }`, `for i in a..=b { ... }` | i = a, a+1, ..., b-1, or up to and including b (bounds evaluated once) |
 | `for x in xs { ... }` | Each element of a list |
 | `return e` | Anywhere, including inside nested loops and in a branch or case of a value: `let d = match m { 2 => 28, _ => return 0 }` |
+| `let (a, b) = e`, `var (a, b) = e`, `let (mut a, b) = e` | Take a tuple apart (v0.107); `_` leaves a part out |
+| `(a, b) = (b, a)`, `(xs[i], xs[j]) = ...` | Assign several at once: the right side is computed first |
+| `for (a, b) in ps { ... }`, `for (i, x) in xs.enumerate() { ... }` | A list of tuples; each element with its index |
 | `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
 | `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
 | `assume "text"` | Records an unconfirmed assumption; no runtime effect, listed in every report (also at the top level or as a clause) |
@@ -127,6 +130,7 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
 | `s[a..b]`, `s[a..=b]`, `s[a..]`, `s[..b]` | Part of a string or list, as `slice` (v0.106) |
 | `p.x` | Record field |
+| `(a, b)`, `p.0`, `p.1` | A tuple and its parts (v0.107). See [Tuples](#tuples-v0107) |
 | `x.f(args)` | Method style: same as `f(x, args)` (works for library and your own functions) |
 | `f(a: 1, b: 2)` | Named arguments, any order |
 | `[1, 2, 3]`, `[]` | List literals |
@@ -151,12 +155,26 @@ match e { Add(Num(0), x) | Add(x, Num(0)) => x, Neg(Neg(x)) => x, _ => e }
 ```
 
 A pattern is a constructor with patterns for its fields, in their order; a number, string, `true` or `false`; a range `a..b`, `a..=b`, `a..`, `..b`;
-a name, which binds the value; or `_`. `p | q` fits if one of them fits (both bind the same names). `if` after a pattern is a guard. `match (a, b)` looks at
+a tuple of patterns; a name, which binds the value; or `_`. `p | q` fits if one of them fits (both bind the same names). `if` after a pattern is a guard. `match (a, b)` looks at
 several values. The first case that fits counts; the value is computed once.
 
 The cases must cover everything: `E_NONEXHAUSTIVE` names what has no case, such as "other values of A(_)", and a guard covers nothing. A case that can never
 match is `E_REDUNDANT_CASE`. `W_WILDCARD` appears where a whole case `_ => ...` stands for constructors, not for `_` or a name inside a pattern.
 In a pattern a capitalized name is a constructor, so names of variables start with a small letter there.
+
+### Tuples (v0.107)
+
+```rust
+fn div_rem(a: Int, b: Int) -> (Int, Int) requires b != 0 { (a / b, a % b) }
+let (q, r) = div_rem(17, 5)                                       // or: let p = div_rem(17, 5), then p.0 and p.1
+for (i, (word, n)) in counts.enumerate() { ... }                  // counts: List<(Str, Int)>
+counts.map(|(word, n)| word + to_str(n))
+let (name, Some(age)) = person else { return 0 }                  // a part that may not fit needs `else`
+```
+
+A tuple has 2 to 12 values, of any types. It can stand wherever a value can: in lists, options, fields of types, contracts and type parameters
+(`fn swap<A, B>(p: (A, B)) -> (B, A)`). Tuples are equal if all parts are; there is no `<` for them. Parts cannot be assigned (`p.0 = 1`); make a new tuple.
+The parameters of a function have names, not patterns. Where the parts mean something, prefer a record: two `Int`s in the wrong order are no error.
 
 ### Habits from other languages
 

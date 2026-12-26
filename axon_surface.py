@@ -26,7 +26,7 @@ WRONG_TYPE = {**dict.fromkeys(("i32", "u32", "i16", "u16", "i8", "u8", "i128", "
               "u64": "use Int, or U64 if the arithmetic has to wrap around", "u128": "use Int, or U64 if the arithmetic has to wrap around", "f32": "use Float", "float": "use Float", "double": "use Float", "Double": "use Float",
               "char": "use Str: a character is a Str of length 1, `s.code()` is its number", "Char": "use Str: a character is a Str of length 1, `s.code()` is its number",
               "void": "use Unit, or leave the result out", "Array": "use List<T>", "list": "use List<T>", "array": "use List<T>", "Box": "write T alone: a type may contain itself",
-              "Tuple": "declare a record: `type Pair { first: Int, second: Str }`", "tuple": "declare a record: `type Pair { first: Int, second: Str }`",
+              "Tuple": "write the types in parentheses: `(Int, Str)`", "tuple": "write the types in parentheses: `(Int, Str)`",
               "Result": "declare `effects fail` and call `fail(\"message\")`; or declare `type Answer = Good(value: Int) | Bad(reason: Str)`",
               **dict.fromkeys(("HashMap", "BTreeMap", "Map", "Dict", "dict"), "there are no maps: use List<Entry> with `type Entry { key: Str, value: Int }`"),
               **dict.fromkeys(("HashSet", "BTreeSet", "Set"), "there are no sets: use a List and `xs.contains(x)`")}
@@ -132,6 +132,10 @@ def lex(src):
                 raise err(f"a character literal holds exactly one character, got {s!r}", line,
                           fix='use "..." for strings')
             toks.append(("STR", s, line)); i = j + 1
+        elif c in DIGITS and toks and toks[-1][:2] == ("OP", "."):  # v0.107: `p.0`, and `p.0.1` is no Float
+            j = i
+            while j < len(src) and src[j] in DIGITS: j += 1
+            toks.append(("NUM", int(src[i:j]), line)); i = j
         elif c in DIGITS:
             u64_at = lambda j: src.startswith("u64", j) and not (j + 3 < len(src) and (src[j + 3].isalnum() or src[j + 3] == "_"))
             if src.startswith("0x", i) or src.startswith("0X", i):
@@ -185,6 +189,9 @@ def lex(src):
 
 # ------------------------------------------------------------------ parser (produces a small surface AST)
 
+class Whole(Exception): pass
+
+
 class Lost(AxError):
     """A block runs into the next item: a `}` is missing (v0.106)."""
 
@@ -194,6 +201,7 @@ class Parser:
         self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
         self.margin = {i for i, x in enumerate(src.split("\n"), 1) if ITEM_START.match(x)}  # v0.106: lines where an item starts at the left margin
         self.before = 0  # number of errors before the current item
+        self.muts = None  # v0.107: the variables with `mut` in the pattern of a `let`
         self.imported = set()  # ToDo R6: module names imported so far (nullary qualified ctors)
         self.hoisted, self.noted, self.impls = [], set(), 0  # v0.106: functions declared in functions; notes given; open `impl` blocks
         self.types = {self.t[i + 1][1] for i, t in enumerate(self.t[:-1]) if t[1] in ("type", "struct", "enum")}
@@ -292,9 +300,64 @@ class Parser:
         text = self.eat(kind="STR")[1]
         if text not in self.assumes: self.assumes.append(text)
 
-    def no_tuples(self, what, ln):
-        return err(f"Axon has no tuple {what}", ln, fix="declare a record: `type Pair { first: Int, second: Str }`, "
-                   "build it with `Pair(first: a, second: b)` and read `p.first`")
+    # ---- tuples (v0.107)
+    def tuple(self, first, more, ln):
+        """The name of the builtin type and the parts, after the first of them and before a comma: (a, b)."""
+        parts = [first]
+        while self.at(","):
+            self.eat()
+            if self.at(")"): break
+            parts.append(more())
+        self.eat(")")
+        if len(parts) == 1: raise err("a tuple has at least two values", ln, fix="leave out the comma")
+        if len(parts) > 12: raise err("a tuple has at most 12 values", ln, fix="declare a record, whose fields have names")
+        return f"Tuple__{len(parts)}", parts
+
+    def unpacked(self, pat, val, ln, kind="let"):
+        """The variables of a pattern that always matches, as statements that read them out of `val`."""
+        if pat[0] == "wild": return []
+        if pat[0] == "var":
+            self.decl(kind, pat[1], ln); return [(kind, pat[1], None, val, ln)]
+        return [st for i, p in enumerate(pat[2]) for st in self.unpacked(p, ("field", val, f"_{i}", ln), ln, kind)]
+
+    def destructure(self, pat, ty, val, ln, kind):
+        """let (a, b) = e"""
+        if is_tuple(val) and pat[0] == "ctor" and len(val[2]) == len(pat[2]) and (ty is None or len(ty) == len(val[2]) + 1):  # no tuple is needed; all values come before the names
+            out, reads = [], []
+            for i, (p, (_, v)) in enumerate(zip(pat[2], val[2])):
+                t_ = ty[i + 1] if ty else None
+                if v[0] in ("num", "str", "bool", "unit") or v == ("list", [], v[-1]):
+                    if p[0] == "var": self.decl(kind, p[1], ln); reads.append((kind, p[1], t_, v, ln)); continue
+                t = self.tmp(); out.append(("let", t, t_, v, ln)); reads += self.unpacked(p, ("name", t, ln), ln, kind)
+            return ("seq", out + reads, ln)
+        t = self.tmp()
+        return ("seq", [("let", t, ty or shape(pat), val, ln), *self.unpacked(pat, ("name", t, ln), ln, kind)], ln)
+
+    def parts_of(self, pat, name, ln):
+        """The variables of a pattern for the variable `name` of a loop or lambda."""
+        t = self.tmp()  # with the type (?, ?), so the checker compares how many values there are
+        return [("let", t, shape(pat), ("name", name, ln), ln), *self.unpacked(pat, ("name", t, ln), ln)]
+
+    def assign_all(self, targets, val, ln):
+        """(a, b) = (b, a + b): all values are computed before the first variable changes."""
+        def shape_of(e): return [Sym(e[1]), *[shape_of(x) for _, x in e[2]]] if is_tuple(e) else None
+        def to(e, v):
+            if is_tuple(e): return [st for i, (_, x) in enumerate(e[2]) for st in to(x, ("field", v, f"_{i}", ln))]
+            if e[0] == "name": return [] if e[1] == "_" else [("assign", e[1], v, ln)]
+            if e[0] == "index" and e[1][0] == "name": return [("iassign", e[1][1], e[2], v, ln)]
+            raise err("can only assign to a variable or an element xs[i] of a variable", ln)
+        out, after_ = [], []
+        parts = list(zip([x for _, x in targets[2]], [v for _, v in val[2]])) if is_tuple(val) and len(val[2]) == len(targets[2]) else [(targets, val)]
+        for e, v in parts:
+            t = self.tmp(); out.append(("let", t, full(shape_of(e)), v, ln)); after_ += to(e, ("name", t, ln))
+        return ("seq", out + after_, ln)
+
+    def one_or_several(self, val, pat, rows, ln):
+        """`if let (Some(a), Some(b)) = (x, y)` looks at two values and makes no tuple."""
+        if is_tuple(val) and pat[0] == "ctor" and pat[1] == val[1]:
+            n = len(val[2])
+            return self.compile([v for _, v in val[2]], [(pat[2] if p == [pat] else p * n, *rest) for p, *rest in rows], ln, quiet=True)
+        return self.compile([val], rows, ln, quiet=True)
 
     # ---- items
     def program(self):
@@ -387,7 +450,9 @@ class Parser:
         if self.at("|"): self.eat()
         while True:
             self.nl()
-            cln = self.line(); c = self.eat(kind="ID")[1]; self.capital("constructor", c, cln)
+            cln = self.line()
+            if self.at("("): raise err("a type has no second name", cln, fix="write the tuple type where it is needed, `fn f(p: (Int, Str))`, or declare a record: `type P { a: Int, b: Str }`")
+            c = self.eat(kind="ID")[1]; self.capital("constructor", c, cln)
             fields = []
             if self.at("("): self.eat("("); fields = self.fields(")"); self.eat(")")
             ctors.append((c, fields))
@@ -411,7 +476,10 @@ class Parser:
         ln = self.line()
         if self.at("(") and self.at(")", 1):
             self.eat(); self.eat(); self.habit(ln, "the type `()` was read as `Unit`", "write `Unit`, or leave out `-> ()`"); return Sym("Unit")
-        if self.at("("): raise self.no_tuples("types", ln)
+        if self.at("("):
+            self.eat(); t = self.typ()
+            if not self.at(","): self.eat(")"); return t
+            name, parts = self.tuple(t, self.typ, ln); return [Sym(name), *parts]
         if self.at("&"):
             self.eat()
             if self.peek()[:2] == ("ID", "mut"): raise err("there are no mutable references", ln, fix="take the value and return the new one; the caller writes `xs = f(xs)`")
@@ -461,6 +529,7 @@ class Parser:
         self.eat("(")
         params = []
         while not self.at(")"):
+            if self.at("("): raise err("a parameter has one name", ln, fix="take the tuple apart in the body: `fn f(p: (Int, Str)) { let (a, b) = p ... }`")
             pn = self.eat(kind="ID")[1]
             if not self.at(":") and pn in ("mut", "self"):
                 raise err("a parameter cannot change" if pn == "mut" else "there are no methods", ln, fix="copy it first: `var ys = xs`" if pn == "mut" else
@@ -544,17 +613,29 @@ class Parser:
         ln = self.line()
         if self.at("let") or self.at("var"):
             kind = self.eat()[1]
-            if kind == "let" and self.peek()[0] == "ID" and self.peek()[1][:1].isupper() and (self.peek(1)[1] not in ("=", ":") or self.peek()[1] in self.ctors):
-                # v0.106: let Some(x) = e else { return ... }; but `let MAX = 5` is a variable
-                pat = self.pattern(); self.eat("="); val = self.expr()
+            if self.at("(") or kind == "let" and self.peek()[0] == "ID" and self.peek()[1][:1].isupper() and (self.peek(1)[1] not in ("=", ":") or self.peek()[1] in self.ctors):
+                # v0.106: let Some(x) = e else { return ... }; but `let MAX = 5` is a variable. v0.107: let (a, b) = e
+                self.muts = set(); pat = self.pattern(); muts, self.muts = self.muts, None; ty = None
+                if self.at(":"): self.eat(); ty = self.typ()
+                self.eat("="); val = self.expr()
+                if irrefutable(pat) and pat[0] == "ctor":
+                    if self.at("else"): raise err("this pattern always matches", ln, fix="leave out the `else`")
+                    st = self.destructure(pat, ty, val, ln, kind)
+                    if muts:
+                        for x in muts: self.decl("var", x, ln)
+                        st = ("seq", [("var", *x[1:]) if x[0] == "let" and x[1] in muts else x for x in st[1]], ln)
+                    return st
+                if pat[0] in ("wild", "var"):  # let (a) = 1
+                    self.decl(kind, name := pat[1] if len(pat) > 1 else "_", ln); return (kind, name, ty, val, ln)
+                if muts or kind == "var": raise err("the variables of a pattern that may not match cannot change", ln, fix="copy the value: `var y = x`")
+                if ty is not None: val = ("typed", ty, val, ln)
                 for x in bound(pat, []): self.decl("arm", x, ln); self.decl("let", x, ln)
                 if not self.at("else"):
                     raise err("this pattern may not match", ln, code="E_NONEXHAUSTIVE", fix="add what to do then: `let Some(x) = e else { return ... }`, or use `match`")
                 self.eat(); other = self.block()
                 if not terminates(other) and not (other and other[-1][0] == "expr" and other[-1][1][:2] == ("call", "fail")):
                     raise err("the `else` of this `let` must leave the block", ln, code="E_FORM", fix="end it with return, break, continue or fail(...)")
-                return ("letelse", self.compile([val], [([pat], None, [], ln), ([WILD], None, other, ln)], ln, quiet=True), ln)
-            if self.at("("): raise self.no_tuples("patterns", ln)
+                return ("letelse", self.one_or_several(val, pat, [([pat], None, [], ln), ([WILD], None, other, ln)], ln), ln)
             name = self.eat(kind="ID")[1]
             if kind == "let" and name == "mut" and self.peek()[0] == "ID":  # v0.94: the Rust habit
                 kind, name = "var", self.eat()[1]
@@ -587,20 +668,40 @@ class Parser:
             return ("while", cond, inv, dec, self.block(), ln)
         if self.at("for"):
             self.eat()
-            if self.at("("): raise err("`for` has one variable", ln, fix="write `for i in 0..xs.len() { let x = xs[i] ... }`")
-            var = self.eat(kind="ID")[1]; self.eat("in")
-            a = self.expr()
+            pat = None
+            if self.at("("):  # v0.107: for (a, b) in pairs
+                pat = self.pattern(); var = self.tmp()
+                if not irrefutable(pat): raise err("this pattern may not match", ln, code="E_NONEXHAUSTIVE", fix="give the element a name, `for x in xs`, and use `if let` or `match` in the loop")
+                if pat[0] != "ctor": pat, var = None, pat[1] if pat[0] == "var" else "_"
+            else: var = self.eat(kind="ID")[1]
+            self.eat("in")
+            a = self.expr(); count = None
+            if pat is not None and a[0] == "mcall" and a[2] == "enumerate" and not a[3] and not any(t[1] == "fn" and self.t[i + 1][1] == "enumerate" for i, t in enumerate(self.t[:-1])):
+                xs = a[1][1] if a[1][0] == "mcall" and a[1][2] in ("iter", "into_iter") and not a[1][3] else a[1]
+                if len(pat[2]) != 2 or pat[2][0][0] == "ctor": raise err("`enumerate()` gives two values: the index and the element", ln, fix="write `for (i, x) in xs.enumerate() { ... }`")
+                count = self.tmp(); t = ("name", count, ln); before = ("let", count, None, xs, ln)
+                if pat[2][0][0] == "var": var = pat[2][0][1]
+                a, b, get = ("num", 0, ln), ("call", Builtin("len"), [(None, t)], ln), ("index", t, ("name", var, ln), ln)
             b = None
-            if self.at(".."): self.eat(".."); b = self.expr()
+            if count: b = ("call", Builtin("len"), [(None, t)], ln)
+            elif self.at(".."): self.eat(".."); b = self.expr()
             elif self.at("..="): self.eat("..="); b = after(self.expr(), ln)  # v0.106
             inv = []
             self.nl()
             while self.at("invariant"): self.eat(); inv.append(self.expr()); self.nl()
-            return ("for", var, a, b, inv, self.block(decls=[("for", var, ln)]), ln)
+            if pat is None: return ("for", var, a, b, inv, self.block(decls=[("for", var, ln)]), ln)
+            body = self.block(decls=[("for", var, ln)] + [("let", x, ln) for x in bound(pat, [])])
+            if count is None: return ("for", var, a, b, inv, self.parts_of(pat, var, ln) + body, ln)
+            x = self.tmp() if pat[2][1][0] == "ctor" else None
+            first = [("let", x, None, get, ln), *self.parts_of(pat[2][1], x, ln)] if x else self.unpacked(pat[2][1], get, ln)
+            return ("seq", [before, ("for", var, a, b, inv, first + body, ln)], ln)
         e = self.expr()
         if any(self.at(op) for op in ("=", "+=", "-=", "*=", "/=", "%=")):
             op = self.eat()[1]
             rhs = self.expr(); before = []
+            if is_tuple(e):
+                if op != "=": raise err(f"`{op}` changes one variable", ln, fix="write a statement for each of them")
+                return self.assign_all(e, rhs, ln)
             if op != "=" and rhs[0] in ("if", "match", "block"):  # v0.106: `n += match m { 2 => 28, _ => return 0 }`
                 t = self.tmp(); before = [("let", t, None, rhs, ln)]; rhs = ("name", t, ln)
             if op != "=": rhs = ("bin", op[0], e, rhs, ln)
@@ -609,7 +710,7 @@ class Parser:
             if e[0] == "name": return ("assign", e[1], rhs, ln)
             if e[0] == "index" and e[1][0] == "name":
                 return ("iassign", e[1][1], e[2], rhs, ln)
-            raise err("can only assign to a variable or an element xs[i] of a variable", ln)
+            raise err("can only assign to a variable or an element xs[i] of a variable", ln, fix="build the new value: `p = P(a: p.a + 1, b: p.b)`, or `xs[i] = P(...)` for an element of a list" if e[0] == "field" else None)
         if e[0] == "mcall" and e[2] in ("push", "pop") and e[1][0] == "name":  # xs.push(v) as a statement
             return ("assign", e[1][1], ("call", Method(e[2]), [(None, e[1])] + e[3], ln), ln)
         return ("expr", e, ln)
@@ -675,7 +776,9 @@ class Parser:
         while True:
             ln = self.line()
             if self.at("."):
-                self.eat(); m = self.eat(kind="ID")[1]
+                self.eat()
+                if self.peek()[0] == "NUM": e = ("field", e, f"_{self.eat()[1]}", ln); continue  # v0.107: p.0
+                m = self.eat(kind="ID")[1]
                 if self.at("("):
                     e = ("mcall", e, m, self.args(), ln)
                 elif e[0] == "name" and e[1] in self.imported and m[:1].isupper():
@@ -751,12 +854,16 @@ class Parser:
         if lo is not None: return ("test", [(lo, lo, True)])
         if self.at("("):
             self.eat(); p = self.pattern()
-            if self.at(","): raise self.no_tuples("patterns", ln)
+            if self.at(","): return ("ctor", *self.tuple(p, self.pattern, ln))
             self.eat(")"); return p
         if self.at("["): raise err("Axon has no list patterns", ln, fix="match on `xs.len()` and read `xs[0]`")
         if self.at("&"): self.eat(); self.habit(ln, "`&x` was read as `x`: there are no references", "write the value alone"); return self.pattern1()
         if self.at("*"): raise err("there are no references", ln, fix="write `x` for `*x`")
         name = self.eat(kind="ID")[1]
+        if name == "mut" and self.peek()[0] == "ID":  # v0.107: let (mut a, b) = ...
+            if self.muts is None: raise err("the variables of a case cannot change", ln, fix="copy the value: `var y = x`")
+            name = self.eat()[1]; self.muts.add(name)
+            self.habit(ln, "`mut` in a pattern was read as `var`", "write `var (a, b) = ...`, or `var x = a` for one of them"); return ("var", name)
         if self.at("::"): name = self.path(name, ln)
         if name == "_": return WILD
         if self.at("."): self.eat(); name = f"{name}.{self.eat(kind='ID')[1]}"  # ToDo R6: a qualified pattern ctor: `mod.Ctor(x) => ...`
@@ -778,8 +885,14 @@ class Parser:
         return ("ctor", name, subs)
 
     def match(self):
+        p, stack = self.p, list(self.stack)
+        try: return self.match_(False)
+        except Whole: self.p, self.stack = p, stack; return self.match_(True)
+
+    def match_(self, whole):
+        """`whole`: a case of `match (a, b) { p => ... }` names both values, so they have to be a tuple (v0.107)."""
         ln = self.eat("match")[2]
-        values, several = self.values(), False
+        values, several = [self.expr()] if whole else self.values(), False
         if len(values) > 1: several = True
         self.eat("{"); self.nl()
         rows, blocks = [], []
@@ -800,6 +913,7 @@ class Parser:
             else:
                 pats = [self.pattern()]
                 if several:
+                    if pats[0][0] == "var": raise Whole()
                     if pats[0] != WILD: raise err(f"this `match` looks at {len(values)} values", aln, fix=f"write ({', '.join('_' * len(values))}) => ... or _ => ...")
                     pats = [WILD] * len(values)
             names = [x for p in pats for x in bound(p, [])]
@@ -827,7 +941,7 @@ class Parser:
         return self.compile(values, rows, ln)
 
     def values(self):
-        """What a `match` looks at: `match e {`, or `match (a, b) {`, which needs no tuple."""
+        """What a `match` looks at: `match e {`, or `match (a, b) {`, which makes no tuple of them."""
         depth, k, comma = 0, 0, False
         while self.at("("):
             t = self.peek(k)
@@ -846,6 +960,14 @@ class Parser:
         return out
 
     def compile(self, values, rows, ln, quiet=False):
+        n, known_errors = self.nmatch, len(ERRS)
+        try: return self.compile_(values, rows, ln, quiet)
+        except AxError as e:
+            if e.d["code"] != "E_NONEXHAUSTIVE": raise
+        self.nmatch = n; del ERRS[known_errors:]
+        return self.compile_(values, rows, ln, quiet, sharp=True)
+
+    def compile_(self, values, rows, ln, quiet=False, sharp=False):
         """A `match` with any patterns, as the `if`s and simple `match`es that the core has. Rows are tried from top to bottom, the patterns of a row from left
         to right; a value is computed once and a row that nothing reaches is an error. `quiet`: no warning about the constructors that `_` stands for."""
         first, used, size, before, occs = rows[0][0], set(), [0, 0], [], []
@@ -898,7 +1020,7 @@ class Parser:
             rows = list(flat(rows, col)); p, occ = rows[0][0][col], occs[col]
             if p[0] == "test":
                 tests = p[1]
-                yes = [swap(rows[0], col, [WILD])] + [x for x in (known(row, col, tests) for row in rows[1:]) if x]
+                yes = [swap(rows[0], col, [WILD])] + [x for x in (known(row, col, tests, sharp) for row in rows[1:]) if x]
                 no = [x for x in (excluded(row, col, tests) for row in rows[1:]) if x]
                 return [("expr", ("if", condition(tests, at(occ), aln), go(occs, yes, inside, other), go(occs, no, inside, other), aln), aln)]
             cases, seen = [], []
@@ -921,7 +1043,7 @@ class Parser:
                     elif len(here) == 1 and ps[0][0] == "var": binders.append(ps[0][1]); here = [swap(here[0], i, [WILD])]
                     else: binders.append(self.tmp())
                 l2 = arms[row[2]][3]
-                cases.append((q[1], binders, go(occs[:col] + [("name", b, l2) for b in binders] + occs[col + 1:], here, f"{q[1]}({', '.join('_' * len(q[2]))})" if q[2] else inside, other), l2))
+                cases.append((q[1], binders, go(occs[:col] + [("name", b, l2) for b in binders] + occs[col + 1:], here, case_text(q[1], len(q[2])) if q[2] else inside, other), l2))
             rest = [swap(row, col, [], [(row[0][col][1], occ)] if row[0][col][0] == "var" else ()) for row in rows if row[0][col][0] in ("wild", "var")]
             whole_case = not inside and rest and all(p[0] in ("wild", "var") for p in rest[0][0])  # `_ => ...`; `A(x)` after `A(0)` hides nothing
             if rest: cases.append(("_?" if whole_case and not quiet else "_!", [], go(occs[:col] + occs[col + 1:], rest, inside, True), arms[rest[0][2]][3]))
@@ -970,7 +1092,8 @@ class Parser:
             self.eat("(")
             if self.at(")"): self.eat(")"); return ("unit", ln)
             e = self.expr()
-            if self.at(","): raise self.no_tuples("values", ln)
+            if self.at(","):
+                name, parts = self.tuple(e, self.expr, ln); return ("call", name, [(None, x) for x in parts], ln)
             if self.at("..") or self.at("..="):
                 raise err("a range is no value: it belongs to `for`, to a slice or to a pattern", ln, fix="count up and compute the other number, `let i = n - 1 - k`, or use `while`")
             self.eat(")")
@@ -993,8 +1116,13 @@ class Parser:
             return ("list", items, ln)
         if self.at("|"):
             self.eat("|"); ps = []
+            opened = []
             while not self.at("|"):
-                pn_ = self.eat(kind="ID")[1]
+                if self.at("("):  # v0.107: |(a, b)| a + b
+                    pat = self.pattern1()  # not `pattern`: the `|` after it ends the parameters
+                    if not irrefutable(pat): raise err("this pattern may not match", ln, code="E_NONEXHAUSTIVE", fix="give the parameter a name and use `match`")
+                    pn_ = self.tmp(); opened.append((pat, pn_))
+                else: pn_ = self.eat(kind="ID")[1]
                 if self.at(":"):  # ToDo P1-4 part 2: a typed parameter |x: Int|
                     self.eat(":"); ps.append((pn_, self.typ()))
                 else:
@@ -1004,14 +1132,15 @@ class Parser:
             if self.at("->"): raise err("a lambda has no result type", ln, fix="leave out `-> T`; the type of the body is the type of the result")
             self.open_scope()
             for p_ in ps: self.decl("lambda", p_ if isinstance(p_, str) else p_[0], ln)
+            opened = [st for pat, t in opened for st in self.parts_of(pat, t, ln)]
             body = self.block() if self.at("{") else put([], ("expr", self.expr(), ln))
             self.close_scope()
-            return ("lambda", ps, body, ln)
+            return ("lambda", ps, opened + body, ln)
         if self.at("if"):
             self.eat(); pat = None
             if self.at("let"):  # v0.106: if let Some(x) = e { ... } else { ... }
                 self.eat(); pat = self.pattern(); self.eat("="); c = self.expr()
-                if pat[0] in ("wild", "var"): raise err("this pattern always matches", ln, fix="write `let` before the `if`")
+                if irrefutable(pat): raise err("this pattern always matches", ln, fix="write `let` before the `if`")
                 b_ = self.open_scope()
                 for x in bound(pat, []): self.decl("arm", x, ln); self.decl("let", x, ln)
                 a = self.block(); self.close_scope()
@@ -1027,7 +1156,7 @@ class Parser:
                 b = put([], ("expr", self.primary(), self.line())) if self.at("if") else self.block()
             else:
                 self.p = save
-            if pat is not None: return self.compile([c], [([pat], None, a, ln), ([WILD], None, b or [], ln)], ln, quiet=True)
+            if pat is not None: return self.one_or_several(c, pat, [([pat], None, a, ln), ([WILD], None, b or [], ln)], ln)
             return ("if", c, a, b, ln)
         if self.at("match"): return self.match()
         what = "end of line" if tk[0] == "NL" else repr(tk[1])
@@ -1044,6 +1173,27 @@ BINOP = {"+": "+", "-": "-", "*": "*", "/": "fdiv", "%": "rem", "==": "=", "<": 
 
 
 WILD = ("wild",)
+
+
+def is_tuple(e): return e[0] == "call" and type(e[1]) is str and e[1].startswith("Tuple__")
+
+
+def irrefutable(p):
+    """Does the pattern match every value? (v0.107: tuples of variables and `_`)"""
+    return p[0] in ("wild", "var") or p[0] == "ctor" and p[1].startswith("Tuple__") and all(map(irrefutable, p[2]))
+
+
+def full(ty): return ty and [Sym("?") if x is None else full(x) if isinstance(x, list) else x for x in ty]
+
+
+def shape(p):
+    """What a pattern says about the type: `(?, ?)` for (a, b)."""
+    return [Sym(p[1]), *map(shape, p[2])] if p[0] == "ctor" else Sym("?")
+
+
+def case_text(ctor, n):
+    """`Some(_)`, `None`, `(_, _)`"""
+    return ("" if ctor.startswith("Tuple__") else ctor) + (f"({', '.join('_' * n)})" if n else "")
 
 
 def bound(p, out):
@@ -1104,9 +1254,20 @@ def covers(t, u):
     return None if below(hi2, incl2, lo) or below(hi, incl, lo2) else False
 
 
-def known(row, col, tests):
-    """The row where the value of the column is in one of `tests`; None if it cannot match there."""
+def outside(t):
+    """The values that are not in a range of numbers, as ranges."""
+    lo, hi, incl = t
+    if any(x and type(x[1]) not in (int, U64) for x in (lo, hi)): return None
+    end = hi and (int(hi[1]) + 1 if incl else int(hi[1]))
+    return ([(None, lo, False)] if lo else []) + ([((hi[0], type(hi[1])(end), hi[-1]), None, False)] if hi and end < (2**64 if type(hi[1]) is U64 else 2**63) else [])
+
+
+def known(row, col, tests, sharp=False):
+    """The row where the value of the column is in one of `tests`; None if it cannot match there. `sharp`: `3..` is every value of `2..` if an earlier case
+    has taken `2..9` (v0.107; only where a case would be missing without it, so that no hash changes)."""
     p = row[0][col]
+    if sharp and p[0] == "test" and len(tests) == 1 and (out := outside(tests[0])) is not None and complete([*p[1], *(p[2] if len(p) > 2 else ()), *out]):
+        return (row[0][:col] + [WILD] + row[0][col + 1:], *row[1:])
     if p[0] != "test" or len(tests) > 1: return row
     c = [covers(u, tests[0]) for u in p[1]]
     if True in c: return (row[0][:col] + [WILD] + row[0][col + 1:], *row[1:])
@@ -1143,28 +1304,54 @@ def put(stmts, st):
     return stmts
 
 
-def leave_early(stmts):
+def values_of(e):
+    """In how many places does an `if` or `match` with early exits have a value?"""
+    return sum(0 if terminates(b) or not b else values_of(b[-1][1]) if b[-1][0] == "expr" and b[-1][1][0] in ("if", "match") and contains_exit(b[-1:], EXITS) else 1 for b in bodies(e))
+
+
+def keep_value(e, t):
+    """`e` as a statement that assigns `[value]` to the variable `t` instead of having a value."""
+    if e[0] == "if" and e[3] is None: raise err("an if used as a value needs an else branch", e[-1])
+
+    def one(b):
+        if terminates(b): return b
+        if not b or b[-1][0] != "expr": raise err("this branch has no value", b[-1][-1] if b else e[-1], fix="end it with the value, or leave with return, break or continue")
+        x, ln = b[-1][1], b[-1][-1]
+        if x[0] in ("if", "match") and contains_exit(b[-1:], EXITS): return [*b[:-1], ("expr", keep_value(x, t), ln)]
+        return put(b[:-1], ("assign", t, ("list", [x], ln), ln))
+    return with_bodies(("expr", e, e[-1]), [one(b) for b in bodies(e)])[1]
+
+
+def leave_early(stmts, tr):
     """`let x = match e { Some(v) => v, None => return 0 }` and `let Some(x) = e else { ... }` (v0.106): the statements after it move into the branches that do
-    not leave the block. Returns the statements with that done everywhere."""
-    out = []
+    not leave the block. Returns the statements with that done everywhere. `tr.once` (v0.107, for large functions): where several branches do not leave the block,
+    they keep the value in a list of one element, and the statements after it come once."""
+    tr.step(); out = []
     for n, st in enumerate(stmts):
         k = st[0]; i = VALUE.get(k); e = st[i] if i else None
         if k != "expr" and e and e[0] in ("if", "match") and (k == "letelse" or contains_exit([("expr", e, st[-1])], EXITS)):
+            if tr.once and k != "letelse" and values_of(e) > 1:
+                t = f"kept_t{len(INTERNAL)}x"; INTERNAL.add(t); ln = st[-1]; ty = st[2] if k in ("let", "var") else None
+                out += [("var", t, ty and [S("List"), ty], ("list", [], ln), ln), *leave_early([("expr", keep_value(e, t), ln)], tr),
+                        *leave_early([(*st[:i], ("index", ("name", t, ln), ("num", 0, ln), ln), *st[i + 1:])], tr)]
+                continue
             rest = stmts[n + 1:]
             def end(body):
-                if terminates(body) or k == "letelse" and body and body[-1][0] == "expr" and body[-1][1][:2] == ("call", "fail"): return leave_early(body)
-                if k == "letelse": return leave_early(body + rest)
+                if terminates(body) or k == "letelse" and body and body[-1][0] == "expr" and body[-1][1][:2] == ("call", "fail"): return leave_early(body, tr)
+                if k == "letelse" and body and body[-1][0] == "expr":  # `let P(a, Some(b)) = p else ...`: a match in a match; the statements after it see the names that the inner one binds (v0.107)
+                    return leave_early(body[:-1] + [(k, *body[-1][1:])] + rest, tr)
+                if k == "letelse": return leave_early(body + rest, tr)
                 if not body or body[-1][0] != "expr": raise err("this branch has no value", body[-1][-1] if body else st[-1], fix="end it with the value, or leave with return, break or continue")
-                return leave_early(put(body[:-1], (*st[:i], body[-1][1], *st[i + 1:])) + rest)
+                return leave_early(put(body[:-1], (*st[:i], body[-1][1], *st[i + 1:])) + rest, tr)
             if e[0] == "if":
                 if e[3] is None: raise err("an if used as a value needs an else branch", e[-1])
                 new = ("if", e[1], end(e[2]), end(e[3]), e[4])
             else: new = ("match", e[1], [(c, bs, end(body), l) for c, bs, body, l in e[2]], e[3])
             return out + [("expr", new, st[-1])]
-        if k == "while": st = (*st[:4], leave_early(st[4]), st[5])
-        elif k == "for": st = (*st[:5], leave_early(st[5]), st[6])
-        elif k == "expr" and e[0] == "if": st = (k, ("if", e[1], leave_early(e[2]), leave_early(e[3]) if e[3] is not None else None, e[4]), st[-1])
-        elif k == "expr" and e[0] == "match": st = (k, ("match", e[1], [(c, bs, leave_early(body), l) for c, bs, body, l in e[2]], e[3]), st[-1])
+        if k == "while": st = (*st[:4], leave_early(st[4], tr), st[5])
+        elif k == "for": st = (*st[:5], leave_early(st[5], tr), st[6])
+        elif k == "expr" and e[0] == "if": st = (k, ("if", e[1], leave_early(e[2], tr), leave_early(e[3], tr) if e[3] is not None else None, e[4]), st[-1])
+        elif k == "expr" and e[0] == "match": st = (k, ("match", e[1], [(c, bs, leave_early(body, tr), l) for c, bs, body, l in e[2]], e[3]), st[-1])
         out.append(st)
     return out
 
@@ -1181,7 +1368,7 @@ class Exit:
 
 
 def mark(node, line):
-    if isinstance(node, list):
+    if isinstance(node, list) and id(node) not in LINES:  # else it was marked before, with all that is in it; looking again made this quadratic (v0.107)
         mark_one(node, line)
         for x in node:
             mark(x, line)  # ToDo R10: every sub-node maps to its surface line
@@ -1357,10 +1544,10 @@ def slice_for(stmts, want):
     return out[::-1]
 
 
-def push_returns(stmts):
+def push_returns(stmts, cases=False, step=lambda: None):
     """Move the statements after a branching statement that may return into its non-returning branches,
-    so every `return` ends up in tail position."""
-    out = []
+    so every `return` ends up in tail position. `cases`: also in the cases of a last `match`, which otherwise happens when they are translated (v0.107)."""
+    step(); out = []
     for i, st in enumerate(stmts):
         if st[0] == "expr" and st[1][0] in ("if", "match") and contains_exit([st], EXITS) and i < len(stmts) - 1:
             rest = stmts[i + 1:]
@@ -1369,13 +1556,14 @@ def push_returns(stmts):
                 a = e[2] if terminates(e[2]) else e[2] + rest
                 b0 = e[3] or []
                 b = b0 if terminates(b0) else b0 + rest
-                out.append(("expr", ("if", e[1], push_returns(a), push_returns(b), e[4]), st[2]))
+                out.append(("expr", ("if", e[1], push_returns(a, cases, step), push_returns(b, cases, step), e[4]), st[2]))
             else:
-                arms = [(c, bs, push_returns(body if terminates(body) else body + rest), ln) for c, bs, body, ln in e[2]]
+                arms = [(c, bs, push_returns(body if terminates(body) else body + rest, cases, step), ln) for c, bs, body, ln in e[2]]
                 out.append(("expr", ("match", e[1], arms, e[3]), st[2]))
             return out
         if st[0] == "expr" and st[1][0] == "if":
-            e = st[1]; st = ("expr", ("if", e[1], push_returns(e[2]), push_returns(e[3]) if e[3] else None, e[4]), st[2])
+            e = st[1]; st = ("expr", ("if", e[1], push_returns(e[2], cases, step), push_returns(e[3], cases, step) if e[3] else None, e[4]), st[2])
+        elif cases and st[0] == "expr" and st[1][0] == "match": st = with_bodies(st, [push_returns(b, cases, step) for b in bodies(st[1])])
         out.append(st)
     return out
 
@@ -1419,6 +1607,33 @@ def join_exits(stmts, ret):
     return out
 
 
+def leave_loops(stmts, ret):
+    """`return` in a loop as a `break` with the `return` after the loop, so that `noted` can treat it like any other (v0.107, for large functions only)."""
+    if isinstance(ret, list) and ret[0] == "Fn": return stmts
+    out = []
+    for st in stmts:
+        k = st[0]
+        if k == "expr" and st[1][0] in ("if", "match"): st = with_bodies(st, [leave_loops(b, ret) for b in bodies(st[1])])
+        if k not in ("while", "for"): out.append(st); continue
+        i = 4 if k == "while" else 5; body, ln = leave_loops(st[i], ret), st[-1]
+        if contains_return(body):
+            n = len(INTERNAL); flag, value = f"left_t{n}x", f"left_v_t{n}x"; INTERNAL.update((flag, value))
+            def instead(b):
+                res = []
+                for x in b:
+                    if x[0] == "return":
+                        return res + ([("assign", flag, ("call", "Some", [(None, x[1])], x[-1]), x[-1])] if ret != "Unit" else
+                                      [*([("expr", x[1], x[-1])] if x[1][0] != "unit" else []), ("assign", flag, ("bool", True, x[-1]), x[-1])]) + [("break", x[-1])]
+                    res.append(with_bodies(x, [instead(y) for y in bodies(x[1])]) if x[0] == "expr" and x[1][0] in ("if", "match") else x)
+                return res
+            unit = ret == "Unit"
+            out += [("var", flag, None if unit else [S("Option"), ret], ("bool", False, ln) if unit else ("name", "None", ln), ln), (*st[:i], instead(body), ln),
+                    ("expr", ("if", ("name", flag, ln), [("return", ("unit", ln), ln)], [], ln) if unit else
+                     ("match", ("name", flag, ln), [("Some", [value], [("return", ("name", value, ln), ln)], ln), ("None", [], [], ln)], ln), ln)]
+        else: out.append((*st[:i], body, ln))
+    return out
+
+
 def leaves_loop(stmts):
     """Is there a `return` in a loop?"""
     return any(st[0] in ("while", "for") and contains_return([st]) or st[0] == "expr" and st[1][0] in ("if", "match") and any(map(leaves_loop, bodies(st[1]))) for st in stmts)
@@ -1437,7 +1652,7 @@ def noted(st, ret):
         found.add(x[0])
         if x[0] == "return" and ret != "Unit": return [*front, ("assign", names["exit"], ("call", "Some", [(None, x[1])], x[-1]), x[-1])]
         return [*front, *([("expr", x[1], x[-1])] if x[0] == "return" and x[1][0] != "unit" else []), ("assign", names[x[0]], ("bool", True, x[-1]), x[-1])]
-    new = note_exit(push_returns([st])); before, then = [], []
+    new = note_exit(push_returns([st], cases=COPIES == 1)); before, then = [], []
     for x in EXITS:
         if x not in found: continue
         if x == "return" and ret != "Unit":
@@ -1631,12 +1846,38 @@ def merge_type(n):
             [S(f"Merge__{n}")] + [[S(f"m{i}"), t] for i, t in enumerate(ts, 1)]]
 
 
+class Grows(Exception):
+    """A translation that copies too much (v0.107)."""
+
+
+STEPS = 5000  # the largest function in the examples and in what models wrote takes 1,376
+
+
+def small_enough(translate_with, **kw):
+    """The result of `translate_with(Translator)`. A branch or loop that changes k variables is translated k times, once for the new value of each, and one
+    inside another multiplies that: k * k * k ... The statements after an early exit are copied too, up to COPIES times. After STEPS statements it starts
+    again: every branch and loop is translated once, to a record of all new values, as for code with effects, and early exits are noted in a variable
+    (v0.107). Programs below the limit keep their form, so also their hash."""
+    global COPIES
+    merges, cv, copies = set(Translator.merges), Translator.cv_n, COPIES
+    try: return translate_with(Translator(**kw))
+    except Grows: Translator.merges, Translator.cv_n = merges, cv
+    tr = Translator(**kw); tr.once = True; COPIES = 1
+    try: return translate_with(tr)
+    finally: COPIES = copies
+
+
 class Translator:
     user_fns, ctors, fn_names, fn_params = set(), set(), {}, {}
     impure, impure_ext, failing, failing_ext, merges = set(), set(), set(), set(), set()
 
     def __init__(self, fn_ret=None, inner=False):
         self.n, self.fn_ret, self.inner = 0, fn_ret, inner
+        self.once, self.steps = False, 0  # v0.107: see `small_enough`
+
+    def step(self):
+        self.steps += 1
+        if self.steps > STEPS and not self.once: raise Grows()
 
     def fresh(self, base):
         self.n += 1
@@ -1774,7 +2015,7 @@ class Translator:
         'var' (only compute k(env); expression statements other than fail are dropped). In var mode,
         `want` names the surface variable whose final value k returns; unrelated statements are sliced away.
         `ret` is the Exit context (what return/break/continue mean here)."""
-        stmts = push_returns(expand_iassign(stmts, self))
+        stmts = push_returns(expand_iassign(stmts, self), step=self.step)
         if mode == "var" and want is not None: stmts = slice_for(stmts, want)
         return self.seq(stmts, 0, dict(env), mode, k, ret)
 
@@ -1793,6 +2034,7 @@ class Translator:
             return k(env) if k else S("unit")
         st, last = stmts[i], i == len(stmts) - 1
         kind, ln = st[0], st[-1]
+        self.step()
         nxt = lambda env2: self.seq(stmts, i + 1, env2, mode, k, ret)
         if kind in ("let", "var"):
             _, name, ty, val, _ = st
@@ -1847,11 +2089,12 @@ class Translator:
         # not in tail position: merge the variables the branches assign, keep their effects once
         names = [n for n in assigned([("expr", e, ln)]) if n in env and env[n].kind == "var"]
         has_fx = any(_has_effects(body) for _, body in parts)
-        out_env, lets = dict(env), []
-        if impure_block([("expr", e, ln)]):  # one evaluation that yields every assigned variable
+        out_env, lets, whole = dict(env), [], None
+        if self.once or impure_block([("expr", e, ln)]):  # one evaluation that yields every assigned variable
             if names:
                 m = names[0] if len(names) == 1 else "merge"
                 m = self.fresh(m)
+                if self.once: whole = m  # the branch may fail, also where nothing reads the new values
                 lets.append((m, build([sub(a, b, "io", lambda en: pack([S(en[n].core) for n in names])) for a, b in parts])))
                 if len(names) > 1: INTERNAL.add(m)
                 for n, v in zip(names, unpack(m, len(names))):
@@ -1870,7 +2113,7 @@ class Translator:
             out_env[n] = V(core, "var", env[n].ty, env[n].blk)
         body = self.seq(stmts, i + 1, out_env, mode, k, ret)
         for name, val in reversed(lets):
-            body = [S("do"), val, body] if name is None else let(name, val, body)
+            body = [S("do"), val, body] if name is None else [S("let"), S(name), val, body] if name == whole else let(name, val, body)
         return mark(body, ln)
 
     def infer_measure(self, cond, env, ln):
@@ -1898,7 +2141,7 @@ class Translator:
                           fix=f"declare it with: var {n} = ...")
         has_ret = contains_return(body)
         has_brk = contains_exit(body, ("break",))
-        body = push_returns(expand_iassign(body, self))
+        body = push_returns(expand_iassign(body, self), step=self.step)
         has_fx = mode != "var" and _has_effects(body)  # in var mode the effects already happened, in the io pass
         lenv, lvars = dict(env), []
         for n in names:
@@ -1956,7 +2199,7 @@ class Translator:
                         brk=lambda en: True if var == brk else cur(en),
                         cont=lambda en: cur(en))
         nexts, once = [], {}
-        if impure_block(rest):
+        if self.once or impure_block(rest):
             todo = [core for core, _, _, n in lvars if core != io and (exits_rest or n in rest_assigned)]
             if todo or exits_rest:  # one evaluation of the rest of the body, for all next values
                 value = lambda var, en: S(en[lookup[var]].core) if var in lookup else S(var)
@@ -2115,8 +2358,7 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             f += [[S(c)] + [[S(fn), t] for fn, t in fs] for c, fs in it[2]]
             forms.append(mark(f, it[3]))
         elif it[0] == "test":
-            tr = Translator()
-            e = tr.block(keep_unread(join_exits(leave_early(it[2]), "Unit")), {}, "value", None, None)
+            e = small_enough(lambda tr: tr.block(keep_unread(join_exits(leave_early(it[2], tr), "Unit")), {}, "value", None, None))
             if it[4]: e = [S("fails"), S(it[4]), e]  # ToDo R8: expected-failure test
             forms.append(mark([S("test"), S(it[1]), *([[S("replay"), Str(it[5])]] if it[5] else []), e], it[3]))
         else:
@@ -2140,6 +2382,13 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
             if cl["assumes"]: f.append([S("assumes")] + [Str(x) for x in cl["assumes"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
-            f.append([S("body"), tr.block(keep_unread(join_exits(leave_early(body), rett), [p for p, _ in params], rett != "Unit"), env, "value", None, Exit(ret=lambda e, en: e))])
+            n0 = tr.n
+
+            def to_core(tr):
+                tr.n = n0  # names go on where those of the contracts end
+                stmts = leave_early(body, tr)
+                if tr.once: stmts = leave_loops(stmts, rett)
+                return tr.block(keep_unread(join_exits(stmts, rett), [p for p, _ in params], rett != "Unit"), env, "value", None, Exit(ret=lambda e, en: e))
+            f.append([S("body"), small_enough(to_core, fn_ret=rett, inner=cl.get("inner", False))])
             forms.append(mark(f, ln))
     return [merge_type(n) for n in sorted(Translator.merges)] + forms

@@ -4,6 +4,41 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.107: tuples, and large functions load in seconds
+
+Tuples were the most frequent reason why a program that a model wrote was refused, and deeply nested code could take minutes to load.
+
+**Tuples.** `(Int, Str)` is a type and `(1, "a")` a value: `let (q, r) = div_rem(17, 5)`, `p.0`, `(a, b) = (b, a)`, `for (a, b) in ps`, `for (i, x) in xs.enumerate()`, `|(a, b)| a + b`, and
+patterns such as `(Some(x), 0)` in `match`, `if let` and `let ... else`. A tuple is a generic record that the program gets when it uses one, so the checker, hashes, contracts, `test` and Rust output
+treat it like any record. It has 2 to 12 values. Refused with a fix: patterns as parameters of functions, `p.0 = 1`, the wrong number of names, a name for a tuple type. `examples/tuples.axs`.
+
+**A wrong result, fixed.** In v0.106, `let P(a, Some(b)) = p else { return 0 }` gave `a` the value 0: a field next to a nested pattern was lost, with no error.
+
+**Large functions.** Several translations of the surface doubled the code with every repetition of a statement. The translator now counts its steps, and a function that takes more than 5,000 (the
+largest in the repository takes 1,376) is translated in a second form, in which each branch and loop appears once.
+
+| | v0.106 | v0.107 |
+|---|---|---|
+| random program 40153: size after translation | 1,382,966 nodes | 11,048 nodes |
+| the same: time to load | over a minute | 1.2 s |
+| loops with a `return`, one after another | 12 in 14.5 s, doubling with each | 100 in 0.4 s |
+
+Fixed on the way:
+
+- **Complete cases that were refused**: overlapping ranges next to a guard, as in `match n { 0..5 => a, 3.. if g => b, 5.. => c, ..0 => d }`.
+- **Rust output that did not compile**: a call of a generic function whose result type is only known through its arguments.
+
+Checked: the random programs now use tuples, and every fifth is translated in the second form (3,600 programs with 143,989 tests, 119 others compiled to Rust; 65 fixed cases, of which the four new ones that
+need no tuple fail in v0.106). `check_mistakes.py` has 119 habits, and 97.5% of its mistakes give exactly one error.
+
+What it brought: 64 instead of 61 of the 102 programs that models wrote pass `check`. None of the three new ones passes all hidden tests of its task (112 of 143, 33 of 153, 86 of 149). Whether models solve
+more tasks with tuples was not measured.
+
+Limits: `prove` cannot reason about functions that return a tuple, as with every record; a small `domain` still proves them by trying every case. A program over the 5,000 steps gets a new hash; there is none in
+the repository.
+
+Hashes: none of the programs in the repository that were accepted before changes. The Rust output of all examples is unchanged.
+
 ## v0.106: programs as models write them
 
 Of the 102 programs that models wrote in the benchmark rounds, 49 do not pass `check`, most of them because of syntax that other languages have. This version adds what has one clear meaning and

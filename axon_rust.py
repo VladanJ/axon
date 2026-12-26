@@ -10,7 +10,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os, re
-from axon import (unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
+from axon import (tuple_size, unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, WORLD, ctors_of, U64, is_lambda, lam_names)
 
@@ -427,6 +427,28 @@ def type_name(tn):
 # decrease")
 FAILS_RUST = {"E_OVERFLOW": "overflow", "E_REQUIRES": "precondition", "E_ENSURES": "postcondition",
               "E_INVARIANT": "invariant", "E_DECREASES": "decrease"}
+
+
+def type_vars(t):
+    return isinstance(t, tuple) and (t[:1] == ("Var",) or any(map(type_vars, t)))
+
+
+def applied(ret, params, given):
+    """The result type of a generic function or constructor for arguments of these types (v0.107); until then it kept its type variables, so that
+    `swap(p).x` had no field that Rust knows."""
+    sub = {}
+
+    def fit(p, t):
+        if not isinstance(p, tuple): return
+        if p[0] == "Var": sub[p[1]] = join(sub.get(p[1], "?"), t) or t
+        elif isinstance(t, tuple) and t[0] == p[0]:
+            for a, b in {"Adt": lambda: zip(p[2], t[2]), "Fn": lambda: [*zip(p[1], t[1]), (p[2], t[2])]}.get(p[0], lambda: [(p[1], t[1])])(): fit(a, b)
+
+    def put(t):
+        if not isinstance(t, tuple): return t
+        return sub.get(t[1], "?") if t[:1] == ("Var",) else tuple(put(x) for x in t)
+    for p, t in zip(params, given): fit(p, t)
+    return put(ret)
 
 
 def rty(t):
@@ -1001,7 +1023,9 @@ class RustGen:
             (xs, t), (i, _), (x, _) = E(e[1]), E(e[2]), E(e[3])
             return f"ax_set({xs}, {i}, {x})", t
         params, ret, effs = callee_params(self.mod, h)
-        args = [E(x)[0] for x, _ in resolve_args(e, params, "", h, allow_positional=True)]
+        given = [E(x) for x, _ in resolve_args(e, params, "", h, allow_positional=True)]
+        args = [c for c, _ in given]
+        if type_vars(ret): ret = applied(ret, [pt for _, pt in params], [t for _, t in given])
         if id(e) in self.tail_ids:  # ToDo P2-5: a self call in tail position continues the loop
             fn = self.mod.fns[h]
             tmp = [f"let __a{i} = {a};" for i, a in enumerate(args)]
@@ -1256,7 +1280,7 @@ class RustGen:
                 arms.append(f'{local}::{ident(lc)} => "({lc})".to_string()')
             else:
                 vs = [f"f{i}" for i in range(len(fs))]
-                fmt = "(" + lc + "".join(" {}" for _ in fs) + ")"
+                fmt = "(" + ("tuple" if tuple_size(lc) else lc) + "".join(" {}" for _ in fs) + ")"
                 arms.append(f'{local}::{ident(lc)}({", ".join(vs)}) => format!("{fmt}", '
                             + ", ".join(f"{v}.show_v()" for v in vs) + ")")
         g = f"<{', '.join(f'{p}: {bound}' for p in tps)}>" if tps else ""

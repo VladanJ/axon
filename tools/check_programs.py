@@ -8,7 +8,8 @@ All programs must check and all tests must pass. CASES below are fixed programs,
 
 With --rust the programs are compiled together and their tests run in Rust (needs cargo).
 
-Since v0.106 the programs also use patterns (literals, ranges, `|`, nested, guards, several values), `if let`, `let ... else`, slices and `a..=b`.
+Since v0.106 the programs also use patterns (literals, ranges, `|`, nested, guards, several values), `if let`, `let ... else`, slices and `a..=b`; since v0.107
+tuples, and every fifth program is translated in the way that is meant for large functions (`Translator.once`).
 
 usage: python3 tools/check_programs.py [--n PROGRAMS] [--from SEED] [--jobs N] [--rust] [--old] [--keep DIR]        exit 0 iff everything holds
 AXON_ROOT=DIR tests another checkout; --old leaves out what is new in v0.106 (negative control: 254 of the first 400 such programs fail in v0.104).
@@ -22,6 +23,8 @@ sys.path.insert(0, ROOT)
 sys.setrecursionlimit(20000)
 M, LI, LS, OI, P, E, U = 2**63, "List<Int>", "List<Str>", "Option<Int>", "P", "E", "U64"
 TYPES = ["Int", "Int", "Int", "Bool", "Str", LI, LI, LS, OI, P, E, U]
+T2, TI, T3, LT = "(Int, Str)", "(Int, Int)", "(Str, (Int, Bool), E)", "List<(Int, Str)>"  # v0.107
+PARTS = {T2: ["Int", "Str"], TI: ["Int", "Int"], T3: ["Str", "(Int, Bool)", E], "(Int, Bool)": ["Int", "Bool"]}
 HEAD = "type P { a: Int, s: Str, xs: List<Int> }\ntype E = A | B(n: Int) | C(l: E, r: E)\n"
 
 
@@ -69,12 +72,14 @@ def total(xs):
 
 def lit(v, t, rust=False):
     if rust and v in ((), None):  # Rust wants to know the type of an empty list also where nothing depends on it
-        return {LI: "[0].slice(0, 0)", LS: '["a"].slice(0, 0)', OI: "[1].find(2)"}[t]
+        return {LI: "[0].slice(0, 0)", LS: '["a"].slice(0, 0)', OI: "[1].find(2)", LT: '[(0, "")].slice(0, 0)'}[t]
     if t == "Int": return str(v) if v >= 0 else f"({v})"
     if t == U: return f"{v}u64"
     if t == "Bool": return "true" if v else "false"
     if t == "Str": return '"' + v + '"'
     if t in (LI, LS): return "[" + ", ".join(lit(x, "Int" if t == LI else "Str") for x in v) + "]"
+    if t == LT: return "[" + ", ".join(lit(x, T2) for x in v) + "]"
+    if t in PARTS: return "(" + ", ".join(lit(x, p, rust) for x, p in zip(v[1:], PARTS[t])) + ")"
     if t == OI: return "None" if v is None else f"Some({lit(v[0], 'Int')})"
     if t == P: return f"P(a: {lit(v[1], 'Int')}, s: {lit(v[2], 'Str')}, xs: {lit(v[3], LI)})"
     return "A" if v[0] == "A" else f"B({lit(v[1], 'Int')})" if v[0] == "B" else f"C({lit(v[1], E)}, {lit(v[2], E)})"
@@ -86,9 +91,12 @@ def closed(lo, hi, incl):
 
 
 class Gen:
+    tuples = True  # v0.107
     patterns = True  # v0.106: `match` with any patterns, `if let`, `let ... else`, early exits in values, slices, a..=b
 
     def __init__(self, seed, prefix=""): self.r, self.fns, self.n, self.prefix, self.rust = random.Random(seed), [], 0, prefix, bool(prefix)
+
+    def type(self): return self.r.choice([T2, TI, T3, LT]) if self.tuples and self.r.random() < .25 else self.r.choice(TYPES)
 
     def name(self, p="v"): self.n += 1; return f"{p}{self.n}"
 
@@ -102,6 +110,8 @@ class Gen:
         if t == LS: return tuple(self.value("Str") for _ in range(r.choice([0, 1, 2, 3])))
         if t == OI: return None if r.random() < .3 else (self.value("Int"),)
         if t == P: return ("P", self.value("Int"), self.value("Str"), self.value(LI))
+        if t in PARTS: return ("T", *[self.value(p, d - 1) for p in PARTS[t]])
+        if t == LT: return tuple(self.value(T2) for _ in range(r.choice([0, 1, 2, 3])))
         k = r.random()
         return ("A",) if d == 0 or k < .3 else ("B", self.value("Int")) if k < .6 else ("C", self.value(E, d - 1), self.value(E, d - 1))
 
@@ -114,7 +124,10 @@ class Gen:
     def pat(self, t, d, side):
         r = self.r; k = r.random()
         if k < .16: return "_", lambda v, b: True, []
-        if k < .34 or t in (LI, LS) or d <= 0 and t in (OI, P, E):
+        if t in PARTS and d > 0:
+            ps = [self.pat(x, d - 1, side) for x in PARTS[t]]
+            return f"({', '.join(a for a, _, _ in ps)})", lambda v, b: all([f(x, b) for (_, f, _), x in zip(ps, v[1:])]), [x for _, _, vs in ps for x in vs]
+        if k < .34 or t in (LI, LS, LT) or d <= 0 and t in (OI, P, E, *PARTS):
             n = self.name("w")
 
             def bind(v, b): b[n] = v; return True
@@ -150,7 +163,8 @@ class Gen:
         if t == U: return [x for x in near(self.seen[U]) if x >= 0] or [0]
         if t == "Str": return sorted({y for x in self.seen["Str"] for y in (x, x + "!", x[:-1] + chr(ord(x[-1]) - 1) + "z" if x else "")} | {"zz"})
         if t == "Bool": return [True, False]
-        if t in (LI, LS): return [()]
+        if t in (LI, LS, LT): return [()]
+        if t in PARTS: return [("T", *vs) for vs in itertools.product(*[self.pool(p, 0) + [("C", ("A",), ("A",))] * (p == E) for p in PARTS[t]])]
         if t == OI: return [None] + [(x,) for x in self.pool("Int", 0)]
         if t == P: return [("P", x, y, ()) for x in self.pool("Int", 0) for y in self.pool("Str", 0)]
         low = [("A",)] + [("B", x) for x in self.pool("Int", 0)]
@@ -159,14 +173,14 @@ class Gen:
 
     def rows(self, env, pure, result, most=5):
         """A `match` on one to three values. `result(env)` makes the body of a case: (text, function)."""
-        r = self.r; ts = [r.choice(["Int", "Int", "Bool", "Str", OI, OI, E, E, P, U]) for _ in range(r.choice([1, 1, 1, 1, 2, 2, 3]))]
-        vals = [self.expr(t, env, 1, pure) for t in ts]; side = r.random() < .5; self.seen = {"Int": set(), U: set(), "Str": set()}; self.few = E in ts
+        r = self.r; ts = [r.choice(["Int", "Int", "Bool", "Str", OI, OI, E, E, P, U] + [T2, TI, T3] * self.tuples) for _ in range(r.choice([1, 1, 1, 1, 2, 2, 3]))]
+        vals = [self.expr(t, env, 1, pure) for t in ts]; side = r.random() < .5; self.seen = {"Int": set(), U: set(), "Str": set()}; self.few = E in ts or T3 in ts
         deep = 2 if len(ts) == 1 else 1; found = []
         for _ in range(r.randint(1, most)):  # (a, b) | (c, d) => ...: only without variables here
             row = [[self.pat(t, deep, side) for t in ts] for _ in range(2 if len(ts) > 1 and r.random() < .4 else 1)]
             found.append((row if not any(vs for ps in row for _, _, vs in ps) else row[:1], r.random() < .25))
         pools = [self.pool(t, deep) for t in ts]
-        while math.prod(map(len, pools)) > 20000: pools.pop(); ts.pop(); vals.pop(); found = [([ps[:-1] for ps in row], g) for row, g in found]
+        while math.prod(map(len, pools)) > 20000: pools.pop(); ts.pop(); vals.pop(); found = [([ps[:-1] for ps in row][:len(row) if len(ts) > 1 else 1], g) for row, g in found]
         left = list(itertools.product(*pools)); cases = []
         def fits(row, vs, b): return any(all([p[1](v, b) for p, v in zip(ps, vs)]) for ps in row)
         for row, guarded in [*found, ([[("_", lambda v, b: True, [])] * len(ts)], False)]:
@@ -176,6 +190,7 @@ class Gen:
             names = [x for _, _, vs in ps for x in vs]; env2 = {**env, **{n: (t, False) for n, t in names}}
             g, fg = self.expr("Bool", env2, 1, pure) if guarded else (None, None)
             if not guarded: hits = set(map(id, hit)); left = [vs for vs in left if id(vs) not in hits]
+            if len(ts) == 1 and any(" | " in a and not a.startswith("(") for a, _, _ in ps) and ts[0] in PARTS: continue
             head = ps[0][0] if len(ts) == 1 else "_" if all(a == "_" for a, _, _ in ps) else " | ".join("(" + ", ".join(a for a, _, _ in ps) + ")" for ps in row)
             cases.append((head + (f" if {g}" if g else ""), row, fg, result(env2)))
         if not cases: return None
@@ -213,6 +228,11 @@ class Gen:
         if self.patterns and d > 1 and r.random() < .12:
             m = self.rows(env, pure, lambda env2: self.expr(t, env2, d - 2, pure))
             if m: return f"(match {m[0]} {{ {', '.join(f'{h} => {x}' for h, x in m[1])} }})", m[2]
+        if self.tuples and r.random() < .07:  # p.0, p.1.0, xs[i].1
+            at = [(q, i) for q, ps in PARTS.items() for i, p in enumerate(ps) if p == t and q != "(Int, Bool)"]
+            if at and r.random() < .7: q, i = r.choice(at); a, fa = X(q); return f"{a}.{i}", lambda e: fa(e)[1 + i]
+            if t in ("Int", "Bool") and r.random() < .5: a, fa = X(T3); i = int(t == "Bool"); return f"{a}.1.{i}", lambda e: fa(e)[2][1 + i]
+            if t in PARTS[T2] and (y := X(LT)) and "[]" not in y[0]: i = PARTS[T2].index(t); (a, fa), (b, fb) = y, X("Int"); return f"{a}[{b}].{i}", lambda e: idx(fa(e), fb(e))[1 + i]
         k = r.random()
         if k < .10:
             (c, fc), (a, fa), (b, fb) = X("Bool"), X(t), X(t)
@@ -242,6 +262,9 @@ class Gen:
             if fs:
                 g = r.choice(fs); args = [X(pt) for _, pt in g["params"]]; fa = [f for _, f in args]
                 return f"{g['name']}({', '.join(a for a, _ in args)})", lambda e: g["run"]([f(e) for f in fa])
+        if t in PARTS:
+            xs = [X(p) for p in PARTS[t]]; return "(" + ", ".join(a for a, _ in xs) + ")", lambda e: ("T", *[f(e) for _, f in xs])
+        if t == LT: return self.e_lt(X, env, d, pure)
         return getattr(self, "e_" + {"Int": "int", "Bool": "bool", "Str": "str", LI: "li", LS: "ls", OI: "oi", P: "p", E: "e", U: "u"}[t])(X, env, d, pure)
 
     def e_int(self, X, env, d, pure):
@@ -335,8 +358,26 @@ class Gen:
         if k == 10: (a, fa), (b, fb) = X("Int"), X(LI); return f"cons({a}, {b})", lambda e: size((fa(e),) + fb(e))
         xs = [X("Int") for _ in range(r.randint(1, 3))]; return "[" + ", ".join(a for a, _ in xs) + "]", lambda e: tuple([f(e) for _, f in xs])
 
+    def lam_pair(self, rt, env, d):
+        """|(a, b)| ... for the elements of a List<(Int, Str)>"""
+        a, b = self.name("k"), self.name("k"); one = self.r.random() < .3; x, f = self.expr(rt, {**env, a: ("Int", False), **({} if one else {b: ("Str", False)})}, d, True)
+
+        def make(e):
+            def go(v): e[a], e[b] = v[1], v[2]; return f(e)
+            return go
+        return f"|({a}, {'_' if one else b})| {x}", make
+
+    def e_lt(self, X, env, d, pure):
+        r = self.r; k = r.randint(0, 5)
+        if k == 0 and (y := X(LT)) and "[]" not in y[0]: a, fa = y; l, fl = self.lam_pair("Bool", env, d - 1); return f"{a}.filter({l})", lambda e: (lambda xs, g: tuple([x for x in xs if g(x)]))(fa(e), fl(e))
+        if k == 1: a, fa = X(LI); l, fl = self.lam(["Int"], T2, env, d - 1); return f"{a}.map({l})", lambda e: (lambda xs, g: tuple([g(x) for x in xs]))(fa(e), fl(e))
+        if k == 2: (a, fa), (b, fb) = X(LT), X(T2); return f"{a}.push({b})", lambda e: size(fa(e) + (fb(e),))
+        if k == 3: a, fa = X(LT); return f"{a}.reverse()", lambda e: fa(e)[::-1]
+        xs = [X(T2) for _ in range(r.randint(1, 3))]; return "[" + ", ".join(a for a, _ in xs) + "]", lambda e: tuple([f(e) for _, f in xs])
+
     def e_ls(self, X, env, d, pure):
         r = self.r; k = r.randint(0, 4)
+        if k == 1 and self.tuples and r.random() < .5 and (y := X(LT)) and "[]" not in y[0]: a, fa = y; l, fl = self.lam_pair("Str", env, d - 1); return f"{a}.map({l})", lambda e: (lambda xs, g: tuple([g(x) for x in xs]))(fa(e), fl(e))
         if k == 0: a, fa = X("Str"); return f'{a}.split(",")', lambda e: tuple(fa(e).split(","))
         if k == 1: a, fa = X(LI); l, fl = self.lam(["Int"], "Str", env, d - 1); return f"{a}.map({l})", lambda e: (lambda xs, g: tuple([g(x) for x in xs]))(fa(e), fl(e))
         if k == 2: a, fa = X("Str"); return f"{a}.chars()", lambda e: tuple(fa(e))
@@ -427,21 +468,75 @@ class Gen:
                 if v is None: leave(e)
                 e[n] = v[0]
             return [f"let Some({n}) = {o} else {{ {end} }}"], le
-        a, fa = self.expr("Int", {**env, n: ("Int", False)}, 1); up = [q for q, (t, m) in env.items() if m and t == "Int"]; plus = up and r.random() < .5; q = r.choice(up) if plus else x
+        a, fa = self.expr("Int", {**env, n: ("Int", False)}, 1); v1 = r.choice([0, 1, 2, 5]) if self.tuples and r.random() < .5 else None; a1, fa1 = self.expr("Int", env, 1); up = [q for q, (t, m) in env.items() if m and t == "Int"]; plus = up and r.random() < .5; q = r.choice(up) if plus else x
         if not plus: env[x] = ("Int", True)
 
         def ea(e):
             old = e[q] if plus else 0; v = fo(e)
             if v is None: leave(e)
+            if v[0] == v1: e[q] = i64(old + fa1(e)); return
             e[n] = v[0]; e[q] = i64(old + fa(e))
-        return [f"{q} += " * bool(plus) + f"var {x} = " * (not plus) + f"match {o} {{ None => {end}, Some({n}) => {a} }};"], ea
+        return [f"{q} += " * bool(plus) + f"var {x} = " * (not plus) + f"match {o} {{ None => {end}, {f'Some({v1}) => {a1}, ' if v1 is not None else ''}Some({n}) => {a} }};"], ea
+
+    def tuple_stmt(self, env, d, loop, ret):
+        """Statements of v0.107."""
+        r = self.r; k = r.random(); D = self.depth; open_ = lambda x: "[]" in x or "None" in x
+        if k < .35:  # let (a, b) = p; var (a, b) = (x, y)
+            t = r.choice([T2, TI, T3]); mut = r.random() < .5; x, f = self.expr(t, env, D); ann = f": {t}" if open_(x) or r.random() < .2 else ""; names = []
+
+            def take(t, at):
+                if t in PARTS and r.random() < .8: return "(" + ", ".join(take(p, at + (i + 1,)) for i, p in enumerate(PARTS[t])) + ")"
+                if at and r.random() < .15: return "_"
+                n = self.name(); names.append((n, t, at)); return n
+            head = take(t, ())
+            for n, t2, _ in names: env[n] = (t2, mut)
+
+            def go(e):
+                v = f(e)
+                for n, _, at in names:
+                    y = v
+                    for i in at: y = y[i]
+                    e[n] = y
+            return [f"{'var' if mut else 'let'} {head}{ann} = {x};"], go
+        ms = [(n, t) for n, (t, m) in env.items() if m]
+        if k < .6 and len(ms) > 1:  # (a, b) = (x, y)
+            to = r.sample(ms, 2 if len(ms) < 3 or r.random() < .7 else 3); xs = [self.expr(t, env, D) for _, t in to]
+
+            def put(e):
+                vs = [f(e) for _, f in xs]
+                for (n, _), v in zip(to, vs): e[n] = v
+            return [f"({', '.join(n for n, _ in to)}) = ({', '.join(a for a, _ in xs)});"], put
+        if k < .7:  # let (a, Some(b)) = (x, o) else { ... }
+            (a, fa), (o, fo) = self.expr("Int", env, 1), self.expr(OI, env, 1); x1, f1 = self.expr(ret, env, 1); n, m = self.name("m"), self.name("m"); pair = r.random() < .5
+            q = self.name(); env[n] = env[m] = ("Int", False); pre = [f"let {q}: (Int, Option<Int>) = ({a}, {o});"] if pair else []
+
+            def le(e):
+                x, v = fa(e), fo(e)
+                if v is None: raise Ret(f1(e))
+                e[n], e[m] = x, v[0]
+            return pre + [f"let ({n}, Some({m})) = {q if pair else f'({a}, {o})'} else {{ return {x1} }}"], le
+        if d <= 0: return None
+        count = r.random() < .5; t = LI if count else LT; x, f = self.expr(t, env, D); a, b = self.name("i"), self.name("i"); pre = []
+        if "[]" in x: q = self.name(); pre, x = [f"let {q}: {t} = {x};"], q
+        lines, go = self.block({**env, a: ("Int", False), b: ("Int" if count else "Str", False)}, d - 1, True, ret, r.randint(1, 3))
+
+        def lp(e):
+            for i, v in enumerate(f(e)):
+                self.steps -= 1
+                if self.steps < 0: raise Big()
+                e[a], e[b] = (i, v) if count else v[1:]
+                try: go(e)
+                except Brk: break
+                except Cont: continue
+        return pre + [f"for ({a}, {b}) in {x}{'.enumerate()' * count} {{"] + self.body(lines) + ["}"], lp
 
     def stmt(self, env, d, loop, ret):
         r = self.r; D = self.depth
+        if self.tuples and r.random() < .16: return self.tuple_stmt(env, d, loop, ret)
         if self.patterns and r.random() < .14: return self.choice(env, d, loop, ret)
         k = r.random()
         if k < .22 or not any(m for _, m in env.values()):
-            t = r.choice(TYPES); mut = r.random() < .65; x, f = self.expr(t, env, D); n = self.name(); env[n] = (t, mut)
+            t = self.type(); mut = r.random() < .65; x, f = self.expr(t, env, D); n = self.name(); env[n] = (t, mut)
             ann = f": {t}" if "[]" in x or "None" in x or r.random() < .2 else ""
 
             def dec(e): e[n] = f(e)
@@ -531,7 +626,7 @@ class Gen:
         return None
 
     def function(self):
-        r = self.r; name = f"{self.prefix}f{len(self.fns) + 1}"; ps = [(self.name("p"), r.choice(TYPES)) for _ in range(r.randint(1, 3))]; ret = r.choice(TYPES)
+        r = self.r; name = f"{self.prefix}f{len(self.fns) + 1}"; ps = [(self.name("p"), self.type()) for _ in range(r.randint(1, 3))]; ret = self.type()
         self.may_fail = r.random() < .3; self.depth = r.choice([1, 2, 2, 3])
         lines, go = self.block({p: (t, False) for p, t in ps}, r.choice([0, 1, 2, 3]), False, ret, r.randint(0, 6), ret)
 
@@ -581,8 +676,9 @@ def case_file(a): return os.path.join(a[3], "case_" + re.sub(r"\W+", "_", a[0]) 
 
 
 def check_(a):
-    seed, keep, Gen.patterns = a; import axon as A, axon_surface as S
+    seed, keep, Gen.patterns, Gen.tuples = a; import axon as A, axon_surface as S
     S.COPIES = 8 if seed % 3 else 1  # with 1, almost every early exit is noted in a variable (see join_exits)
+    S.STEPS = 5000 if seed % 5 else 0  # with 0, all functions are translated like large ones (see small_enough)
     fns, tests = program(seed); p = os.path.join(keep, f"r{seed}.axs")
     with open(p, "w") as f: f.write(f"module r{seed}\n\n{HEAD}\n{fns}\n{tests}\n")
     try:
@@ -601,6 +697,11 @@ I = "fn f(n: Int) -> Int "
 L = "fn f(xs: List<Int>, n: Int) -> List<Int> "
 R = "\ntest t fails E_REQUIRES: f(5)"
 CASES = [  # (name, program, "ok" (it checks and its tests pass) or the code of its error); what the random programs do not have: mistakes, and rare forms
+    # v0.107: `a` was 0; and code that doubled with every repetition of a statement (v0.106 did not finish loading any of these)
+    ("a field beside a nested pattern in let else", "type W = W(x: Int, y: Option<Int>)\n" + I + "{ let W(a, Some(b)) = W(n, Some(2)) else { return 0; }; a * 10 + b }\ntest t: f(3) == 32", "ok"),
+    ("a return in each of 24 loops", I + "{ var s = 0; " + "".join(f"if n > {i} {{ for x in [n, {i}] {{ if x == {i} + 90 {{ return s; }} }} s += 1; }} " for i in range(24)) + "s }\ntest t: f(5) == 5 && f(99) == 9", "ok"),
+    ("a return in each of 20 values", I + "{ var s = 0; " + "".join(f"s += if n > {i} {{ 1 }} else {{ if n == {i} - 90 {{ return 7; }} 2 }}; " for i in range(20)) + "s }\ntest t: f(5) == 35 && f(-85) == 7", "ok"),
+    ("16 nested loops and branches", I + "{ var s = 0; " + "".join(f"for i{i} in 0..1 {{ " if i % 2 else f"if n > {i} {{ " for i in range(16)) + "s += 1; if s > 50 { return s; } " + "} s = (s * 2 + 1) % 1000; " * 16 + "s }\ntest t: f(-1) == 1", "ok"),
     ("unread let", I + "{ let x = [1][n]; 3 }" + R, "ok"), ("overwritten var", I + "{ var x = [1][n]; x = 2; x }" + R, "ok"),
     ("unread let in a branch", I + "{ var s = 0; if n > 2 { let x = [1][n]; s += 1; } s }" + R, "ok"),
     ("unread call in a branch", I + "{ var s = 0; if n > 1 { let ok = small(n); s += 1; } s }" + R, "ok"),
@@ -745,11 +846,11 @@ def compiled(lo, n, keep, jobs):
 
 def main():
     ap = argparse.ArgumentParser(); o = ap.add_argument
-    o("--n", type=int, default=400); o("--from", type=int, default=0, dest="lo"); o("--jobs", type=int, default=6); o("--rust", action="store_true"); o("--keep", default=""); o("--old", action="store_true")
-    a = ap.parse_args(); Gen.patterns = not a.old; keep = a.keep or tempfile.mkdtemp(prefix="axon-programs-"); os.makedirs(keep, exist_ok=True)
+    o("--n", type=int, default=400); o("--from", type=int, default=0, dest="lo"); o("--jobs", type=int, default=6); o("--rust", action="store_true"); o("--keep", default=""); o("--no-tuples", action="store_true"); o("--old", action="store_true")
+    a = ap.parse_args(); Gen.patterns = not a.old; Gen.tuples = not (a.old or a.no_tuples); keep = a.keep or tempfile.mkdtemp(prefix="axon-programs-"); os.makedirs(keep, exist_ok=True)
     if a.rust: tests, bad = compiled(a.lo, a.n, keep, a.jobs); wrong = len(bad)
     else:
-        with cf.ProcessPoolExecutor(a.jobs) as ex: cases = ex.map(case, [(*c, keep) for c in [*CASES, ("late types", late(), "ok")]]); done = list(ex.map(check, [(s, keep, Gen.patterns) for s in range(a.lo, a.lo + a.n)], chunksize=2)); cases = list(cases)
+        with cf.ProcessPoolExecutor(a.jobs) as ex: cases = ex.map(case, [(*c, keep) for c in [*CASES, ("late types", late(), "ok")]]); done = list(ex.map(check, [(s, keep, Gen.patterns, Gen.tuples) for s in range(a.lo, a.lo + a.n)], chunksize=2)); cases = list(cases)
         bad = [{"file": p, "at": at, "got": got[:300]} for p, _, at, got in done if at]; tests = sum(n for _, n, _, _ in done); wrong = len(bad)
         bad = [b for b in cases if b] + [b for b in [core_import(keep)] if b] + sorted(bad, key=lambda b: os.path.getsize(b["file"])); wrong = len(bad)
     ok = not bad; what = f"{a.n - sum(LEFT_OUT)} random programs{f' compiled to Rust ({sum(LEFT_OUT)} larger ones left out)' if a.rust else f' and {len(CASES) + 2} cases'}"
