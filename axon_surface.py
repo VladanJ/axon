@@ -722,6 +722,11 @@ def impure_block(stmts):
     return False
 
 
+class Builtin(str):
+    """The name of a builtin in a call that the translator writes itself, for `for x in xs` and `xs[i] = v` (v0.103). It was looked up like a name in
+    the program, so with a function `len` or `set` in the module these used that function: a wrong result, or an error about types."""
+
+
 def expand_iassign(stmts, tr):
     out = []
     for st in stmts:
@@ -731,7 +736,7 @@ def expand_iassign(stmts, tr):
                 raise err("the index has an effect and `xs[i] += ...` evaluates it twice", ln, fix="bind it first: let i = ...")
             tmp = tr.fresh_surface("elem")
             out.append(("let", tmp, None, rhs, ln))
-            out.append(("assign", name, ("call", "set", [(None, ("name", name, ln)), (None, idx), (None, ("name", tmp, ln))],
+            out.append(("assign", name, ("call", Builtin("set"), [(None, ("name", name, ln)), (None, idx), (None, ("name", tmp, ln))],
                                           ln), ln))
         elif st[0] == "while":
             out.append(st[:4] + (expand_iassign(st[4], tr),) + st[5:])
@@ -944,6 +949,7 @@ class Translator:
     ALIASES = {"str_from_code": "str-from-code"}
 
     def call(self, name, args, env, ln):
+        if isinstance(name, Builtin): return [S(name)] + [self.E(a, env) for _, a in args]
         if name == "fail" and len(args) == 1: return [S("fail"), self.E(args[0][1], env)]
         if name in env and not any(n for n, _ in args) and (
                 (isinstance(env[name].ty, list) and env[name].ty[:1] == [S("Fn")])
@@ -1203,7 +1209,7 @@ class Translator:
         INTERNAL.update((ctr, end, coll))
         L = lambda nm: ("name", nm, ln)
         if b is None:  # for x in xs
-            pre = [("let", coll, a), ("let", end, ("call", "len", [(None, L(coll))], ln)), ("var", ctr, ("num", 0, ln))]
+            pre = [("let", coll, a), ("let", end, ("call", Builtin("len"), [(None, L(coll))], ln)), ("var", ctr, ("num", 0, ln))]
             item = ("index", L(coll), L(ctr), ln)
         else:
             pre = [("let", end, b), ("var", ctr, a)]

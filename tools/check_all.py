@@ -399,6 +399,7 @@ def main(argv):
                       ("gen", ["tools/check_gen.py"]),  # v0.100: random values of recursive types end
                       # v0.101: cutting a program into modules changes nothing
                       ("hash", ["tools/check_hash.py"]),  # v0.103: hashes change exactly when they should
+                      ("names", ["tools/check_names.py"] + (["--rounds", "2", "--cargo", "2"] if a.quick else ["--cargo", "12"])),  # v0.104
                       ("split", ["tools/check_split.py"] + (["--rounds", "2", "--cargo", "4"] if a.quick else ["--rounds", "6", "--cargo", "40"])),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)

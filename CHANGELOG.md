@@ -4,6 +4,24 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.104: names change nothing
+
+A program must mean the same whatever its functions, variables and types are called. `tools/check_names.py` (new gate step `names`) declares a function under each of 78 builtin
+names, with 76 signatures each, next to a program that uses all operators and loops, and gives everything in the examples awkward names: Rust keywords, names of Rust's standard
+library, names from the generated file. On v0.103 it finds 154 differences. Fixed:
+
+- **`for x in xs` called a function `len` of the program, and `xs[i] = v` a function `set`.** With `fn len(xs: List<Int>) -> Int` in the module a loop ran as often as that function said:
+  a wrong result without any error. With `fn len(s: Stack) -> Int` or `fn set(s: State, ...)`, both likely, no such loop or assignment in the module was accepted.
+- **A program's own `type File { ... }`** was declared, but `File` went on to mean the builtin type of an open file. The own type hides it now.
+- **`type Option<T> = Some(value: T) | None`** declares what is builtin. It worked within one file, but its values did not fit `Some(x)` in another module, and the Rust output did not
+  compile. It now is the builtin type, with the warning `W_BUILTIN`.
+- **`Some` or `None` as constructors of another type** (`type Color = Red | None`) are refused where they are declared. Before, `None` still meant the builtin one, and the error came later and
+  somewhere else. "type 'Int' defined twice" now says that `Int` is builtin.
+- **Rust output that did not compile:** types named `String`, `Vec`, `Rc`, `Clone`, `PartialEq`, `Ord`, `FnMut`, `FnOnce`, `Drop`, `Sized` or `Self`, and functions whose name starts with `ax_`.
+  They get another name in Rust only. The output for all examples is unchanged, and so is every hash.
+
+`examples/own_types.axs` has types with such names.
+
 ## v0.103: hashes change exactly when they should; locals named like functions
 
 `verify` and `diff` skip whatever has an unchanged hash, so a wrong hash means a wrong "OK". `tools/check_hash.py` (new gate step `hash`) now tests this directly: in every

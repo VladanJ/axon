@@ -396,7 +396,7 @@ def _inplace_plan(cl, mod):
 
 def parse_type(t, path, tparams=()):
     if isinstance(t, Sym) and t in BASE: return str(t)
-    if isinstance(t, Sym) and t == "File": return "File"  # builtin resource type
+    if isinstance(t, Sym) and t == "File" and t not in TYPES and t not in tparams: return "File"  # builtin resource type
     if isinstance(t, Sym) and t == "?": return "?"  # unknown element type of [] / None, fixed by context
     if isinstance(t, Sym) and str(t) in tparams: return ("Var", str(t))
     if isinstance(t, list) and len(t) == 2 and isinstance(t[0], Sym) and t[0] == "Option":
@@ -948,6 +948,22 @@ def desugar(e, path="?"):
     return e if all(a is b for a, b in zip(new, e)) else new
 
 
+def drop_option(forms, notes, module=None):
+    """`type Option<T> = Some(value: T) | None` declares what is builtin, so it means the builtin (v0.104). It used to be a second type of that name:
+    fine within one file, but its values did not fit `Some(x)` in another module, and the Rust output did not compile."""
+    def is_option(f):
+        if not (isinstance(f, list) and len(f) == 5 and f[0] == "type" and f[1] == "Option" and isinstance(f[2], list) and len(f[2]) == 2): return False
+        some, none = sorted(f[3:], key=lambda c: c[0] != "Some")
+        return f[2][0] == "type-params" and none == ["None"] and some[0] == "Some" and len(some) == 2 and some[1][1] == f[2][1]
+    import axon_surface as AS
+    out = [f for f in forms if not is_option(f)]
+    if len(out) < len(forms):
+        w = {"code": "W_BUILTIN", "message": "Option<T> with Some(x) and None is builtin", "path": "type:Option", "fix": "remove this declaration",
+             **({"line": ln} if (ln := next(AS.LINES.get(id(f)) for f in forms if is_option(f))) else {})}
+        notes.append({**w, "module": module} if module else w)
+    return out
+
+
 def load_types(forms):
     """First pass: register all type names (so types may be recursive), then their constructors.
     A type may be generic (v0.66): (type Name (type-params T...) (Ctor (field Type)...)...)."""
@@ -957,7 +973,8 @@ def load_types(forms):
         if len(f) < 3 or not isinstance(f[1], Sym) or not f[1].rpartition(".")[2][:1].isupper():
             raise AxError("E_FORM", "(type Name (Ctor (field Type)...)...) with a capitalized Name and "
                           "at least one constructor", f"form[{i}]")
-        if f[1] in TYPES or f[1] in BASE: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
+        if f[1] in BASE: raise AxError("E_DUPLICATE", f"'{f[1]}' is a builtin type", f"type:{f[1]}", fix="choose another name for this type")
+        if f[1] in TYPES: raise AxError("E_DUPLICATE", f"type '{f[1]}' defined twice", f"type:{f[1]}")
         TYPES[str(f[1])] = {}; TARITY[str(f[1])] = []  # constructors: second pass (types may be mutually recursive)
         if isinstance(f[2], list) and f[2] and f[2][0] == "type-params":  # known before any use, also above the declaration (v0.100)
             TARITY[str(f[1])] = [str(x) for x in f[2][1:]]
@@ -976,8 +993,11 @@ def load_types(forms):
             cp = f"type:{tn}/{j}"
             if not (isinstance(c, list) and c and isinstance(c[0], Sym) and c[0].rpartition(".")[2][:1].isupper()):
                 raise AxError("E_FORM", "constructor must be (Ctor (field Type)...) with a capitalized name", cp)
+            if c[0].rpartition(".")[2] in ("Some", "None"):
+                raise AxError("E_DUPLICATE", f"'{c[0].rpartition('.')[2]}' is a constructor of the builtin type Option<T>", cp,
+                              fix="Option<T> with Some(x) and None is builtin: remove this declaration" if tn.rpartition(".")[2] == "Option" else "choose another name for this constructor")
             if c[0] in CTORS or (c[0] in TYPES and not (c[0] == tn and len(f) == j + 1)):  # records: Point(...) of Point
-                raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp)
+                raise AxError("E_DUPLICATE", f"constructor '{c[0]}' is already defined", cp, fix="types and constructors share their names: choose another name for this constructor")
             fields, seen = [], set()
             for k, fd in enumerate(c[1:], 1):
                 if not (isinstance(fd, list) and len(fd) == 2 and isinstance(fd[0], Sym)) or fd[0] in seen:
@@ -1004,7 +1024,7 @@ def load(src, surface=False):
         notes = list(axon_surface.NOTES)
     else:
         forms = parse(src)
-    return load_forms(forms, surface, notes)
+    return load_forms(drop_option(forms, notes), surface, notes)
 
 
 def clone(e):
@@ -1336,7 +1356,8 @@ def load_file(path):
                 imports.append(str(f[1]))
             else:
                 rest.append(f)
-        entry = {"modname": modname, "path": p, "src": src, "prefix": prefix,
+        kept = drop_option(rest, notes, prefix); has_option = len(kept) < len(rest); rest = kept
+        entry = {"option": has_option, "modname": modname, "path": p, "src": src, "prefix": prefix,
                  "fns": set(), "types": set(), "ctors": set(), "pub": set(), "imports": {}}
         seen[p] = entry
         for name in imports:
@@ -1346,6 +1367,13 @@ def load_file(path):
                               fix=f"looked for {name.replace('.', '/')}.axs/.ax next to "
                                   f"{os.path.basename(p)} and in the working directory")
             entry["imports"][name] = go(q, name, stack + [p])
+        builtin = {f"{name}.{n}": Sym(n) for name, e in entry["imports"].items() if e["option"] for n in ("Option", "Some", "None")}
+
+        def builtins(x):  # `lib.Option<Int>` for the type that `lib` need not declare; in place, because lines belong to the nodes
+            for i, y in enumerate(x):
+                if isinstance(y, list): builtins(y)
+                elif isinstance(y, Sym) and str(y) in builtin: x[i] = builtin[str(y)]
+        if builtin: builtins(rest)
         fns_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "fn"}
         types_own = {str(f[1]) for f in rest if isinstance(f, list) and f and f[0] == "type"}
         ctors_own = {str(c[0]) for f in rest if isinstance(f, list) and f and f[0] == "type"

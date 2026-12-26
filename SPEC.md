@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.103)
+# Axon language specification (prototype, v0.104)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -384,6 +384,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_USAGE`, `E_INTERNAL` | CLI misuse / interpreter bug |
 | `E_RUST_RANGE` | Integer literal does not fit the Rust backend's `i64` (use `U64` and a `u64` literal for unsigned 64-bit values) |
 | `W_HOLE` | A hole: the type it needs and the names in scope |
+| `W_BUILTIN` | The program declares `Option<T>`, which is builtin (v0.104). The declaration is ignored |
 | `W_TERMINATION_UNCHECKED` | A loop without a measure |
 | `W_WILDCARD`, `W_RUST_SYNTAX` | `_` in a match and what it hides / `let mut` read as `var` |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
