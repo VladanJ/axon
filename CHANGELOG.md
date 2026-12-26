@@ -4,6 +4,31 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.105: a program computes what it says
+
+`tools/check_programs.py` (new gate step `programs`) writes random programs that mix everything (expressions, lambdas, `if` and `match` as values and as statements, loops,
+assignments, `break`, `continue`, `return`, `fail`) and computes the result of every call with an evaluator of its own that shares no code with Axon. With `--rust` the same programs are
+compiled. On v0.104, 255 of the first 400 programs and 31 of 36 fixed cases give something else than they should. Fixed:
+
+- **Values that nothing reads were left out**, with their errors and type errors. `let x = xs[9]`, `let ok = check(n)` in a branch, or `y = xs[9]` before `y` is assigned again did
+  nothing; `let x = p.typo` and `let x = 1 + "a"` passed `check`. The same held for a loop or a condition whose results nobody used.
+- **The declared type of a variable was ignored**: `let x: Str = 5; x + 1` passed `check`. It is compared now, also at every later assignment, and it is the type of the variable.
+- **A declared failure could overtake a mistake before it**: `xs[9] = 2; if c { fail("no") }` returned the failure instead of the broken contract. `for i in a..b` evaluated `b` first.
+- **Crashes of the tools**: an assignment to an unknown variable in a loop, and an argument called `name` next to several variables that change in a loop or branch
+  (`P(name: [1, 2])`), ended in an internal error. In a branch the unknown variable was accepted, and so was an assignment to a variable of a pattern.
+- **What a loop shows about a type was forgotten**: after `var out = []; for ... { out.push(x); }`, `out.sort()` was refused, and so were `out[0] + "a"` and `out[0] < "b"` for strings.
+- **`push` and `pop` as the value of a block** (`if c { xs } else { xs.push(n) }`) and **`(a < b) == c`** were refused.
+- **Rust**: tests with `fails` did not compile when the function declares `fail`. A variable was moved although a later `let` still reads it, so 3 of 320 random programs did not compile.
+- An unused record of another module was kept and one of the same module left out, so cutting a program into modules could change a hash. `check_split.py --random N` cuts random programs.
+
+Checked with 24,000 random programs (960,000 results), 800 of them also compiled to Rust, and 1,200 cuts of 400 of them into modules. The seeds are fixed, so the numbers can be repeated.
+
+Hashes: functions that build a record of another module in a branch or loop get the hash that they have in one file. Of the 315 programs in `examples/` and `benchmark/` that existed before, only two copies of one solution change (a range whose two ends can both fail). Functions that compute something
+in vain get a new hash, because they now mean something else. The Rust output of the examples is unchanged except for tests with `fails`; the benchmark program copies a list less.
+
+Not covered: Float, effects (`check_effects.py` does those), generic functions, contracts, and functions that call themselves. Loading is about 40% slower (0.37 s for all examples).
+A variable without a declared type may still be assigned a value of another type where nothing reads it.
+
 ## v0.104: names change nothing
 
 A program must mean the same whatever its functions, variables and types are called. `tools/check_names.py` (new gate step `names`) declares a function under each of 78 builtin

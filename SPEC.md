@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.104)
+# Axon language specification (prototype, v0.105)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))

@@ -64,7 +64,7 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | `var x = e` / `var x: T = e` | Variable that may be reassigned |
 | `x = e`, `x += e`, `x -= e`, `x *= e` | Reassign a `var` (assigning a `let` or a parameter is an error) |
 | `xs[i] = e` | Replace element i of a `var` list (in place in compiled code) |
-| `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last |
+| `xs.push(e)`, `xs.pop()` | As statements on a `var` list: append / remove last. As the last line of a block that is used as a value, they are that value: `if c { xs } else { xs.push(n) }` (v0.105) |
 | `if c { ... } else if d { ... } else { ... }` | Statement or expression |
 | `match e { Ctor(a, b) => ..., Other => ... }` | Lists **every** constructor. A last `_ => ...` stands for those not listed and warns which it hides (`W_WILDCARD`) |
 | `while cond { ... }` | Optionally followed by `invariant e` and `decreases e` lines before `{` |
@@ -79,6 +79,11 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).
+
+**Every value counts (v0.105).** A value that nothing reads is still checked and computed: `let x = xs[9]` or `let ok = check(n)` breaks a contract although `x`
+and `ok` are never used, and `let x = p.typo` is an error. The declared type of a variable is compared with its value and is the type of the variable.
+The order is that of the text: `for i in a..b` evaluates `a` and then `b`, and `xs[i] = v` evaluates `v` and then `i`. One freedom remains: if two
+statements in the same iteration of a loop break a contract or overflow, the error can name the second one. A declared `fail` keeps its place.
 
 **Names.** A name may not be redeclared in the same scope or shadow one from an enclosing scope (a second
 `let x` inside the scope of `x` is an error; use `var` + assignment). Reusing a name in **sibling** scopes is fine:
@@ -115,7 +120,7 @@ while lo < hi invariant 0 <= lo { ... }      // optional invariants, checked eve
 | `+ - *` | Int or Float arithmetic; `+` also concatenates strings and lists |
 | `/ %` | Division and remainder **truncating toward zero** for Int (like Rust/C); `/` is real division for Float. Floor versions: `div(a, b)`, `mod(a, b)`. Int→Float: `to_float(n)` |
 | `& \| ^ ~` | Bitwise and / or / xor / not; `shl(a, n)` / `shr(a, n)` are left/right shift (`n` in 0..63; a left shift that overflows 64 bits is an error in compiled code, like `*`) |
-| `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain |
+| `== != < <= > >=` | Compare Int or Str (strings by code point); `==` works on any type. Comparisons don't chain; `(a < b) == c` with parentheses is fine |
 | `&& \|\| !` | Boolean logic (short-circuit) |
 | `xs[i]` | List element, or the i-th character of a string (as a 1-character `Str`) |
 | `p.x` | Record field |

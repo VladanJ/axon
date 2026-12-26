@@ -5,8 +5,8 @@ A program is cut into 2 to 6 modules that import only what they need, in a rando
 program loads, every function keeps its content hash (SPEC 2.1), the same warnings appear, and every unit test and property test
 has the same outcome. The two module bugs fixed in v0.99 lived for 34 versions because programs of several files were hardly tested.
 
-usage: python3 tools/check_split.py [--rounds N] [--seed S] [--only NAME] [--keep DIR] [--cargo N]
-       --cargo N: also compile N of the cut programs and run their tests in Rust       exit 0 iff everything holds
+usage: python3 tools/check_split.py [--rounds N] [--seed S] [--only NAME] [--keep DIR] [--cargo N] [--random N]
+       --random N: also cut N random programs of check_programs. --cargo N: also compile N of the cut programs and run their tests in Rust       exit 0 iff everything holds
 """
 import argparse, collections, concurrent.futures as cf, glob, json, os, random, re, shutil, subprocess, sys, tempfile, traceback
 
@@ -190,10 +190,15 @@ def cargo(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rounds", type=int, default=6); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--only"); ap.add_argument("--keep")
-    ap.add_argument("--jobs", type=int, default=4); ap.add_argument("--cases", type=int, default=30); ap.add_argument("--cargo", type=int, default=0)
+    ap.add_argument("--jobs", type=int, default=4); ap.add_argument("--cases", type=int, default=30); ap.add_argument("--cargo", type=int, default=0); ap.add_argument("--random", type=int, default=0)
     a = ap.parse_args(); keep = a.keep or tempfile.mkdtemp(prefix="axon-split-")
     fs = sorted(f for f in glob.glob(os.path.join(HERE, "examples/**/*.axs"), recursive=True) if not a.only or a.only in f)
     fs = [f for f in fs if os.path.getsize(f) < 40000 and "prove_soundness" not in f]  # the largest one, and one full of endless recursion, take minutes
+    if a.random:  # v0.105: programs of check_programs, which mix everything
+        import check_programs as P
+        for i in range(a.random):
+            fs.append(os.path.join(keep, f"r{i}.axs")); fns, tests = P.program(a.seed * 1000 + i)
+            with open(fs[-1], "w") as fh: fh.write(f"module r{i}\n\n{P.HEAD}\n{fns}\n{tests}\n")
     with cf.ProcessPoolExecutor(a.jobs) as ex: res = dict(ex.map(job, [(f, a.rounds, a.seed, keep, a.cases) for f in fs]))
     compiled = []
     if a.cargo and shutil.which("cargo"):

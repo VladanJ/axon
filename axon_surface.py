@@ -448,7 +448,7 @@ class Parser:
                 return ("iassign", e[1][1], e[2], rhs, ln)
             raise err("can only assign to a variable or an element xs[i] of a variable", ln)
         if e[0] == "mcall" and e[2] in ("push", "pop") and e[1][0] == "name":  # xs.push(v) as a statement
-            return ("assign", e[1][1], ("call", e[2], [(None, e[1])] + e[3], ln), ln)
+            return ("assign", e[1][1], ("call", Method(e[2]), [(None, e[1])] + e[3], ln), ln)
         return ("expr", e, ln)
 
     # ---- expressions
@@ -472,7 +472,7 @@ class Parser:
         while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl]:
             op, ln = self.eat()[1], self.line()
             rhs = self.binary(lvl + 1)
-            if lvl == 2 and lhs[0] == "bin" and lhs[1] in self.PREC[2]:
+            if lvl == 2 and lhs[0] == "bin" and lhs[1] in self.PREC[2] and not isinstance(lhs[1], Paren):
                 raise err(f"comparisons don't chain: write (a {lhs[1]} b) && (b {op} c)", ln)
             lhs = ("bin", op, lhs, rhs, ln)
         return lhs
@@ -531,7 +531,9 @@ class Parser:
             if self.at(")"): self.eat(")"); return ("unit", ln)
             e = self.expr()
             if self.at(","): raise self.no_tuples("values", ln)
-            self.eat(")"); return e
+            self.eat(")")
+            if e[0] == "bin" and e[1] in self.PREC[2]: e = ("bin", Paren(e[1]), *e[2:])
+            return e
         if self.at("??"):  # v0.94: a typed hole, `??` or `?? : T`
             self.eat(); ty = None
             if self.at(":"):
@@ -695,7 +697,7 @@ def calls_any(x, own, ext):
     """Does a surface expression call a function in `own` (names) or `ext` ((module, name) pairs)?"""
     if isinstance(x, (tuple, list)):
         if x and x[0] == "call" and isinstance(x[1], str) and x[1] in own: return True
-        if x and x[0] == "mcall" and isinstance(x[2], str) and (x[2] in own or (
+        if len(x) > 2 and x[0] == "mcall" and isinstance(x[2], str) and (x[2] in own or (
                 isinstance(x[1], tuple) and x[1][0] == "name" and (x[1][1], x[2]) in ext)): return True
         return any(calls_any(y, own, ext) for y in x)
     return False
@@ -720,6 +722,14 @@ def impure_block(stmts):
             if impure(st[2]) or impure(st[3]) or impure_block(st[5]): return True
         elif impure(st): return True
     return False
+
+
+class Paren(str):
+    """The operator of a comparison in parentheses: `(a < b) == c` is no chain of comparisons (v0.105)."""
+
+
+class Method(str):
+    """`push` or `pop` in `xs.push(v)` as a statement. As the last line of a block that is used as a value it is that value (v0.105)."""
 
 
 class Builtin(str):
@@ -757,7 +767,9 @@ def reads(node, out=None):
     """Surface names read by an AST node (statement or expression)."""
     out = set() if out is None else out
     if isinstance(node, tuple):
-        if node and node[0] == "name": out.add(node[1])
+        if len(node) == 3 and node[0] == "name": out.add(node[1])  # not the argument `name: x`, which is ("name", x)
+        if len(node) > 2 and node[0] == "call" and isinstance(node[1], str): out.add(str(node[1]))  # maybe a local that is a function (v0.105)
+        if len(node) > 2 and node[0] == "mcall" and isinstance(node[2], str): out.add(str(node[2]))
         for x in node[1:]: reads(x, out)
     elif isinstance(node, list):
         for x in node: reads(x, out)
@@ -818,14 +830,156 @@ def pure_value(core):
     """No print and no calls to user functions (which might perform io): safe to drop if unused."""
     if not isinstance(core, list) or not core: return True
     if core[0] in ("??", *IO_BUILTINS) or (isinstance(core[0], Sym) and (
-            core[0] in Translator.user_fns or "." in core[0])): return False
+            core[0] in Translator.user_fns or "." in core[0] and not core[0].rpartition(".")[2][:1].isupper())): return False  # module.Constructor is pure
     return all(pure_value(x) for x in core[1:])
 
 
 def let(name, val, body):
-    """(let name val body), dropping it when name is unused and val is pure (keeps output compact)."""
+    """(let name val body), dropping it when name is unused and val is pure (keeps output compact). What the program itself computes in
+    vain is no `let` any more: see keep_unread."""
     if not uses_name(body, name) and pure_value(val): return body
     return [S("let"), S(name), val, body]
+
+
+def unknown_variable(name, ln): return err(f"unknown variable '{name}'", ln, code="E_UNBOUND", fix=f"declare it first: var {name} = ...")
+
+
+STATEMENTS = {"let", "var", "assign", "iassign", "expr", "return", "break", "continue", "while", "for"}
+
+
+def calls_own(x, hidden):
+    """Does the value call a function of the program? Such a value is never dropped where its statement is translated (see pure_value)."""
+    own = {n for n in Translator.fn_names if n not in hidden}
+    if isinstance(x, (tuple, list)):
+        if x and x[0] == "call" and isinstance(x[1], str) and not isinstance(x[1], Builtin) and x[1] in own: return True
+        if x and x[0] == "mcall" and isinstance(x[1], tuple) and x[1][0] == "name" and x[1][1] in Translator.modules and x[1][1] not in hidden \
+                and not x[2][:1].isupper(): return True
+        return any(calls_own(y, hidden) for y in x)
+    return False
+
+
+def keep_unread(stmts, params=(), value=True):
+    """The statements of a function, where every value that nothing reads is also a statement of its own (v0.105). The translation of branches and loops
+    computes what later code needs, one variable after the other. It left the other values out, and with them their errors and type errors: `let x = p.b`
+    with an unknown field, `let x = xs[9]`, `let ok = check(n)` in a branch. Expression statements are always translated.
+
+    `full`: is everything in this place translated anyway? That is so on the straight way through a function, and not in a branch or a loop."""
+    hidden, memo, types = set(params), {}, {}  # types: what is declared for each name
+
+    def declared(x, out):
+        if isinstance(x, (tuple, list)):
+            if x and type(x) is tuple and x[0] in ("let", "var") and len(x) == 5: out.add(x[1]); types.setdefault(x[1], x[2])
+            for y in x: declared(y, out)
+        return out
+    declared(stmts, hidden)
+
+    def uses(x, out):
+        """What is read, with the lists that `xs[i] = v` changes (it needs their length) and without `x = x` (see `assign` below)."""
+        if type(x) is tuple and x:
+            k = x[0]
+            if k == "name" and len(x) == 3: out.add(x[1]); return out
+            if k == "assign" and len(x) == 4 and x[2][:2] == ("name", x[1]): return out
+            if k == "iassign": out.add(x[1])
+            elif len(x) > 2 and (k == "call" or k == "mcall"):
+                f = x[1 if k == "call" else 2]
+                if isinstance(f, str): out.add(str(f))
+        for y in x:
+            if type(y) is tuple or type(y) is list: uses(y, out)
+        return out
+
+    def nested(x):  # blocks inside expressions; the same node gives the same result (expand_iassign compares the index by identity)
+        if not isinstance(x, (tuple, list)) or not x: return x
+        if id(x) not in memo:
+            if isinstance(x, list) and all(type(y) is tuple and y and y[0] in STATEMENTS for y in x): new = block(x, set(), set(), True, True, True)[0]
+            else: new = type(x)(nested(y) for y in x) if type(x) in (tuple, list) else x
+            memo[id(x)] = x if len(new) == len(x) and all(a is b for a, b in zip(new, x)) else new
+        return memo[id(x)]
+
+    def plain(e, ty=None):  # nothing to run and nothing to check
+        if ty is not None: return (type(e[1]), ty) in ((int, "Int"), (float, "Float"), (bool, "Bool")) and e[0] in ("num", "bool") or (e[0], ty) in (("str", "Str"), ("unit", "Unit"))
+        return e[0] in ("num", "str", "bool", "unit", "lambda") or e[:2] == ("list", [])
+    def effect(st):  # a statement that does nothing, so that the translation keeps the branch or loop that it is in
+        return ("expr", ("unit", st[-1]), st[-1])
+
+    def named(e): return e[0] == "name" or e[0] == "call" and "." in e[1] and not e[2]  # a variable or a constructor without fields, also `module.Leaf`
+
+    def scope(stmts, seen):
+        """An assignment to an unknown variable is an error also where nothing needs it."""
+        seen = set(seen)
+        for st in stmts:
+            k = st[0]
+            if k in ("let", "var"): seen.add(st[1])
+            elif k in ("assign", "iassign") and st[1] not in seen: raise unknown_variable(st[1], st[-1])
+            elif k == "while": scope(st[4], seen)
+            elif k == "for": scope(st[5], seen | {st[1]})
+            elif k == "expr" and st[1][0] == "if": scope(st[1][2], seen); scope(st[1][3] or [], seen)
+            elif k == "expr" and st[1][0] == "match":
+                for arm in st[1][2]: scope(arm[2], seen | set(arm[1]))
+    scope(stmts, params)
+
+    def fails(stmts): return _has_fail(stmts) or calls_any(stmts, Translator.failing, Translator.failing_ext)
+
+    def block(stmts, live, loop, full, value, tail):
+        """`live`: what is read after the block; `loop`: what is read after `break` or `continue`; `value`: is the last expression the value of the
+        block? `tail`: does the function end where the block ends? Returns the statements and what is read from here on."""
+        out, read, given, failing = [], set(), set(), False  # of the statements in `out`: what they read and assign, and may one of them fail?
+        for n in range(len(stmts) - 1, -1, -1):
+            st = stmts[n]; k, ln, last = st[0], st[-1], n == len(stmts) - 1
+            if k in ("let", "var"):
+                _, name, ty, val, _ = st; val = nested(val); new = [(k, name, ty, val, ln)]
+                if not plain(val, ty) and not impure(val):
+                    own = calls_own(val, hidden)
+                    if name not in read | given:  # nothing needs the variable: any value will do
+                        if named(val) and ty is None: val = ("num", 0, ln); new = [(k, name, None, val, ln)]
+                        elif not (full and own): new = [("expr", ("typed", ty, val, ln), ln), (k, name, None, ("num", 0, ln), ln)]
+                    elif (name not in live or not full and failing) and not (own and (full or name in read)): new.insert(0, ("expr", ("typed", ty, val, ln), ln))
+                live = live - {name} | reads(val)
+            elif k == "assign":
+                _, name, val, _ = st; val = nested(val); new = [("assign", name, val, ln)]
+                if name not in live and not impure(val) and not (last and value and isinstance(val[1], Method)) and not (full and calls_own(val, hidden)):
+                    new = [("assign", name, ("name", name, ln), ln)]
+                    if plain(val, types.get(name)) or named(val) and types.get(name) is None: val = ("num", 0, ln)
+                    else: new.insert(0, ("expr", ("typedlike", name, val, ln), ln))
+                elif not (full or plain(val) or named(val) or impure(val) or calls_own(val, hidden)) and failing: new.insert(0, ("expr", ("typedlike", name, val, ln), ln))
+                live = live - {name} | reads(val)
+            elif k == "iassign":
+                _, name, idx, val, _ = st; idx, val = nested(idx), nested(val); new = [("iassign", name, idx, val, ln)]
+                if (name not in live or not full and failing) and not impure(idx) and not impure(val):
+                    tmp = f"elem_d{len(memo)}_{ln}_{n}x"  # the value comes before the index, as in expand_iassign
+                    new = [("let", tmp, None, val, ln), ("expr", ("call", Builtin("set"), [(None, ("name", name, ln)), (None, idx), (None, ("name", tmp, ln))], ln), ln),
+                           ("assign", name, ("name", name, ln), ln) if name not in live else ("iassign", name, idx, ("name", tmp, ln), ln)]
+                live = live | {name} | reads(idx) | reads(val)
+            elif k == "expr" and st[1][0] in ("if", "match"):
+                e, ends = st[1], tail and last; all_ = full and (ends or contains_exit([st], EXITS)); c = nested(e[1])
+                if e[0] == "if":
+                    a, la = block(e[2], live, loop, all_, value and last, ends); b, lb = block(e[3], live, loop, all_, value and last, ends) if e[3] is not None else (None, live)
+                    kept = _has_effects(a) or _has_effects(b or []); after = la | lb
+                else:
+                    arms = [(x, bs, *block(body, live, loop, all_, value and last, ends), l3) for x, bs, body, l3 in e[2]]
+                    kept = any(_has_effects(body) for _, _, body, _, _ in arms); after = set().union(*(l for _, _, _, l, _ in arms))
+                if not (all_ or kept or plain(c) or contains_exit([st], EXITS) or impure_block([st]) or set(assigned([st])) & live
+                        or value and last):  # nothing needs the statement, but its condition has to be evaluated
+                    if e[0] == "if": a = [effect(st), *a]
+                    else: arms = [(x, bs, [effect(st), *body], l, l3) for x, bs, body, l, l3 in arms]
+                new = [("expr", ("if", c, a, b, e[-1]) if e[0] == "if" else ("match", c, [(x, bs, body, l3) for x, bs, body, _, l3 in arms], e[-1]), ln)]
+                live = after | reads(c)
+            elif k in ("while", "for"):
+                at = 4 if k == "while" else 5; body = st[at]; inside = live | uses(st, set()) - declared(body, set())
+                p = next((i for i, x in enumerate(body) if x[0] not in ("let", "var", "assign", "iassign")), len(body))  # these are translated once, for all
+                then = block(body[p:], inside, inside, False, False, False)[0]
+                if not full and not _has_effects(then) and not contains_return(body) and not set(assigned([st])) & live: then = [effect(st), *then]
+                new = [tuple([nested(x) for x in body[:p]] + then if i == at else nested(y) for i, y in enumerate(st))]; live = inside
+            elif k == "return": new = [nested(st)]; live = reads(st)
+            elif k in ("break", "continue"): new = [st]; live = loop
+            else: new = [nested(st)]; live = live | reads(st)
+            out[:0] = new; uses(new, read); given |= set(assigned(new)); failing = failing or not full and fails(new)
+        return out, live
+    return block(stmts, set(), set(), True, value, True)[0]
+
+
+def typed(ty, val):
+    """A value with the type that the program declares for it. `axon.load_forms` takes the declaration out again and the checker compares (v0.105)."""
+    return val if ty is None else [S("%type"), ty, val]
 
 
 def pack(values):
@@ -883,6 +1037,8 @@ class Translator:
         if k == "str": return Str(e[1])
         if k == "bool": return e[1]
         if k == "unit": return S("unit")
+        if k == "typed": return self.declared(e[1], self.E(e[2], env), e[-1])
+        if k == "typedlike": return typed(env[e[1]].ty if e[1] in env else None, self.E(e[2], env))
         if k == "hole": return [S("??"), e[1] if e[1] is not None else S("_"), e[2]]
         if k == "name":
             if e[1] == "None" or (e[1] in Translator.ctors and e[1] not in env): return [S(e[1])]
@@ -985,6 +1141,16 @@ class Translator:
         if mode == "var" and want is not None: stmts = slice_for(stmts, want)
         return self.seq(stmts, 0, dict(env), mode, k, ret)
 
+    def declared(self, ty, v, ln):
+        """The value v of `let x: ty = v`."""
+        if ty is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(ty, list):
+            v = mark([S("nil"), ty[1]], ln)
+        if (ty is not None and isinstance(ty, list) and ty and ty[0] == "Fn" and isinstance(v, list)
+                and v and v[0] == "lambda" and len(v[1]) == len(ty[1])):
+            # ToDo P1-4 part 2: `let f: Fn(Int) -> Int = |x| ...` types the lambda's parameters
+            v = mark([v[0], [p if not isinstance(p, Sym) else [p, t] for p, t in zip(v[1], ty[1])], v[2]], ln)
+        return typed(ty, v)
+
     def seq(self, stmts, i, env, mode, k, ret):
         if i == len(stmts):
             return k(env) if k else S("unit")
@@ -993,23 +1159,17 @@ class Translator:
         nxt = lambda env2: self.seq(stmts, i + 1, env2, mode, k, ret)
         if kind in ("let", "var"):
             _, name, ty, val, _ = st
-            v = self.E(val, env)
-            if ty is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(ty, list):
-                v = mark([S("nil"), ty[1]], ln)
-            if (ty is not None and isinstance(ty, list) and ty and ty[0] == "Fn" and isinstance(v, list)
-                    and v and v[0] == "lambda" and len(v[1]) == len(ty[1])):
-                # ToDo P1-4 part 2: `let f: Fn(Int) -> Int = |x| ...` types the lambda's parameters
-                v = mark([v[0], [p if not isinstance(p, Sym) else [p, t] for p, t in zip(v[1], ty[1])], v[2]], ln)
+            v = self.declared(ty, self.E(val, env), ln)
             core, blk = self.declare(name, kind, ln, env)
             return mark(let(core, v, nxt({**env, name: V(core, kind, ty, blk)})), ln)
         if kind == "assign":
             _, name, val, _ = st
-            if name not in env: raise err(f"unknown variable '{name}'", ln, code="E_UNBOUND",
-                                          fix=f"declare it first: var {name} = ...")
+            if last and mode == "value" and isinstance(val[1], Method) and (ret is None or self.fn_ret != "Unit"): return self.E(val, env)
+            if name not in env: raise unknown_variable(name, ln)
             if env[name].kind != "var":
                 raise err(f"cannot assign to '{name}': it is not a var", ln, fix=f"declare it with: var {name} = ...")
             core = self.fresh(name)
-            return mark(let(core, self.E(val, env), nxt({**env, name: V(core, "var", env[name].ty, env[name].blk)})), ln)
+            return mark(let(core, typed(env[name].ty, self.E(val, env)), nxt({**env, name: V(core, "var", env[name].ty, env[name].blk)})), ln)
         if kind == "return":
             if ret is None or ret.ret is None: raise err("return is only allowed in a function body", ln)
             return ret.ret(self.E(st[1], env), env)
@@ -1130,15 +1290,15 @@ class Translator:
             s2 = body[j]
             later = body[j + 1:]
             if s2[0] == "assign" and s2[1] in lenv and prefix_len == len(body) and not impure(s2[2]) \
+                    and not calls_any(s2[2], Translator.failing, Translator.failing_ext) \
                     and not any(s2[1] in reads(x) or (x[0] == "assign" and x[1] == s2[1]) for x in later):
                 direct[s2[1]] = self.E(s2[2], wenv)  # last update, read by nothing after: the next value itself
+            elif s2[0] == "assign" and s2[1] not in wenv: pass  # this translation is for another variable, and slice_for left this one out (v0.105)
             elif s2[0] == "assign":
-                core = self.fresh(s2[1]); withs.append([S(core), self.E(s2[2], wenv)])
+                core = self.fresh(s2[1]); withs.append([S(core), typed(wenv[s2[1]].ty, self.E(s2[2], wenv))])
                 wenv[s2[1]] = V(core, "var", wenv[s2[1]].ty, wenv[s2[1]].blk)
             else:
-                v = self.E(s2[3], wenv)
-                if s2[2] is not None and isinstance(v, list) and v[:2] == [S("nil"), S("?")] and isinstance(s2[2], list):
-                    v = [S("nil"), s2[2][1]]
+                v = self.declared(s2[2], self.E(s2[3], wenv), s2[-1])
                 core, blk = self.declare(s2[1], s2[0], s2[-1], wenv)
                 withs.append([S(core), v]); wenv[s2[1]] = V(core, s2[0], s2[2], blk)
             j += 1
@@ -1213,6 +1373,7 @@ class Translator:
             item = ("index", L(coll), L(ctr), ln)
         else:
             pre = [("let", end, b), ("var", ctr, a)]
+            if a[0] not in ("num", "name") and b[0] not in ("num", "name"): pre.reverse()  # both may fail or have an effect: the start comes first (v0.105)
             item = L(ctr)
         DECL.setdefault(("let", var, ln), DECL.get(("for", var, ln)))
         prefix = [("let", var, None, item, ln), ("assign", ctr, ("bin", "+", L(ctr), ("num", 1, ln), ln), ln)]
@@ -1313,7 +1474,7 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             forms.append(mark(f, it[3]))
         elif it[0] == "test":
             tr = Translator()
-            e = tr.block(it[2], {}, "value", None, None)
+            e = tr.block(keep_unread(it[2]), {}, "value", None, None)
             if it[4]: e = [S("fails"), S(it[4]), e]  # ToDo R8: expected-failure test
             forms.append(mark([S("test"), S(it[1]), *([[S("replay"), Str(it[5])]] if it[5] else []), e], it[3]))
         else:
@@ -1337,6 +1498,6 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
             if cl["assumes"]: f.append([S("assumes")] + [Str(x) for x in cl["assumes"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])
-            f.append([S("body"), tr.block(body, env, "value", None, Exit(ret=lambda e, en: e))])
+            f.append([S("body"), tr.block(keep_unread(body, [p for p, _ in params], rett != "Unit"), env, "value", None, Exit(ret=lambda e, en: e))])
             forms.append(mark(f, ln))
     return [merge_type(n) for n in sorted(Translator.merges)] + forms

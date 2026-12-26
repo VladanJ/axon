@@ -508,7 +508,8 @@ def uses(name, e):
     if h == "lambda": return 2 if uses(name, e[2]) else 0  # a lambda body runs repeatedly
     if h == "with-resource": return uses(name, e[2]) + uses(name, e[3]) + uses(name, e[4])
     if h == "let":  # a let value is fully evaluated (borrows end) before its body may move the name
-        return (0 if borrow_only(name, e[2]) else uses(name, e[2])) + uses(name, e[3])
+        v, b = uses(name, e[2]), uses(name, e[3])
+        return b or min(v, 1) if borrow_only(name, e[2]) else v + b  # a borrow counts too: the name may have been moved before this let (v0.105)
     if h in ("forall", "exists"):
         return uses(name, e[1][1]) + uses(name, e[1][2]) + (2 if uses(name, e[2]) else 0)
     if h == "loop":
@@ -927,7 +928,7 @@ class RustGen:
         if h == "neg":
             (c, t) = E(e[1])
             if t == "U64": return f"({c}).wrapping_neg()", "U64"
-            return f"(-{c})", t
+            return f"(-({c}))" if c.startswith("-") else f"(-{c})", t
         if h == "last":
             xs, t = self.ref(e[1], env, mv, slice_ok=True)
             return f"ax_last({xs})", t[1]
@@ -1410,16 +1411,18 @@ class RustGen:
             _RN.update(loc)
             try:
                 err = self.test_err(e)
+                # v0.105: a call of a function that may fail ends in `?`, so it stands in a closure that returns the result
+                tried = code and f"(|| -> AxResult<_, {err}> {{ AxResult::Ok({self.emit(e, {}, set())[0]}) }})()"
                 if code == "fail":  # ToDo R8: a `fails fail` test asserts the function returned AxFail
                     out += ["    #[test]", f"    fn t_{ident(name)}() {{",
-                            f"        assert!({self.emit(e, {}, set())[0]}.is_err(), "
+                            f"        assert!({tried}.is_err(), "
                             + f"{rstr('axon test ' + name + ' failed')});",
                             "    }"]
                 elif code:  # ToDo R8: expected-failure -> should_panic on the code's message substring
                     out += ["    #[test]",
                             f"    #[should_panic(expected = {rstr(FAILS_RUST[code])})]",
                             f"    fn t_{ident(name)}() {{",
-                            f"        {self.emit(e, {}, set())[0]};",
+                            f"        let _ = {tried};",
                             "    }"]
                 else:
                     out += ["    #[test]", f"    fn t_{ident(name)}() -> AxResult<(), {err}> {{",

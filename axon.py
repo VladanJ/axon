@@ -1070,6 +1070,15 @@ def expand_wild(e, where, notes):
     return new
 
 
+def take_types(x, out):
+    """Take the declared types of variables, `(%type T VALUE)`, out of an expression: {(id of the node, index of the value): (node, T)}. They are no part of
+    the core language or of hashes; the checker compares them with the values (v0.105)."""
+    if not isinstance(x, list): return
+    for i, y in enumerate(x):
+        if isinstance(y, list) and len(y) == 3 and y[0] == "%type": out[(id(x), i)] = (x, y[1]); x[i] = y[2]
+        take_types(x[i], out)
+
+
 def load_forms(forms, surface=False, notes=()):
     fns, tests, externs, modname = {}, [], {}, "main"
     load_types(forms)
@@ -1123,6 +1132,8 @@ def load_forms(forms, surface=False, notes=()):
             raise AxError("E_FORM", f"unknown top-level form '{f[0]}'", p)
     m = Module(modname, fns, tests, {k: dict(v) for k, v in TYPES.items()}, externs)
     m.surface = surface
+    m.declared = {}
+    for x in [f.body for f in fns.values()] + [t[1] for t in tests]: take_types(x, m.declared)  # a core program may import surface modules
     m.notes = notes
     m.assumed = assumed
     m.traces = traces
@@ -1266,6 +1277,7 @@ def _re_expr0(e, fns_own, types_own, prefix, imports, pubmap, bound={}, ctors=()
         return [h, ps, rec(e[2], binds(lam_names(e)))]
     if h in ("nil", "??") and len(e) >= 2:
         return [h, _rt_type(e[1], types_own, prefix)] + e[2:]
+    if h == "%type": return [h, _rt_type(e[1], types_own, prefix), rec(e[2])]
     if h == "loop":
         out = [h]
         for c in e[1:]:
@@ -1668,6 +1680,9 @@ FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_DECREASES", 
 # the compiled Rust panic message (the interpreter compares the code itself, not the message)
 
 
+def mentions(t, part): return t == part or isinstance(t, tuple) and any(mentions(x, part) for x in t)
+
+
 def subst_flex(flex, t, seen=(), unresolved="?"):
     """ToDo R7: replace flexible inference variables by their recorded resolutions; an unresolved
     variable becomes `?` again (the Rust backend compiles it as `()`). A resolution may itself
@@ -1694,6 +1709,7 @@ class Checker:
 
     def __init__(self, mod):
         self.mod, self.errors, self.warnings, self.in_test = mod, [], list(getattr(mod, "notes", ())), False
+        self.inferred = {}  # v0.105: path -> the type as it was before earlier uses were looked up
         self.holes = {}  # v0.94: path -> (type, environment, number) of the holes of the current item
         self.cur_fail_type = None
         self.cur_fn = None
@@ -1703,6 +1719,7 @@ class Checker:
         # ToDo R7: flexible inference variables for `?`-carrying let bindings (Result<?, Int> ...).
         # The first use fixes each variable; a conflicting later use is E_TYPE with both locations.
         self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}
+        self.sorted = []
 
     def _flexify(self, t):
         """Replace every `?` in `t` with a fresh flexible variable owned by the current fn."""
@@ -1730,6 +1747,8 @@ class Checker:
                 i = a[1]
                 if self.flex.get(i) is None:
                     if b is not None and not is_soft(b):
+                        if mentions(self.known(b), a):  # v0.105
+                            raise AxError("E_TYPE", f"the type of this value would contain itself: it is used as {tstr(b)} where its own elements are expected", path)
                         self.flex[i] = b; self.flex_loc[i] = path
                         return b
                     return a
@@ -1791,13 +1810,30 @@ class Checker:
                        path, fix="both uses must agree on one type, or annotate the binding "
                                  "explicitly (e.g. `let r: Result<Int, Int> = ...`)")
 
+    def conflict(self, path, wanted, at):
+        """The error for a value at `path` whose type only an earlier use has shown (see `known`), if it is one: with both uses."""
+        t = self.inferred.get(path); i = t[1] if t and t[0] == "Flex" else None
+        while isinstance(self.flex.get(i), tuple) and self.flex[i][0] == "Flex" and self.flex[i][1] != i: i = self.flex[i][1]
+        return self._flex_conflict(i, wanted, at) if i in self.flex_loc else None
+
     def want(self, got, want, path, what):
         got, want = self._resolve_flex(got, want, path)  # ToDo R7: fix `?`-vars at their first use
         if join(got, want) is None:
-            raise AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
+            raise self.conflict(path, tstr(want), path) or AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path)
+
+    def as_declared(self, node, i, got, path, name):
+        """`let x: T = value`: the value must have the type T, and x has it (v0.105; the annotation used to be ignored). Returns the type of x."""
+        d = getattr(self.mod, "declared", {}).get((id(node), i))
+        if d is None or d[0] is not node: return got
+        want = parse_type(d[1], path, self.tparams)
+        try: self.want(got, want, path, f"the value of '{re.sub(r'__[0-9]+$', '', name)}'" if name != "it" else "a value that nothing reads")
+        except AxError as x: x.d.setdefault("fix", f"it is declared {tstr(want)}: convert the value or change the declaration"); raise
+        return want
 
     def elem(self, t, path, what):
         if t in ("Never", "?"): return t
+        before = self.inferred.get(path)
+        if before and before[0] == "List" and self.known(before) == t: return before[1]
         if isinstance(t, tuple) and t[0] == "Flex":
             # ToDo R16: a `?`-variable used as a list. Unresolved: this first use fixes it as a list
             # of a fresh variable; resolved to a non-list: a conflict naming both uses.
@@ -1811,7 +1847,7 @@ class Checker:
             if r == "Never": return r
             raise self._flex_conflict(i, f"a list ({what})", path)
         if isinstance(t, tuple) and t[0] == "List": return t[1]
-        raise AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
+        raise self.conflict(path, f"a list ({what})", path) or AxError("E_TYPE", f"{what}: expected a list, got {tstr(t)}", path)
 
     def _inst_fields(self, st, fields):
         """Instantiate a constructor's declared field types with the type arguments of the use
@@ -1821,6 +1857,20 @@ class Checker:
             return [(n, subst(sub, t)) for n, t in fields]
         return fields
 
+    def known(self, t, seen=()):
+        """t with everything that earlier uses have shown (v0.105): `xs[0] + "a"` after `xs.push("b")` adds strings, though `var xs = []` did not say so."""
+        if t[0] == "Flex": r = self.flex.get(t[1]); return t if r is None or t[1] in seen else self.known(r, seen + (t[1],)) if isinstance(r, tuple) else r
+        sub = lambda x: self.known(x, seen) if isinstance(x, tuple) else x
+        if t[0] in ("List", "Option"): return (t[0], sub(t[1]))
+        if t[0] == "Adt" and t[2]: return ("Adt", t[1], tuple(map(sub, t[2])))
+        if t[0] == "Fn": return ("Fn", tuple(map(sub, t[1])), sub(t[2]))
+        return t
+
+    def sortable(self, el, path):
+        """Lists of Int and Str have an order. An element type that is not known yet is checked again at the end of the function (v0.105)."""
+        t = subst_flex(self.flex, el, unresolved="?")
+        if t not in ("Int", "Str", "?", "Never"): raise AxError("E_TYPE", f"sort needs a list of Int or Str, got {tstr(('List', t))}", path)
+
     def seq(self, t, path, what):
         """Element type for operations that accept a list or a string (a string's elements are 1-char strings)."""
         if t == "Str": return "Str"
@@ -1829,6 +1879,10 @@ class Checker:
 
     def tc(self, e, env, path):
         t, ef = self._tc(e, env, path)
+        if isinstance(t, tuple):
+            before, t = t, self.known(t)
+            if before != t: self.inferred[path] = before
+        if isinstance(e, list) and e and e[0] in ("let", "do") and f"{path}/{len(e) - 1}" in self.inferred: self.inferred[path] = self.inferred[f"{path}/{len(e) - 1}"]
         if isinstance(t, tuple) and fn_nested(t):  # ToDo P1-4 part 2: not supported yet
             raise AxError("E_TYPE", f"function values cannot be stored in lists, options or data types "
                           f"yet (got {tstr(t)})", path, fix="pass the function as a parameter instead")
@@ -1989,6 +2043,7 @@ class Checker:
                 if wn in RESERVED or wn in env3:
                     raise AxError("E_SHADOW", f"'{wn}' is reserved or already bound", f"{path}/{wi}/{k}")
                 wt, we = self.tc(wx, env3, f"{path}/{wi}/{k}/1")
+                wt = self.as_declared(ws[k - 1], 1, wt, f"{path}/{wi}/{k}/1", wn)
                 env3[wn] = self.cur_lets[wn] = wt; effs = U(effs, we)
             ni, nexts = cl["next"]
             for k, (nx, (n, _, _, _)) in enumerate(zip(nexts, lvars), 1):
@@ -2002,7 +2057,7 @@ class Checker:
             ct, ce = sub(1); self.want(ct, "Bool", P(1), "if condition")
             (tt, te), (ft, fe) = sub(2), sub(3)
             t = self.meet(tt, ft, path)
-            if t is None: raise AxError("E_TYPE", f"if branches differ: {tstr(tt)} vs {tstr(ft)}", path)
+            if t is None: raise self.conflict(P(2), tstr(ft), path) or self.conflict(P(3), tstr(tt), path) or AxError("E_TYPE", f"if branches differ: {tstr(tt)} vs {tstr(ft)}", path)
             return t, U(ce, te, fe)
         if h == "let":
             arity(3)
@@ -2016,6 +2071,9 @@ class Checker:
                               fix="choose a fresh name")
             vt, ve = sub(2)
             vt = self._flexify(vt)  # ToDo R7: one flexible variable per `?`, fixed by the first use
+            vt = self.as_declared(e, 2, vt, P(2), e[1])
+            before = self.inferred.get(P(2))
+            if before and self.known(before) == vt: vt = before  # its variables still tell where the type comes from
             self.cur_lets[e[1]] = vt
             bt, be = sub(3, {**env, e[1]: vt})
             return bt, U(ve, be)
@@ -2024,6 +2082,7 @@ class Checker:
             t, effs = None, {}
             for i in range(1, len(e)):
                 t, ef = sub(i); effs = U(effs, ef)
+                self.as_declared(e, i, t, P(i), "it")
             return t, effs
         if h == "fail":
             arity(1); t, ef = sub(1)
@@ -2078,6 +2137,8 @@ class Checker:
         if h == "match":
             if len(args) < 2: raise AxError("E_FORM", "(match EXPR (case (Ctor binder...) BODY)...)", path)
             st, effs = sub(1)
+            before = self.inferred.get(P(1))
+            if before and before[0] != "Flex": st = before  # the variables of a case still tell where their types come from
             if self.holes: st = subst_flex(self.flex, st)
             if ctors_of(st) is None:
                 raise AxError("E_TYPE", f"match needs a value of a declared type or Option, got {tstr(st)}", P(1),
@@ -2388,7 +2449,7 @@ class Checker:
             return ("Bool" if h == "contains" else ("Option", "Int")), effs
         if h == "sort":
             arity(1); el = self.elem(ts[0], P(1), h)
-            if el not in ("Int", "Str", "?"): raise AxError("E_TYPE", f"sort needs a list of Int or Str, got {tstr(ts[0])}", P(1))
+            self.sorted.append((el, P(1))); self.sortable(el, P(1))
             return ts[0], effs
         if h == "reverse": arity(1); self.seq(ts[0], P(1), h); return ts[0], effs
         if h == "sum": return sig([("List", "Int")], "Int")
@@ -2424,6 +2485,7 @@ class Checker:
         self.compared = set()
         self.cur_fail_type = getattr(fn, "fail_type", None)
         self.flex, self.flex_loc, self.flex_n, self.cur_lets = {}, {}, 0, {}  # ToDo R7: per-fn
+        self.sorted = []
         self.holes = {}
         for pn, pt in list(fn.params) + [("result", fn.ret)]:  # ToDo P1-4 part 2
             if fn_nested(pt):
@@ -2432,6 +2494,7 @@ class Checker:
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
         t, effs = self.tc_expect(fn.body, env, f"{p}/body", fn.ret, "return value")
+        for el, at in self.sorted: self.sortable(el, at)
         # ToDo R7: the resolved types of `?`-carrying let bindings, for the Rust backend (which
         # re-derives types on its own). A variable no use resolved is unconstrained, so `()` is a
         # valid Rust type for it; `_` is not always inferable (R16: `Result<Rc<Vec<_>>, i64>`).
