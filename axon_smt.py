@@ -1107,6 +1107,14 @@ def _verify(smt, ctx, obls, ensures, timeout, assume=()):
     return "proved", None
 
 
+def _check(s):
+    """z3's plain engine raises an error where the usual one says `unknown`: a list that it would have to unfold further."""
+    try: return s.check()
+    except z3.Z3Exception as e:
+        if "max unfolding" in str(e): return z3.unknown
+        raise
+
+
 def _solve_refute(smt, conds, timeout):
     """Solve `conds` for a counterexample that *really* fails in the interpreter (ToDo P0-1.2):
     the model is replayed and, if the replay passes, the parameter assignment is blocked and the
@@ -1115,7 +1123,7 @@ def _solve_refute(smt, conds, timeout):
     r = s.check()
     if r == z3.unknown:  # v0.111: z3 4.9 gives up on `n > 5` with `n + 1` out of range; its other engine answers at once
         s = z3.SimpleSolver(); s.set("timeout", int(min(timeout, 1) * 1000)); s.add(*smt.assume, *conds)
-        r = s.check()
+        r = _check(s)
     if r == z3.unsat: return "proved", None
     if r == z3.unknown: return "unknown", None
     for _ in range(3):
@@ -1134,7 +1142,7 @@ def _solve_refute(smt, conds, timeout):
         if not block:
             return "unknown", "no replayable counterexample found"
         s.add(z3.Not(z3.And(*block)))
-        r = s.check()
+        r = _check(s)
         if r == z3.unsat: return "proved", None
         if r == z3.unknown: return "unknown", None
     # last resort: a *small* counterexample (minimize |params|) often replays when the solver's
