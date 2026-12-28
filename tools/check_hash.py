@@ -55,14 +55,16 @@ def job(path):
     calls = {f: {m for k, m in A.fn_refs(g) if k == "fn" and m in mod.fns} for f, g in mod.fns.items()}
     old = {f: A.Hasher(mod).h(f) for f in mod.fns}
     if {f: A.Hasher(mod).h(f) for f in reversed(list(mod.fns))} != old: bad.append({"case": f"{name}: the order of asking matters"})
+    inside = {t: set().union(*(types_in(ft) for fs in cs.values() for _, ft in fs)) if cs else set() for t, cs in A.TYPES.items()}
+    uses = {f: closure(types_in([t for _, t in g.params]) | types_in(g.ret), lambda t: inside[t]) for f, g in mod.fns.items()}  # at least what the signature reaches
+    # v0.109: a function that the invariants of a type call is part of the type, so of every function that takes or gives such values
+    rules = {t: closure({m for c in cs for x in A.INVS.get(c, []) for k, m in A.refs(x, set()) if k == "fn" and m in mod.fns}, lambda y: calls[y]) for t, cs in A.TYPES.items()}
     for f in rnd.sample(sorted(mod.fns), min(MOST, len(mod.fns))):
         g = mod.fns[f]; body = g.body
         g.body = [A.Sym("do"), [A.Sym("show"), 123456789], body]; hs = A.Hasher(mod)  # another program text, whatever its value
         new = {x: hs.h(x) for x in mod.fns}; g.body = body; n += 1
-        want = {x for x in mod.fns if f in closure([x], lambda y: calls[y])}; got = {x for x in mod.fns if new[x] != old[x]}
+        want = {x for x in mod.fns if any(y == f or any(f in rules[t] for t in uses[y]) for y in closure([x], lambda y: calls[y]))}; got = {x for x in mod.fns if new[x] != old[x]}
         if want != got: bad.append({"case": f"{name}: change of {f}", "missed": sorted(want - got)[:8], "changed without reason": sorted(got - want)[:8]})
-    inside = {t: set().union(*(types_in(ft) for fs in cs.values() for _, ft in fs)) if cs else set() for t, cs in A.TYPES.items()}
-    uses = {f: closure(types_in([t for _, t in g.params]) | types_in(g.ret), lambda t: inside[t]) for f, g in mod.fns.items()}  # at least what the signature reaches
     for t in rnd.sample(sorted(A.TYPES), min(MOST, len(A.TYPES))):
         cs = A.TYPES[t]; c = next(iter(cs))
         A.TYPES[t] = {**cs, c: [*cs[c], ("added__", "Int")]}; hs = A.Hasher(mod)
@@ -71,7 +73,7 @@ def job(path):
         if missed: bad.append({"case": f"{name}: change of the type {t}", "missed": missed[:8]})
     for f in rnd.sample(sorted(mod.fns), min(MOST, len(mod.fns))):
         g = mod.fns[f]; mine = set(words([*g.requires, *g.ensures, g.body]))
-        free = [x for x in sorted(mod.fns) if x != f and x not in mine and x not in dict(g.params)]
+        free = [x for x in sorted(mod.fns) if x != f and x not in mine and x not in dict(g.params) and ("fn", x) not in A.fn_refs(g)]
         if not g.params or not free: continue
         q, z = rnd.choice(g.params)[0], rnd.choice(free)
         if str(q) in mod.fns: continue

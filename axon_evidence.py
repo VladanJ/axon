@@ -48,7 +48,7 @@ def evidence(mod, names=(), full=False):
     level, detail = {}, {}
     for n in needed:
         f = mod.fns[n]
-        if n not in good or not (f.requires or f.ensures): continue
+        if n not in good or not (f.requires or f.ensures or A.makes_checked(f.body)): continue
         level[n], detail[n] = own_level(mod, f, proofs[n])
     for e in mod.externs:
         level[e], detail[e] = "assumed", {"reason": "foreign code"}

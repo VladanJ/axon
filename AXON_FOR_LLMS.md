@@ -30,6 +30,7 @@ import lists                        // loads lists.axs next to this file; call l
 type Shape = Circle(r: Int) | Rect(w: Int, h: Int)     // sum type
 type Point { x: Int, y: Int }                          // record (one constructor)
 type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)
+type Range { lo: Int, hi: Int } invariant lo <= hi     // checked wherever a Range is made
 
 pub fn area(s: Shape) -> Int        // pub: importable by other modules
 ensures result >= 0                 // clauses, one per line, before {
@@ -56,6 +57,9 @@ test area_rect: area(Rect(w: 2, h: 3)) == 6
 test outside fails E_REQUIRES: scale(5, 2000)
 test opt: match first_even([1, 4]) { Some(v) => v == 4, None => false }
 ```
+
+State a rule about data once, as `invariant EXPR` after a record or a constructor (over its fields; it may call pure functions, `invariant total == sum_of(items)`). A value
+that breaks it cannot exist: making one is `E_TYPE_INVARIANT`, random tests use valid values only, and `prove` may rely on it.
 
 Other clauses: `effects io` (print/files), `effects fail` / `effects fail T` (call `fail(...)`),
 `domain n in 0..100` (property-test range for an Int or List<Int> parameter), `doc "text"`.
@@ -157,7 +161,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
   that satisfy it. Unbounded recursion fails with `E_DEPTH` at 100,000 frames; self calls in tail
   position (`if n == 0 { acc } else { f(n - 1, acc + n) }`) run in constant stack.
 - `test name: expr` for examples, `test name fails CODE: expr` for expected errors (`E_OVERFLOW`,
-  `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_DECREASES`, `fail`).
+  `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_TYPE_INVARIANT`, `E_DECREASES`, `fail`).
 - `prove` handles Int/Bool/Str/List/U64/Float, tuples, records, sum types and `Option` (not with a Float inside, not recursive types), recursion with a structural decrease (`n - 1`,
   `xs.slice(1, xs.len())`), loops with `invariant`/`decreases`, and calls to proved functions. For a
   loop, write the invariant that makes the `ensures` follow.
@@ -179,6 +183,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
 | `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |
 | `E_ENSURES` | a postcondition failed | fix the body or the contract |
 | `E_OVERFLOW` | i64 overflow | bound the inputs with `requires`, or use U64 for wrapping |
+| `E_TYPE_INVARIANT` | a value would break the `invariant` of its type | compute the fields that it mentions together, in one constructor call, or refuse the input before; do not weaken the rule |
 | `E_INVARIANT` / `E_DECREASES` | a loop invariant broke / the measure did not decrease | fix `next` values, the invariant, or the measure |
 | `E_DEPTH` | recursion too deep or non-terminating | bound the input, make it a tail call, or use a loop |
 | `E_IMPORT` / `E_PRIVATE` / `E_IMPORT_CYCLE` | module problems | import it / mark it `pub` / break the cycle |

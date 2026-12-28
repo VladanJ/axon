@@ -163,6 +163,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `diff`: the smallest input on which old and new code differ, and contracts or tests that got weaker | Unnoticed behaviour changes; passing a check by weakening it |
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, tuples, records, sum types, recursion, loops) | Sampling instead of knowing a contract holds |
+| `invariant` on a type, checked wherever a value is made, used by the random tests and by `prove` | A change that breaks a rule which is written down somewhere else |
 | `evidence`: how each contract was established, and the weakest link it relies on | "OK" that means 300 random cases, or nothing |
 | `??` holes and `assume "..."`: unknowns that every report lists | Guesses that look like decisions |
 | Minimal counterexamples (shrunk) | Debugging from oversized failing inputs |

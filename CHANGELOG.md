@@ -4,6 +4,38 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.109: invariants of types
+
+A rule about data is written once, next to the data, and holds for every value:
+
+```rust
+type Cart { items: List<Item>, total: Int }
+  invariant total == sum_of(items)
+```
+
+Until now such a rule had to be repeated in the contract of every function, or stood in a comment that whoever changes another part of the program may never read. Now
+
+- every constructor call checks it, in the interpreter and in compiled Rust, and a violation is `E_TYPE_INVARIANT` where the value is made;
+- random tests and `diff` use valid values only: a field that follows from others is computed, the rest is searched for;
+- `prove` may rely on it for parameters, results and list elements, and has to show it for every value a function makes, also without a contract;
+- it is part of the type's hash. A function that it calls counts as part of the type, for `impact` and for what `verify` tests again;
+- `diff` lists changed invariants, and `--spec-gate` fails if one is removed or replaced.
+
+SPEC §3.2 has the details, `examples/invariants.axs` a cart, a booking and a search tree. No function of the v0.108 examples has another hash.
+
+**Also new in `prove`: calls with named arguments.** `check` recommends them, and `prove` answered "unsupported" to every function that used one.
+
+**How it is checked.** `tools/check_invariants.py` (new gate step): 87 checks, 103 with Rust. `prove_data_fuzz` now puts invariants on the types of every second program, and notices if the prover does not show them
+or takes a stronger rule for granted. `check_hash` found a mistake in a draft: after a change to a function that an invariant calls, the types kept their old hashes within one process.
+
+**The benchmark for it.** `maintenance/rules.py` turns both benchmark programs into versions that store what they used to compute (free units per product, the sum of an order, current prices in drafts), so eight of the old
+requests can now break a rule that they do not mention. The rules stand as comments, as invariants (Axon) or as a check after every command (Rust): that separates the feature from the language.
+**No model has run it yet**, so there is no evidence that invariants help models.
+
+**Limits.** An invariant is about one value; a step that changes two stored facts has to make them in one constructor call. Checking costs time: in the benchmark program all rules run on every command, and `test` takes about
+four times as long, mostly to find valid random states. Rust code that builds an enum variant directly, and values from `extern rust`, are not checked. An invariant over a recursive type is checked again at every level.
+`prove` does not read trees, so for the search tree above it proves nothing.
+
 ## v0.108: `prove` reads tuples, records, sum types and Option
 
 `prove` stopped at every function that takes or returns one of these ("unsupported return type"), so v0.107 made a kind of function popular that could not be proved. Now

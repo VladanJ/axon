@@ -162,6 +162,19 @@ def type_of(sort):
     return {z3.Z3_INT_SORT: "Int", z3.Z3_BOOL_SORT: "Bool", z3.Z3_BV_SORT: "U64", z3.Z3_FLOATING_POINT_SORT: "Float"}[sort.kind()]
 
 
+def positional(e, mod):
+    """The expression with the arguments of every call in the order of the parameters (v0.109). A call with named arguments, `P(x: 1, y: 2)`, which `check` asks for,
+    used to be "unsupported"."""
+    if not isinstance(e, list) or not e: return e
+    new = [positional(x, mod) for x in e]
+    if isinstance(e[0], A.Sym) and any(A.is_kw(x) for x in e[1:]):
+        cp = A.callee_params(mod, e[0])
+        if cp is not None:
+            try: return [e[0], *(x for x, _ in A.resolve_args(new, cp[0], "", str(e[0]), allow_positional=True))]
+            except A.AxError: return e
+    return e if all(a is b for a, b in zip(new, e)) else new
+
+
 def has_float(sort):
     """Can z3's `==` differ from Axon's? It compares parts of values bit by bit, so 0.0 and -0.0 in a list would differ."""
     def there(t): return t == "Float" or isinstance(t, tuple) and any(there(x) for x in (t[2] if t[0] == "Adt" else t[1:]))
@@ -207,6 +220,28 @@ class SMT:
             return f()
         finally:
             self.guard.pop()
+
+    def known(self, v, lengths=True):
+        """What holds for every value of its type: `bounds`, and the invariants of the types in it (v0.109). A value exists only because the invariant held
+        when it was made, so evaluating the invariant did not fail either."""
+        out = bounds(v, lengths)
+        if A.INVS: self.rules_of(v, [], out)
+        return out
+
+    def rules_of(self, v, when, out):
+        d = data_of(v)
+        for c, fs in d.ctors if d else []:
+            parts = d.fields(c, v); here = when if len(d.ctors) == 1 else [*when, d.is_(c, v)]
+            for x in parts: self.rules_of(x, here, out)
+            for r in A.INVS.get(c, ()):
+                state = self.env, self.guard, self.unsupported, self.untyped; n, k = len(self.obl), len(self.call_assume)
+                self.env, self.guard = {f: x for (f, _), x in zip(fs, parts)}, []
+                try: rz = self.bool(r)
+                finally: self.env, self.guard, self.unsupported, self.untyped = state
+                held = [o["cond"] for o in self.obl[n:]]; del self.obl[n:]
+                if rz is None: del self.call_assume[k:]; continue  # not understood: nothing is assumed
+                facts = self.call_assume[k:]; del self.call_assume[k:]
+                out += [z3.Implies(z3.And(*here), z3.And(*held, rz)), *(z3.Implies(z3.And(*here), f) for f in facts)]
 
     def fresh(self, sort, tag):
         self.names += 1
@@ -276,6 +311,19 @@ class SMT:
         return out if all(v is not None for v in out) else None
 
     def construct(self, h, args, want):
+        """A constructor call; its invariant is an obligation, like the `requires` of a function (v0.109)."""
+        v = self.construct_(h, args, want)
+        if v is None or h not in A.INVS: return v
+        saved = self.env; self.env = {f: x for (f, _), x in zip(A.TYPES[A.CTORS[h]][h], v.children())}
+        try:
+            for r in A.INVS[h]:
+                rz = self.bool(r)
+                if rz is None: self.unsupported = self.unsupported or f"unsupported invariant of {h}"; return None
+                self.obligation(rz, f"{h}: invariant of its type")
+        finally: self.env = saved
+        return v
+
+    def construct_(self, h, args, want):
         """A constructor call. The type arguments come from where the value goes (`want`), or else from the values of the fields."""
         d = SORTS.get(str(want)) if want is not None and want.kind() == z3.Z3_DATATYPE_SORT else None
         if d is None or h not in d.make: d = None
@@ -304,7 +352,7 @@ class SMT:
 
     def bare(self, e):
         """Is it a constructor call whose type its place has to tell, such as `None` or `Two(1, None)`? Its other parts have been translated then."""
-        if not isinstance(e, list) or not e or not (e[0] in ("Some", "None") or str(e[0]) in A.CTORS): return False
+        if not isinstance(e, list) or not e or not (e[0] in ("Some", "None") or str(e[0]) in A.CTORS) or str(e[0]) in A.INVS: return False
         for x in e[1:]:
             self.untyped = False
             if self.val(x) is None and not (self.untyped and self.bare(x)): return False
@@ -344,7 +392,7 @@ class SMT:
         # Int parameters are i64 values by construction (every Int is 64-bit in both backends).
         self.assume += [z3.And(I64_LO <= self.env[n], self.env[n] <= I64_HI)
                         for n, t in self.fn.params if self.sort(t) == z3.IntSort()]
-        self.assume += [b for n, _ in self.fn.params if data_of(self.env[n]) for b in bounds(self.env[n])]  # v0.108
+        self.assume += [b for n, _ in self.fn.params if data_of(self.env[n]) for b in self.known(self.env[n])]  # v0.108
         # Float inputs must be non-NaN — not as an assumption but as *obligations* (ToDo P0-2):
         # IEEE NaN breaks `==`-reflexivity, so a contract without a non-NaN precondition is refuted
         # by the interpreter on NaN, and `proved` must say so. The provers add these obligations.
@@ -421,6 +469,7 @@ class SMT:
         if isinstance(e, A.Str): return z3.StringVal(str(e))
         if isinstance(e, A.Sym): return self.env.get(str(e))
         if not isinstance(e, list) or not e: return None
+        if any(A.is_kw(x) for x in e[1:]): e = positional(e, self.mod)
         h = e[0]
         if h == "if" and len(e) == 4:
             c = self.bool(e[1])
@@ -518,7 +567,7 @@ class SMT:
             a = self.val(e[1]); i = self.val(e[2])
             if a is None or i is None: return None
             self.obligation(z3.And(0 <= i, i < z3.Length(a)), "get(xs, i): 0 <= i < len(xs)")
-            facts = bounds(a[i], lengths=False)  # v0.108: elements are values of their type, so an Int has 64 bits
+            facts = self.known(a[i], lengths=False)  # v0.108: elements are values of their type, so an Int has 64 bits
             if facts: self.call_assume.append(z3.Implies(z3.And(*self.guard, 0 <= i, i < z3.Length(a)), z3.And(*facts)))
             return a[i]
         if h == "pop" and len(e) == 2:
@@ -611,7 +660,9 @@ class SMT:
             self.unsupported = f"unsupported callee requires of {h}"
             return None
         r = self.fresh(ret_s, f"call.{h}")
-        facts = bounds(r, lengths=False)
+        facts = self.known(r, lengths=False)
+        if A.INVS:  # v0.109: equal arguments give equal results, so what an invariant says about f(x) can be used where the code calls f(x)
+            facts.append(r == z3.Function(f"$fn.{h}", *(x.sort() for x in avs), ret_s)(*avs) if avs else z3.BoolVal(True))
         if callee.ensures:
             saved = dict(self.env)
             for (n, _), v in zip(callee.params, avs):
@@ -684,7 +735,7 @@ class SMT:
             reqs.append(rz)
             self.obligation(rz, f"recursive call {fn.name}: requires")
         ih = self.fresh(self.sort(fn.ret), "ih")  # v0.108: any result type, not only Int
-        facts = bounds(ih, lengths=False)
+        facts = self.known(ih, lengths=False)
         saved = self.env.get("result"); self.env["result"] = ih
         try:
             for en in fn.ensures:
@@ -888,6 +939,7 @@ FIX_HINTS = [
     ("divisor", "add `requires d != 0` to every path that reaches this division"),
     ("get", "add `requires i >= 0 && i < xs.len()` (or the domain) to reach this indexing"),
     ("index", "add `requires i >= 0 && i < xs.len()` (or the domain) to reach this indexing"),
+    ("invariant of its type", "add a `requires` that makes the invariant hold, or compute the fields that it mentions together"),
     ("overflow", "add Int bounds to the requires/domain so the arithmetic cannot overflow"),
     ("relies on unproved", "prove the callee first (its contract is what the caller may assume)"),
     ("loop invariant", "add an `invariant` clause that describes the loop's accumulated state"),
@@ -923,6 +975,7 @@ def _replay_fails(fn, mod, cex):
         if v is None:
             return False, None  # cannot replay -> do not claim "refuted"
         args.append(v)
+    if not all(A.valid(mod, v) for v in args): return False, None  # v0.109: no program can make this value
     old = signal.signal(signal.SIGALRM, A._alarm)
     try:
         A.arm(2.0)  # a huge counterexample must not hang the replay
@@ -1075,6 +1128,7 @@ def z3_prove(fn, mod, timeout=5, proved=None):
         _scan_strs(src, lits)
         if any(ord(ch) >= 0x20000 for s in lits for ch in s):
             return "unknown", "string literal above the SMT-LIB character range (code point >= 0x20000)"
+    fn = A.Fn(**{**fn.__dict__, "body": positional(fn.body, mod), "requires": [positional(x, mod) for x in fn.requires], "ensures": [positional(x, mod) for x in fn.ensures]})
     smt = SMT(fn, mod)
     smt.proved = set(proved or ())
     ret = A.subst(smt.inst, fn.ret)
@@ -1276,7 +1330,7 @@ def _z3_loop(fn, mod, smt, timeout, lets, node, ctx, assume=()):
     # ---- arbitrary iteration state V (fresh consts: "for all states") ----
     vc = {n: smt.fresh(iv.sort(), "lv") for n, iv in inits.items()}
     # loop variables are i64 values in the interpreter; bound the arbitrary state the same way
-    vb = [b for v in vc.values() for b in bounds(v, lengths=False)]
+    vb = [b for v in vc.values() for b in smt.known(v, lengths=False)]
     saved1 = set_vars(vc)
     obl1 = len(smt.obl)
     as1 = len(smt.call_assume)

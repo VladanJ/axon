@@ -181,14 +181,14 @@ def script(rng, task):
     return out + [f"show {o}" for o in IDS + (["o4", "o5"] if more else [])] + [f"stock {s}" for s in SKUS + (["cup", "ink", "ale"] if more else [])] + ["report sales", "report stock"]
 
 
-def cases(task, n_change=40, n_keep=20, seed=1):
-    """[{kind, script, expected}]: fixed by the seed."""
+def cases(task, n_change=40, n_keep=20, seed=1, always=()):
+    """[{kind, script, expected}]: fixed by the seed. `always`: flags of the reference for the program as it is (see rules.py)."""
     rng, got = random.Random(f"{seed}:{task}"), {"change": [], "keep": []}
     want = {"change": n_change, "keep": 0 if task == "any-case" else n_keep}  # there, every output changes
     for i in range(20000):
         kind_wanted = "keep" if len(got["change"]) >= n_change else "change"
         s = script(rng, task if kind_wanted == "change" or i % 2 else "hard" if task in HARD else "")
-        old, new = R.run(s), R.run(s, {task})
+        old, new = R.run(s, {*always}), R.run(s, {*always, task})
         kind = "keep" if old == new else "change"
         if len(got[kind]) < want[kind]: got[kind].append({"kind": kind, "script": s, "expected": new})
         if all(len(got[k]) == want[k] for k in want): return got["change"] + got["keep"]

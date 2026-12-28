@@ -201,6 +201,7 @@ class Parser:
         self.t, self.p, self.stack, self.nblk = lex(src), 0, [0], 0
         self.margin = {i for i, x in enumerate(src.split("\n"), 1) if ITEM_START.match(x)}  # v0.106: lines where an item starts at the left margin
         self.before = 0  # number of errors before the current item
+        self.bar = None  # v0.109: the token `|` that ends the invariant of a constructor, so it is no operator
         self.muts = None  # v0.107: the variables with `mut` in the pattern of a `let`
         self.imported = set()  # ToDo R6: module names imported so far (nullary qualified ctors)
         self.hoisted, self.noted, self.impls = [], set(), 0  # v0.106: functions declared in functions; notes given; open `impl` blocks
@@ -221,10 +222,28 @@ class Parser:
                 if self.t[j][0] != "ID": break
                 self.ctors.add(self.t[j][1]); j += 1; depth = 0
                 while self.t[j][0] != "EOF" and (depth or self.t[j][1] == "("): depth += {"(": 1, ")": -1}.get(self.t[j][1], 0) if self.t[j][0] == "OP" else 0; j += 1
+                while self.t[j][1] == "invariant" or self.t[j][0] == "NL" and self.t[j + 1][1] == "invariant": j = self.rule_end(j + 1)  # v0.109
                 while self.t[j][0] == "NL" and self.t[j + 1][1] == "|": j += 1
         CAPITALS.clear()
         self.nmatch = 0  # v0.106: values that a `match` looks at, so far
         self.assumes, self.nholes = [], 0  # v0.94: `assume "..."` of the current item; holes so far
+
+    def rule_end(self, j):
+        """The index of the token that ends the invariant of a type which contains the token j: `|` before the next constructor, or the end of the line (v0.109)."""
+        depth = 0
+        while self.t[j][0] != "EOF" and (depth > 0 or self.t[j][0] != "NL" and self.t[j][1] != "|"):
+            if self.t[j][0] == "OP": depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(self.t[j][1], 0)
+            j += 1
+        return j
+
+    def rules(self, ctor):
+        """`invariant EXPR`, any number of times, after a record or a constructor (v0.109): [(constructor, expression, line)]."""
+        out = []
+        while self.at("invariant") or self.peek()[0] == "NL" and self.at("invariant", 1):
+            self.nl(); ln = self.line(); self.eat("invariant"); self.bar = self.rule_end(self.p)
+            out.append((ctor, self.expr(), ln)); self.bar = None
+        if self.peek()[:2] == ("ID", "where"): raise err("a rule about the values of a type is called `invariant`", self.line(), fix="write `invariant` instead of `where`")
+        return out
 
     def open_scope(self):
         self.nblk += 1
@@ -440,13 +459,13 @@ class Parser:
             self.eat("{"); self.nl()
             fields = self.fields("}")
             self.eat("}")
-            return ("type", name, [(name, fields)], ln, tparams)
+            return ("type", name, [(name, fields)], ln, tparams, self.rules(name))
         self.eat("=")
         if self.at("{"):  # v0.106: type P = { a: Int }
             self.habit(ln, "`type P = { ... }` was read as `type P { ... }`", f"write `type {name} {{ ... }}`")
             self.eat("{"); self.nl(); fields = self.fields("}"); self.eat("}")
-            return ("type", name, [(name, fields)], ln, tparams)
-        ctors = []
+            return ("type", name, [(name, fields)], ln, tparams, self.rules(name))
+        ctors, rules = [], []
         if self.at("|"): self.eat()
         while True:
             self.nl()
@@ -455,16 +474,17 @@ class Parser:
             c = self.eat(kind="ID")[1]; self.capital("constructor", c, cln)
             fields = []
             if self.at("("): self.eat("("); fields = self.fields(")"); self.eat(")")
-            ctors.append((c, fields))
+            ctors.append((c, fields)); rules += self.rules(c)
             if self.peek()[0] == "NL" and self.at("|", 1): self.p += 1  # v0.106: `| B` on the next line
             if not self.at("|"): break
             self.eat("|")
-        return ("type", name, ctors, ln, tparams)
+        return ("type", name, ctors, ln, tparams, rules)
 
     def fields(self, close):
         out = []
         while not self.at(close):
             if self.peek()[:2] == ("ID", "pub") and self.peek(1)[0] == "ID": self.eat()
+            if self.at("invariant"): raise err("an invariant stands after the fields", self.line(), fix="close the fields first: `type P { a: Int, b: Int } invariant a <= b`")
             n = self.eat(kind="ID")
             if not self.at(":") and close == ")": raise err("a field needs a name", n[2], fix=f"write `value: {n[1]}`")
             self.eat(":"); out.append((n[1], self.typ()))
@@ -736,7 +756,7 @@ class Parser:
     def binary(self, lvl):
         if lvl == len(self.PREC): return self.unary()
         lhs = self.binary(lvl + 1)
-        while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl] or lvl < 2 and self.peek()[:2] == ("ID", ("or", "and")[lvl]):
+        while self.peek()[0] == "OP" and self.peek()[1] in self.PREC[lvl] and self.p != self.bar or lvl < 2 and self.peek()[:2] == ("ID", ("or", "and")[lvl]):
             word = self.peek()[0] == "ID"
             op, ln = self.eat()[1], self.line()
             if word: self.habit(ln, f"`{op}` was read as `{self.PREC[lvl][0]}`", f"write `{self.PREC[lvl][0]}`"); op = self.PREC[lvl][0]
@@ -2356,6 +2376,9 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
             if len(it) > 4 and it[4]:  # v0.66: type Tree<T> = ...
                 f.append([S("type-params")] + [S(tp) for tp in it[4]])
             f += [[S(c)] + [[S(fn), t] for fn, t in fs] for c, fs in it[2]]
+            for c, x, ln in it[5] if len(it) > 5 else ():  # v0.109: (invariant CTOR EXPR)
+                env = {p: V(p, "param", t, 0) for p, t in dict(it[2])[c]}
+                f.append(mark([S("invariant"), S(c), Translator(fn_ret="Bool", inner=False).E(x, env)], ln))
             forms.append(mark(f, it[3]))
         elif it[0] == "test":
             e = small_enough(lambda tr: tr.block(keep_unread(join_exits(leave_early(it[2], tr), "Unit")), {}, "value", None, None))

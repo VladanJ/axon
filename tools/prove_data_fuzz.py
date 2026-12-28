@@ -24,6 +24,8 @@ type Q { p: P, ok: Bool, tag: Str }
 type Sh = Dot | Bar(n: Int) | Box(a: Int, b: Int)
 type W<T> = Nil | One(v: T) | Two(l: T, r: Option<T>)
 """
+RULES = [("y: Int }\ntype Q", "y: Int } invariant x <= y\ntype Q"), ("Bar(n: Int)", "Bar(n: Int) invariant n >= 0"), ("Box(a: Int, b: Int)", "Box(a: Int, b: Int) invariant a != b"),
+         ("tag: Str }", "tag: Str } invariant p.x > 0 || ok")]  # v0.109: every second program has invariants
 CTORS = {"P": [("P", ["Int", "Int"])], "Q": [("Q", ["P", "Bool", "Str"])], "Sh": [("Dot", []), ("Bar", ["Int"]), ("Box", ["Int", "Int"])],
          "W<Int>": [("Nil", []), ("One", ["Int"]), ("Two", ["Int", "Option<Int>"])], "W<P>": [("Nil", []), ("One", ["P"]), ("Two", ["P", "Option<P>"])],
          "Option<Int>": [("Some", ["Int"]), ("None", [])], "Option<P>": [("Some", ["P"]), ("None", [])], "Option<(Int, Int)>": [("Some", ["(Int, Int)"]), ("None", [])],
@@ -35,7 +37,7 @@ DATA = list(CTORS) + list(TUPLES) + list(LISTS)
 
 
 class Gen:
-    def __init__(self, r): self.r, self.n, self.helper = r, 0, None
+    def __init__(self, r): self.r, self.n, self.helper, self.rules = r, 0, None, False
 
     def new(self): self.n += 1; return f"v{self.n}"
 
@@ -69,6 +71,10 @@ class Gen:
             if k < 0.85: return f"!({self.ex('Bool', env, d + 1)})"
             return f"({self.ex('Bool', env, d + 1)} {r.choice(['&&', '||'])} {self.ex('Bool', env, d + 1)})"
         if t == "Str": return r.choice(['""', '"a"', '"b c"', '"(d"'])
+        if self.rules and t in ("P", "Sh") and d < 4 and r.random() < 0.75:  # mostly values that keep the rules, some for reasons that the solver has to see
+            a, b = self.ex("Int", env, d + 1), self.ex("Int", env, d + 1); k = r.random()
+            if t == "P": return f"P({a}, {a})" if k < 0.2 else f"if {a} <= {b} {{ P({a}, {b}) }} else {{ P({b}, {a}) }}" if k < 0.8 else f"P({a}, {a} + {r.randint(0, 3)})"
+            return "Dot" if k < 0.2 else f"if {a} >= 0 {{ Bar({a}) }} else {{ Dot }}" if k < 0.5 else f"Bar({r.randint(0, 5)})" if k < 0.7 else f"if {a} == {b} {{ Dot }} else {{ Box({a}, {b}) }}"
         if t in CTORS:
             c, fs = r.choice(CTORS[t]) if d < 4 else min(CTORS[t], key=lambda x: len(x[1])); return c + (f"({', '.join(self.ex(f, env, d + 1) for f in fs)})" if fs else "")
         if t in TUPLES: return f"({', '.join(self.ex(x, env, d + 1) for x in TUPLES[t])})"
@@ -142,7 +148,9 @@ class Gen:
 
 
 def program(seed):
-    g = Gen(random.Random(seed)); src, helper = TYPES, None
+    g = Gen(random.Random(seed)); src, helper = TYPES, None; g.rules = seed % 2 == 1
+    if g.rules:
+        for a, b in RULES: assert a in src; src = src.replace(a, b)
     if g.r.random() < 0.4: h, ps, t, lim = g.fn("g"); src += h; helper = ("g", ps, t, lim)
     g.helper = helper; f, ps, _, _ = g.fn("f", helper); return src + f, ps
 
@@ -163,6 +171,11 @@ def unguarded(self, h, e, f=S.SMT.call_val):
     return v
 
 
+def strict(self, v, when, out, f=S.SMT.rules_of):
+    f(self, v, when, out); d = S.data_of(v)
+    if d is not None and d.t[1:2] == ("P",): x, y = d.fields("P", v); out.append(x < y)
+
+
 SABOTAGE = {  # name -> what to break
     "assume_unguarded": lambda: setattr(S.SMT, "call_val", unguarded),  # the bug of v0.75: what a helper promises was taken for true where it is not called
     "no_guard_obligations": lambda: setattr(S.SMT, "obligation", lambda self, cond, what, o=S.SMT.obligation: o(self, S.z3.BoolVal(True), what)),
@@ -170,6 +183,8 @@ SABOTAGE = {  # name -> what to break
     "tests": lambda: setattr(S.Data, "is_", lambda self, c, v, f=S.Data.is_: S.z3.BoolVal(True) if c == self.ctors[0][0] else f(self, c, v)),
     "fields": lambda: setattr(S.Data, "fields", lambda self, c, v, f=S.Data.fields: (lambda xs: xs[::-1] if len({x.sort() for x in xs}) == 1 else xs)(f(self, c, v))),
     "bounds": lambda: setattr(S, "bounds", lambda v, lengths=True, b=S.bounds: [*b(v, lengths), *([v >= 0] if S.z3.is_int(v) else [])]),
+    "rules_not_shown": lambda: setattr(S.SMT, "construct", S.SMT.construct_),  # v0.109: a value that breaks its invariant
+    "rules_too_strong": lambda: setattr(S.SMT, "rules_of", strict),  # `x < y` taken for granted where the invariant is `x <= y`
     "callee": lambda: setattr(S.SMT, "bool", lambda self, e, b=S.SMT.bool: S.z3.BoolVal(True) if e == A.Sym("result") else b(self, e)),
 }
 
@@ -203,7 +218,9 @@ def job(a):
         fn = m.fns[name]; types = ps if name == "f" else [(n, A.tstr(t)) for n, t in fn.params]; held = 0
         if name != "f": continue
         for _ in range(samples):
-            args = [small(t, r) for _, t in types]; it = A.Interp(m); env = dict(zip([n for n, _ in fn.params], args))
+            args = [small(t, r) for _, t in types]
+            if not all(A.valid(m, x) for x in args): continue
+            it = A.Interp(m); env = dict(zip([n for n, _ in fn.params], args))
             try:
                 if not all(it.ev(q, env, "") for q in fn.requires): continue
             except A.AxError: continue

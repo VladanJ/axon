@@ -134,6 +134,8 @@ class App:
 
     def do_price(self, sku, price):
         self.product(sku)["price"] = cents(price)
+        if "stored" in self.on:  # rules.py: the lines of a draft are kept up to date, which shows once the draft is cancelled
+            for l in (l for o in self.orders.values() if o["state"] == "draft" for l in o["lines"] if l[0] == sku): l[2] = cents(price)
         return f"price {sku} {money(cents(price))}"
 
     def do_location(self, loc):
