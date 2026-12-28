@@ -405,6 +405,7 @@ def main(argv):
                       ("mistakes", ["tools/check_mistakes.py"] + ([] if a.quick else ["--n", "60"])),  # v0.106: a mistake gets one answer that helps
                       ("programs_rust", ["tools/check_programs.py", "--rust", "--n", "15" if a.quick else "60"]),
                       # v0.108: what the prover says about tuples, records, sum types and Option, against runs on concrete inputs
+                      ("measures", ["tools/check_measures.py"]),  # v0.110: the inferred measures of loops
                       ("invariants", ["tools/check_invariants.py"] + ([] if a.quick else ["--cargo"])),  # v0.109: invariants of types
                       ("prove_data_fuzz", ["tools/prove_data_fuzz.py", "--count", "3000" if a.quick else "15000"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:

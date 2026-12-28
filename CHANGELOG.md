@@ -4,6 +4,27 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.110: correct loops are no longer refused or stopped by a measure that nobody wrote
+
+```rust
+while i < a.len() && j < b.len() {          // merging two sorted lists
+    if a[i] <= b[j] { out.push(a[i]); i += 1 } else { out.push(b[j]); j += 1 }
+}
+```
+
+This loop stopped with `E_DECREASES`: only the first comparison counted, and `i` does not grow in every iteration. The same happened to a breadth-first search, to trial division and to Collatz. Now the distances of all comparisons
+are added up, and there is no measure (`W_TERMINATION_UNCHECKED`) where the body shows that a guess cannot work. SPEC §4 has the rule.
+
+**`while y < 3.0` was refused.** So was every loop whose first comparison is about `Float`, `U64` or `Str`, with a type error about a `-` that nobody wrote. The checker, which knows the types, now decides which distances count.
+
+**How it was found.** By translating Python functions, which are known to end, into Axon. Of 1,200 such functions with a `while`, v0.109 stopped 51 with `E_DECREASES` and v0.110 stops 14; loops whose end is not checked went from 114
+to 97 functions. The 14 need a `decreases`, or a condition that says more.
+
+**What must not get worse.** An endless loop still has to fail at once. A first draft gave up its guess more easily, and a forgotten `i += 1` then ran for 10 seconds instead of naming the line, while the random tests passed.
+`tools/check_measures.py` (new gate step) has 22 loops that end and 9 that do not; v0.109 misjudges 14 of them. The random programs of `check_programs` found two more mistakes in drafts: `i < n && s < t` was refused for two texts, and in `i >= 0 && i < n` the two distances cancelled each other.
+
+No function of the examples or of the benchmark programs has another hash. Programs whose loops had a wrong guess do, because the measure is part of the function.
+
 ## v0.109: invariants of types
 
 A rule about data is written once, next to the data, and holds for every value:

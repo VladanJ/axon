@@ -258,6 +258,8 @@ Each iteration: (1) check every invariant; on failure `E_INVARIANT`. (2) If `unt
 
 Because of rule (3), a non-terminating loop is caught at the first iteration that fails to make progress.
 
+**The inferred measure.** A surface `while` without `decreases` gets one from the comparisons that its condition joins with `&&`: `a < b` gives `b - a`, `a <= b` gives `b - a + 1`, and several are added up (v0.110), leaving out those whose variables the body never assigns and, if others remain, those that read an element (`xs[j] > x`). There is none, `_`, if the body plainly works both ways, towards the end and away from it (`q.push(x)` while `q` is emptied, `n = 3 * n + 1`), or if some way through the body stands still while a variable changes that decides which way is taken (`if n % d == 0 { n = n / d } else { d += 1 }`). A loop that only stands still or only runs away keeps its measure, so that `E_DECREASES` names it. If a variable is bounded on both sides (`i >= 0 && i < n`), only the bound that it moves to counts, and there is no measure if its step is a variable (`i += d`). Only distances between `Int`s count: `while y < 3.0` has no measure (until v0.109 it was refused with `E_TYPE`). The guess decides only what is checked, never what a program computes.
+
 **Loops without a measure (v0.94).** `(decreases _)`, which is also what a surface `while` means when no measure is given and none can be inferred, skips rule (3). `check` reports `W_TERMINATION_UNCHECKED`; `prove` never reports a contract as proved if the function can reach such a loop; a unit test that can reach one is stopped after 10 s with `E_TIMEOUT`.
 
 ### 4.2 Named arguments
