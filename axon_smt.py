@@ -1113,6 +1113,9 @@ def _solve_refute(smt, conds, timeout):
     solver asked again, so a "refuted" always carries a real counterexample."""
     s = z3.Solver(); s.set("timeout", int(timeout * 1000)); s.add(*smt.assume, *conds)
     r = s.check()
+    if r == z3.unknown:  # v0.111: z3 4.9 gives up on `n > 5` with `n + 1` out of range; its other engine answers at once
+        s = z3.SimpleSolver(); s.set("timeout", int(min(timeout, 1) * 1000)); s.add(*smt.assume, *conds)
+        r = s.check()
     if r == z3.unsat: return "proved", None
     if r == z3.unknown: return "unknown", None
     for _ in range(3):

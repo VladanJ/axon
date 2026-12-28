@@ -63,6 +63,8 @@ concrete inputs. No false proof in 28,000 functions, and five sabotages of the p
 
 **An old mistake found on the way.** A declared type named like the type parameters of the builtin tuples (`T0`) made a program with tuples fail with `E_FORM`.
 
+**z3 4.9.** Its usual engine runs out of time on simple questions (`n > 5`: can `n + 1` be too large?), and `prove` gave up. It now asks z3's other engine for a second before it gives up, with every version of z3.
+
 No function of the examples or of the benchmark programs has another hash.
 
 **Limits.** A function has one type of failure. `prove` does not read functions that may fail and have a loop or call themselves; those are tested. `fails if` says when, not with which value. In Rust, `try` builds the value it matches on.
