@@ -55,7 +55,7 @@ Until now a signature said that a function may fail and with which type, but not
 SPEC §5.0 has the rules, `examples/failures.axs` a bank account. **Where it comes from:** Blood puts the types of errors into signatures and makes callers write `?` or `catch`. Axon had the types;
 the exact condition is Axon's own addition. INFLUENCES.md has more.
 
-**How it is checked.** `tools/check_failures.py` (new gate step): 128 checks, 151 with Rust. `tools/prove_fail_fuzz.py` (new gate step): random functions that fail, call and handle each other; what `prove` calls proved is run on
+**How it is checked.** `tools/check_failures.py` (new gate step): 129 checks, 152 with Rust. `tools/prove_fail_fuzz.py` (new gate step): random functions that fail, call and handle each other; what `prove` calls proved is run on
 concrete inputs. No false proof in 28,000 functions, and five sabotages of the prover are noticed. Two of them were not at first: the generator made too few callers that depend on the condition of a callee. `check_programs` has `try` in its random programs.
 
 **An incompatible change: `trim()`** removes tabs and line ends too, as in Rust and Python. It removed only spaces, and SURFACE.md said so. `(str-trim s)` of the core is unchanged.

@@ -73,6 +73,7 @@ PROVE = {  # programs with a function f, and what `prove` has to say about it
     "`requires` of a call under try": (E + "fn f(n: Int) -> Bool\n  ensures result || n > 5\n{ match try take(5, n) { Ok(_) => true, Err(_) => false } }", "refuted"),
     "an operand that is not reached": (H + "fn f(n: Int) -> Bool\n" + L + "  effects fail\n  fails if n > 0 && n % 2 != 0\n{ n > 0 && half(n) > 3 }", "proved"),
     "an Option": ("fn f(o: Option<Int>) -> Int\n  effects fail\n  fails if o == None\n  ensures o == Some(result)\n{ match o { Some(v) => v, None => fail(\"none\") } }", "proved"),
+    "a solver that gives up with an error": ("fn f(y: List<Int>) -> (Int, Int)\n  ensures result == (y[0], (0 - 1))\n  ensures result == ((if false { 2 } else { 3 } * y.len()), y.len())\n{ ((if false { 2 } else { 3 } * y.len()), y.len()) }", "unbounded"),
     "a recursion": ("fn f(n: Int) -> Int\n  effects fail\n  requires n >= 0\n  fails if n > 5\n{ if n == 0 { 0 } else { if n > 5 { fail(\"x\") }\n  f(n - 1) } }", "unbounded"),
 }
 HASH = [  # two programs, a function, does its hash change?
@@ -141,7 +142,7 @@ def main():
         if axon_smt.z3 is not None:
             r = cli("diff", old, same, "--spec-gate"); expect("diff: the same condition in other words", r["ok"] and r["contracts"][0]["verdict"] == "equivalent", r)
             for name, r in zip(PROVE, ex.map(lambda x: cli("prove", path(x[0], "p", x[1][0])), enumerate(PROVE.values()))):
-                got = next((f for f in r.get("functions", []) if f["fn"] == "f"), r); expect(f"prove: {name}", got.get("status") == PROVE[name][1], got)
+                got = next((f for f in r.get("functions", []) if f["fn"] == "f"), r); expect(f"prove: {name}", got.get("status") == PROVE[name][1] and not str(got.get("reason")).startswith("internal"), got)
         if "--cargo" in sys.argv:
             with cf.ThreadPoolExecutor(4) as ex2:
                 for name, ok, out in ex2.map(lambda x: cargo(d, x), GOOD.items()): expect(f"rust: {name}", ok, out)
