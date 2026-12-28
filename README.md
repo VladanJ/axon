@@ -47,6 +47,7 @@ syntax itself — are the recommended reads.
 | [SURFACE.md](./SURFACE.md) | The surface syntax (`.axs`), the only authoring syntax: how to write Axon day to day |
 | [SPEC.md](./SPEC.md) | Core language reference (the intermediate form tools read and `render`/`context` print; write surface `.axs` instead): grammar, types, effects, contracts, hashing, error format, CLI |
 | [INFLUENCES.md](./INFLUENCES.md) | **The influence audit**: ~20 languages, what was borrowed from each, and what was deliberately rejected — nothing in Axon is original |
+| [AXON_VS_BLOOD.md](./AXON_VS_BLOOD.md) | Axon next to Blood, another language for coding agents: aims, syntax side by side, what was taken over |
 | [SYNTHESIS.md](./SYNTHESIS.md) | **The synthesis**: the LLM-programming literature's findings, each mapped to the Axon feature that implements it, with the in-repo proof |
 | [axon.py](./axon.py) | Reference implementation: checker, interpreter, hasher, property tester and CLI (Python, no dependencies; `axon_surface.py` translates the surface syntax, `axon_smt.py` is the optional z3 prover) |
 | [RUST_BACKEND.md](./RUST_BACKEND.md) | Axon → Rust transpiler: translation, ownership strategy, differential testing, benchmark vs C. Axon compiles to Rust deliberately — to ride on cargo's tooling and the crate ecosystem — while the ambition is an ecosystem of its own; that choice has shaped the language (e.g. checked 64-bit `Int`, so both backends mean exactly the same thing) |
@@ -165,6 +166,7 @@ Each function states everything about itself in one place: its types, its **effe
 | `verify`: hash-keyed incremental re-verification of only what changed | Re-running the whole suite on every edit |
 | `prove`: bounded exhaustive over `(domain ...)`; unbounded inputs via an SMT backend (z3: Int/Bool/Str/List/U64/Float, tuples, records, sum types, recursion, loops) | Sampling instead of knowing a contract holds |
 | `fails if` next to `effects fail`: when a function fails, checked in both directions; `try f(x)` makes the failure a value | A failure that callers do not know about, or one that is swallowed |
+| `model`: every state that a small number of steps can reach, over the program's own functions, with the shortest way to a mistake | A mistake that needs a certain order of events: a lost answer, a second request, two writers |
 | `invariant` on a type, checked wherever a value is made, used by the random tests and by `prove` | A change that breaks a rule which is written down somewhere else |
 | `evidence`: how each contract was established, and the weakest link it relies on | "OK" that means 300 random cases, or nothing |
 | `??` holes and `assume "..."`: unknowns that every report lists | Guesses that look like decisions |

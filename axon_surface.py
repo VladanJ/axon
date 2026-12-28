@@ -36,10 +36,12 @@ MACROS = {"format": "build it with +: `\"n = \" + to_str(n)`", "println": "write
 PATHS = {"Vec::new": "write `[]`", "String::new": "write `\"\"`", "String::from": "write the string alone", "Vec::with_capacity": "write `[]`"}
 FOUND = {"in": "write `xs.contains(x)`", "is": "write `==`", "then": "write `if c { a } else { b }`", ":": "a block is written `{ ... }`",
          **dict.fromkeys(("step", "by"), "`for` counts in ones: `for k in 0..n { let i = k * 2 ... }`, or use `while`")}
-ITEMS = {"enum": "write `type E = A | B(value: Int)`", "impl": "write functions: `fn f(p: P)`; `p.f()` calls it", "trait": "there are no traits: pass a function, `f: Fn(Int) -> Int`", "class": "write `type P { a: Int }` and functions",
+ITEMS = {"machine": "write `model name { init [...]  next f  always p }`", "enum": "write `type E = A | B(value: Int)`", "impl": "write functions: `fn f(p: P)`; `p.f()` calls it", "trait": "there are no traits: pass a function, `f: Fn(Int) -> Int`", "class": "write `type P { a: Int }` and functions",
          "use": "write `import name`", "mod": "write `module name`", "from": "write `import name`", **dict.fromkeys(("const", "static", "let", "var"), "write a function without parameters: `fn limit() -> Int { 5 }`"),
          **dict.fromkeys(("def", "func", "function", "async"), "write `fn name(x: Int) -> Int { ... }`")}
 WORDS = {"True": "write `true`", "False": "write `false`", "null": "write `None`", "nil": "write `None`, or `[]`"}
+
+MODEL_CLAUSES = ("init", "next", "always", "reaches", "ends", "limit")
 
 LEADING = ("&&", "||", "==", "!=", "<=", ">=", "+", "%")  # v0.97: rustfmt puts these first on the next line
 LINES = {}  # id(core node) -> surface line, for diagnostics
@@ -438,8 +440,28 @@ class Parser:
                 self.assumes = []
                 return ("test", name, self.block(), ln, code, trace)
             self.eat(":"); return ("test", name, put([], ("expr", self.expr(), ln)), ln, code, trace)
+        if self.peek()[:2] == ("ID", "model") and self.peek(1)[0] == "ID": return self.model_decl()
         if self.peek()[:2] == ("ID", "impl"): self.impls += 1
         raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln, fix=ITEMS.get(self.peek()[1]))
+
+    def model_decl(self):
+        """`model name { init [...]  next f  always p  reaches p  ends p  limit n }` (v0.112): a test that looks at every state. `model` is a word like any other elsewhere."""
+        ln = self.line(); self.eat(); name = self.eat(kind="ID")[1]
+        self.nl(); self.eat("{"); self.assumes = []
+        kinds, exprs = [], []
+        while True:
+            while self.at(";") or self.peek()[0] == "NL": self.p += 1
+            if self.at("}"): self.eat(); break
+            t, at = self.peek(), self.line()
+            if t[0] == "EOF": raise err(f"the model '{name}' has no closing `}}`", ln)
+            k = {"invariant": "always", "ensures": "always", "step": "next", "action": "next", "eventually": "reaches"}.get(t[1], t[1])
+            if t[1] not in MODEL_CLAUSES:
+                raise err(f"a model has the clauses {', '.join(MODEL_CLAUSES)}, one per line; found {t[1]!r}", at, fix=f"{k} ..." if k in MODEL_CLAUSES else None)
+            self.p += 1
+            if self.at(":"): self.eat()
+            kinds.append(k); exprs.append(self.expr())
+            if not (self.at(";") or self.at("}") or self.peek()[0] in ("NL", "EOF")): raise err(f"one clause per line, found {self.peek()[1]!r}", self.line())
+        return ("test", name, put([], ("expr", ("model", kinds, exprs, ln), ln)), ln, None, None)
 
     def capital(self, what, name, ln):
         if not name[:1].isupper():
@@ -1206,6 +1228,7 @@ class Parser:
         before = self.t[self.p - 1][1]
         raise err(f"expected an expression, found {what}", ln, fix=self.hint() or {
             "*": "there is no `**`: write `x * x`, or a function with a loop" if before == "*" else "there are no references: write `x` for `*x`",
+            ">": "there is no `==>`: `a ==> b` is `!a || b`" if before == "==" else None,
             "+": "write `x += 1`" if before == "+" else None, "{": "name the type of the record: `P(a: x)`" if self.peek(1)[0] == "ID" and self.at(":", 2) else NO_MAP}.get(tk[1]) if tk[0] == "OP" else None)
 
 
@@ -2052,6 +2075,7 @@ class Translator:
             tmp = S(f"$cv{Translator.cv_n}")
             return [S("let"), tmp, self.E(e[1], env), [tmp] + [self.E(a, env) for _, a in e[2]]]
         if k == "try": return [S("try"), self.E(e[1], env)]
+        if k == "model": return [S("model")] + [y for c, x in zip(e[1], e[2]) for y in (S(":" + c), self.E(x, env))]  # v0.112
         if k == "mcall":
             name, args = e[2], e[3]
             if name == "code": name = "str-code" if args else "code"

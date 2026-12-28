@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.111)
+# Axon language specification (prototype, v0.112)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -134,6 +134,7 @@ type Shape = Circle(r: Int) invariant r > 0 | Rect(w: Int, h: Int) invariant w >
 | `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
 | `(fail VALUE)` | Never | VALUE must match the declared fail type (`Str` for untyped `(effects fail)`, or a value of T for `(effects (fail T))`); adds effect `fail` |
 | `(try (F ARGS...))` | `(Result T E)` | F: a function that may fail with E (`Str` if untyped) and returns T. The outcome as a value, §5.0. Removes effect `fail` of this call; the arguments may not fail |
+| `(model :init E :next F ...)` | Bool | Only as the whole expression of a test: searches every state that can be reached, §6.3 |
 | `(with-resource HANDLE ACQUIRE BODY RELEASE)` | type of BODY | HANDLE is bound to the `File` from ACQUIRE (which must be `(open PATH)`) in BODY and RELEASE (which must be `(close HANDLE)`). RELEASE is guaranteed to run after BODY, even if BODY fails. Adds `io` |
 | `(field E NAME)` | the field's type | E must be a record (one constructor) |
 | `(lambda (X...) BODY)`, `(lambda ((X T)...) BODY)` | `(Fn (T...) R)`, or as the last argument of `map filter fold any all count position` | v0.79: a lambda is a value. As the last HOF argument its parameter types come from the list (as before); elsewhere each parameter is annotated `(X T)` or typed by the expected function type (a parameter of type `Fn`, the return type). A lambda value must be pure (function types carry no effects); `fail` is not allowed inside any lambda |
@@ -388,6 +389,35 @@ Mutation testing answers *"are my contracts and tests strong enough to notice a 
 Contracts, loop `invariant`s and `decreases` measures are **never** mutated: they are the judges. A mutant is **killed** if it fails to type-check, if any unit test fails, or if property testing (40 cases per judge) finds a counterexample in the mutated function or in any function that transitively calls it. Otherwise it **survives** and is reported with its path and description.
 
 A surviving mutant means one of two things. Either no contract, test or caller distinguishes the change, so the spec is too weak; or the mutant is *equivalent* (same behavior, such as `x < 0` vs `x <= 0` in `abs`). The tool cannot tell these apart; the author must decide.
+
+### 6.3 Models: every state that can be reached (v0.112)
+
+A property test draws single inputs. A model is about sequences: what can happen after what, in every order.
+
+```rust
+model payment {
+  init [start()]                    // the states it starts in: a List<S>. S can be any type without functions
+  next send                         // Fn(S) -> List<S>: the states that this step can lead to, [] if it is not possible now
+  next arrive                       // at least one `next`; the names appear in a trace
+  always charged_once               // Fn(S) -> Bool: holds in every reachable state
+  reaches |w| w.paid                // Fn(S) -> Bool: holds in some reachable state, so the model is not empty talk
+  ends |w| w.paid || w.tries == 3   // Fn(S) -> Bool: only here may no step be possible; elsewhere that is a mistake ("stuck")
+  limit 5000                        // stop after so many states
+}
+```
+
+In the core it is a test: `(test payment (model :init E :next F :next G :always P ...))`, and it is allowed only there.
+
+- **Search.** Breadth first, so the trace to a mistake has as few steps as possible. Two states are the same if they are equal; `0.0` and `-0.0` are two states. `always` and `reaches` are
+  evaluated when a state is found, `next` and `ends` when it is its turn.
+- **What the model runs is the program.** The steps call ordinary functions, whose contracts and type invariants are checked at every call. A broken one, or an overflow, is reported with the
+  steps that lead to it.
+- **What the result claims.** `every reachable state: N states, ...` only if the search came to its end. With `limit` it can end before: `not every state, stopped at the limit`, which passes, because the author has
+  asked for it. Without `limit`, more than 100,000 states or 60 seconds are `incomplete`, which does not pass; the same if a `reaches` was not found before the limit.
+- It is a statement about this model, for its numbers: three tries, one payment. It is no proof for four.
+- `test` runs models, `verify` those whose functions changed, `mutate` uses them to judge mutants, `evidence` lists them, `diff` shows changed and removed ones. Compiled Rust has the same
+  search as a `#[test]`, without the trace and the time limit.
+- Not expressible: that something happens *eventually* under fair scheduling, and properties of a step rather than of a state (keep the old value in the state).
 
 ## 7. Content hash
 

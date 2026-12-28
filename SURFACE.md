@@ -46,6 +46,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     doc "text"
 { body }
 test name: expression                        // or: test name { statements; final Bool expression }
+model name { init [s0]; next f; always p }   // every state that can be reached (v0.112, SPEC §6.3); clauses: init next always reaches ends limit
 ```
 
 Types are always importable (`pub type` is accepted and means the same). Imported functions and types are used qualified: `lists.reverse(xs)`, `lists.Point`. Cross-module

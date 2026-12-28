@@ -4,6 +4,37 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.112: `model`: every state that can be reached
+
+```rust
+model payment {
+  init [start()]
+  next send
+  next arrive
+  next confirm
+  next lose
+  always charged_once
+  ends |w| w.paid || w.tries == 3
+}
+```
+
+Tests, contracts and proofs are about one call. Many mistakes need an order of events: an answer is lost, the customer pays again, and the money is taken twice. `test` now looks at every state that such a model can reach
+and shows the shortest way to a mistake. The steps are functions of the program itself, so the model is not a second description that may differ from it, and their contracts and invariants are checked in every state.
+
+Take the line that recognises a repeated request out of `examples/models.axs`, and the contract about it: the random tests of all eight functions pass. The model fails after four steps: send, arrive, send, arrive.
+
+The report says `every reachable state` only if the search came to its end. A search that stops at a `limit` says so, and one that gives up by itself does not pass. SPEC §6.3 has the rules.
+
+**Where it comes from.** From Blood's `pkg/verify`, a library of explicit-state model checking, and from TLA+ and SPIN before it. INFLUENCES.md says what was left out: liveness under fairness, symmetry, and comparing real code with a model.
+
+**How it is checked.** `tools/check_models.py` (new gate step): 360 random transition systems against a search written separately, in the interpreter and 72 of them in compiled Rust, and fixed cases; 506 checks. It notices six sabotages of the search.
+
+`==>` now has a hint (`!a || b`): the author of this version wrote it by habit from Dafny.
+
+**[AXON_VS_BLOOD.md](./AXON_VS_BLOOD.md)** compares both languages, with the same programs in both; its Axon programs are checked in the gate.
+
+**Limits.** A model is a statement about its own small numbers. The interpreter looked at 15,625 small states in one second on the development machine; larger states take longer. No model has been written by a language model in a test yet, so there is no evidence that it helps them.
+
 ## v0.111: failures in signatures: when a function fails, and what the caller does about it
 
 ```rust

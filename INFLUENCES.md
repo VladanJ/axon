@@ -105,9 +105,15 @@ explicit slice of typeclasses: declared at each type parameter, enforced at ever
 
 | Borrowed | In Axon |
 |---|---|
-| A caller must handle or declare every failure (`fails { ... }`, `?`, `catch`) | `effects fail T` declares it since v0.12; `try f(x)` handles it since v0.111, as a value that `match` has to cover |
+| A caller must handle or declare every failure (`fails { ... }`, `?`, `catch`); `try f()` makes it a `Result` | `effects fail T` declares it since v0.12; `try f(x)` handles it since v0.111, as a `Result` that `match` has to cover |
+| Lints for a swallowed failure | `W_FAILURE_IGNORED` |
+| Model checking in the language's own tests: `Model<S, A>` with `init`, `actions`, `step`, `check` (`pkg/verify`) | `model` (v0.112): `init`, `next`, `always`, `reaches`, `ends` |
+| Verdicts that do not claim too much: `Proved`, `Bounded`, `Sampled`, `Violated`, `Unknown` | "every reachable state", or "not every state, stopped at the limit"; a search that gives up does not pass |
 
-**Axon's own twist:** `fails if COND` also says *when*, in both directions, tested and where possible proved. Blood's signature says only what may go wrong.
+**Axon's own twist:** `fails if COND` also says *when*, in both directions, tested and where possible proved. Blood's signature says only what may go wrong. In a `model`, contracts and type invariants of the called functions are checked in every state.
+
+**Not taken:** ownership and `move`, services (`needs`, `provide`), several ways to handle one failure (`?`, `??`, `catch`, `try {}`), a large standard library. From its model checker: liveness under fairness, symmetry,
+linearizability, and checking real code against a separate model. The last one is less needed here, because a model calls the real functions.
 
 ## Elm
 

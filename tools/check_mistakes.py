@@ -60,6 +60,8 @@ GOOD = [  # (name, program with a test t, code of the expected warning or None)
     ("characters", "fn f(s: Str) -> Int { match s { \"a\" | 'e' => 1, '0'..='9' => 2, _ => 3 } }\ntest t: [f(\"e\"), f(\"7\"), f(\"x\")] == [1, 2, 3]", None),
 ]
 BAD = [  # (name, program, code, line, a regular expression for the message and the fix)
+    ("==>", "fn f(x: Int) -> Int\n  ensures x > 1 ==> result > 1\n{ x }", "E_SYNTAX", 2, "!a"),
+    ("invariant in a model", "model m {\n init [1]\n next |x| [x]\n invariant |x| x == 1\n}", "E_SYNTAX", 4, "always"),
     ("type of another size", "fn f(x: Int,\n     y: i32) -> Int { 1 }", "E_TYPE_SYNTAX", 2, "i32.*use Int"), ("map type", "fn f(x: HashMap<Str, Int>) -> Int { 1 }", "E_TYPE_SYNTAX", 1, "no maps: use List<Entry>"),
     ("Result", "fn f(x: Int) -> Result<Int, Str> { x }", "E_TYPE", 1, r"Ok\(x\).*effects fail"), ("a field twice", "type Q {\n    a: Int,\n    b: Int,\n    a: Str,\n}", "E_FORM", 4, "'a' is declared twice.*rename"),
     ("a constructor twice", P + "type S = Q(x: Int)\n    | P", "E_DUPLICATE", 3, "'P' is already defined"), ("unknown import", "import nowhere\nfn f() -> Int { 1 }", "E_IMPORT", 1, "nowhere"),
