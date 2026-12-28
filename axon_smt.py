@@ -94,7 +94,7 @@ class Data:
 
     def __init__(self, t, ctors, sorts):
         self.t, self.ctors = t, ctors
-        k = len(DATA); d = z3.Datatype(f"{t[1] if t[0] == 'Adt' else 'Option'}!{k}")
+        k = len(DATA); d = z3.Datatype(f"{t[1] if t[0] == 'Adt' else 'Unit' if t == 'Unit' else 'Option'}!{k}")
         for c, fields in ctors: d.declare(f"{c}!{k}", *[(f"{c}.{f}!{k}", s) for (f, _), s in zip(fields, sorts[c])])
         self.sort = d.create()
         self.make = {c: self.sort.constructor(i) for i, (c, _) in enumerate(ctors)}
@@ -111,6 +111,13 @@ class Data:
 
     def fields(self, c, v):
         return v.children() if v.decl().eq(self.make[c]) else [r(v) for r in self.read[c]]
+
+
+def unit_sort():
+    """The type with one value (v0.111): the result of `if n < 0 { fail("negative") }`."""
+    key = ("Unit",)
+    if key not in DATA: DATA[key] = Data("Unit", [("unit", [])], {"unit": []})
+    return DATA[key]
 
 
 def fields_of(t):
@@ -192,6 +199,9 @@ def bounds(v, lengths=True):
     return out
 
 
+def h_fail(e): return e[0] == "fail" and len(e) == 2
+
+
 class SMT:
     def __init__(self, fn, mod):
         self.fn, self.mod = fn, mod
@@ -208,6 +218,10 @@ class SMT:
         # actually evaluated (`&&`/`||` short-circuit, the branches of a value-level `if`). Every
         # obligation and every callee assumption created inside is conditional on it.
         self.guard = []
+        # v0.111: what holds once evaluation got past the points where the function may fail, each under its guard. An obligation only has to hold there, what is
+        # assumed about a call only says something there, and so does `ensures`. Expressions have to be translated in the order in which they are evaluated.
+        self.alive = []
+        self.fails = None  # the conditions of `fails if`, as one, or None
         self.untyped = False  # v0.108: the last None came from a value such as `None`, whose type its place has to tell
         # ToDo R14: set by _z3_induct while it translates the step case: {"xs": decreasing
         # parameter, "is_int": bool}. A self-call is then an induction-hypothesis call.
@@ -251,8 +265,8 @@ class SMT:
         """Register a precondition obligation (ToDo R1): it must be discharged by a `_verify` call
         before the function may be reported proved. `what` names the source construct.
         Inside a guarded sub-expression the obligation only has to hold when the guard does."""
-        if self.guard:
-            cond = z3.Implies(z3.And(*self.guard), cond)
+        if self.guard or self.alive:
+            cond = z3.Implies(z3.And(*self.guard, *self.alive), cond)
         self.obl.append({"cond": cond, "what": what, "discharged": False})
         return self.obl[-1]
 
@@ -263,6 +277,7 @@ class SMT:
         if t == "Str": return z3.StringSort()
         if t == "U64": return z3.BitVecSort(64)
         if t == "Float": return z3.Float64()
+        if t == "Unit": return unit_sort().sort
         if isinstance(t, tuple) and t[0] == "List":
             s = self.sort(t[1])
             return z3.SeqSort(s) if s is not None else None
@@ -298,7 +313,7 @@ class SMT:
             saved = dict(self.env); self.env.update(binds)
             try: return self.guarded(cond, lambda: self.val(e, want)) if cond is not None else self.val(e, want)
             finally: self.env.clear(); self.env.update(saved)
-        n, k = len(self.obl), len(self.call_assume); out = []
+        n, k, live = len(self.obl), len(self.call_assume), len(self.alive); out = []
         for p in parts:
             v = one(p, want)
             if v is None and not self.untyped: return None
@@ -306,7 +321,7 @@ class SMT:
             out.append(v)
         if all(v is not None for v in out): return out
         if want is None: return None
-        del self.obl[n:], self.call_assume[k:]; self.untyped = False
+        del self.obl[n:], self.call_assume[k:], self.alive[live:]; self.untyped = False
         out = [one(p, want) for p in parts]
         return out if all(v is not None for v in out) else None
 
@@ -467,8 +482,11 @@ class SMT:
         if isinstance(e, int): return z3.IntVal(e)
         if isinstance(e, float): return z3.FPVal(e, z3.Float64())
         if isinstance(e, A.Str): return z3.StringVal(str(e))
+        if isinstance(e, A.Sym) and e == "unit": return unit_sort().make["unit"]()
         if isinstance(e, A.Sym): return self.env.get(str(e))
         if not isinstance(e, list) or not e: return None
+        if h_fail(e): return self.fail(e, want)
+        if e[0] == "try" and len(e) == 2: return self.call_val(e[1][0], positional(e[1], self.mod), caught=True)
         if any(A.is_kw(x) for x in e[1:]): e = positional(e, self.mod)
         h = e[0]
         if h == "if" and len(e) == 4:
@@ -485,7 +503,7 @@ class SMT:
             else: self.env[e[1]] = saved
             return r
         if h == "do" and len(e) > 1:  # v0.108: values that nothing reads are computed all the same, and may fail
-            if any(self.val(x) is None for x in e[1:-1]): return None
+            if any(self.val(x, unit_sort().sort if isinstance(x, list) and x and h_fail(x) else None) is None for x in e[1:-1]): return None
             return self.val(e[-1], want)
         if h == "match": return self.match(e, want)
         if h == "field" and len(e) == 3:
@@ -539,7 +557,9 @@ class SMT:
             a, b = self.several([(None, {}, e[1]), (None, {}, e[2])], want) or (None, None)
             return z3.Concat(a, b) if a is not None and b is not None else None
         if h == "cons" and len(e) == 3:
+            live = len(self.alive)
             b = self.val(e[2], want); a = self.val(e[1], b.sort().basis() if b is not None else None)
+            if len(self.alive) > live: self.unsupported = "cons with a part that may fail"; return None  # they are evaluated in the other order
             return z3.Concat(z3.Unit(a), b) if a is not None and b is not None else None
         if h == "push" and len(e) == 3:
             a = self.val(e[1], want); b = self.val(e[2], a.sort().basis() if a is not None else None)
@@ -568,7 +588,7 @@ class SMT:
             if a is None or i is None: return None
             self.obligation(z3.And(0 <= i, i < z3.Length(a)), "get(xs, i): 0 <= i < len(xs)")
             facts = self.known(a[i], lengths=False)  # v0.108: elements are values of their type, so an Int has 64 bits
-            if facts: self.call_assume.append(z3.Implies(z3.And(*self.guard, 0 <= i, i < z3.Length(a)), z3.And(*facts)))
+            if facts: self.call_assume.append(z3.Implies(z3.And(*self.guard, *self.alive, 0 <= i, i < z3.Length(a)), z3.And(*facts)))
             return a[i]
         if h == "pop" and len(e) == 2:
             a = self.val(e[1])
@@ -614,18 +634,35 @@ class SMT:
             return self.call_val(h, e)
         return None
 
-    def call_val(self, h, e):
+    def fail(self, e, want):
+        """`fail(x)` (v0.111): nothing after it happens. With `fails if`, one of the conditions has to hold here."""
+        if not self.payload(e[1]): self.unsupported = self.unsupported or "unsupported value of `fail`"; return None
+        if self.fails is not None: self.obligation(self.fails, "fails if: it fails, although no condition holds")
+        self.alive.append(z3.Not(z3.And(*self.guard)) if self.guard else z3.BoolVal(False))
+        if want is None: self.untyped = True; return None
+        return self.fresh(want, "never")
+
+    def payload(self, e):
+        """Translate the value of `fail`, which nothing reads: only what may go wrong in it matters. So text made with `to_str` is no obstacle."""
+        if self.val(e) is not None: return True
+        if not isinstance(e, list) or not e or e[0] in self.mod.fns: return False
+        text = lambda x: isinstance(x, A.Str) or isinstance(x, list) and x and (x[0] == "to_str" or x[0] == "+" and any(map(text, x[1:])))
+        return (e[0] == "to_str" or text(e) or str(e[0]) in A.CTORS and str(e[0]) not in A.INVS and not any(A.is_kw(x) for x in e[1:])) and all(self.payload(x) for x in e[1:])
+
+    def call_val(self, h, e, caught=False):
         """A modular call (ToDo R5): translate the arguments (their obligations are verified by the
         caller's slicing), add the callee's `requires[params := args]` as obligations, and return a
         fresh constant of the callee's return sort with the callee's `ensures` as assumptions (plus
-        the i64 bounds for an Int result). Only proved, pure, non-generic callees may be assumed."""
+        the i64 bounds for an Int result). Only proved, pure, non-generic callees may be assumed.
+        A callee with `effects fail` (v0.111) returns only if `ok`; `caught`: it is the call of a `try`, whose value is a Result."""
         if self.induct is not None and str(h) == self.fn.name:
             return self.self_call_val(e)
         callee = self.mod.fns[str(h)]
         if getattr(callee, "type_params", []):
             self.unsupported = f"generic callee {h} (generic functions are never proved)"
             return None
-        if getattr(callee, "effects", None):
+        may_fail = "fail" in callee.effects
+        if set(callee.effects) - {"fail"}:
             self.unsupported = f"effectful callee {h}"
             return None
         if str(h) not in self.proved:
@@ -642,6 +679,7 @@ class SMT:
         avs = [self.val(x, self.sort(t)) for x, (_, t) in zip(e[1:], callee.params)]
         if any(v is None for v in avs):
             return None
+        live = list(self.alive)  # with what the arguments added
         # ToDo R.2 F15: the call only happens if evaluating its arguments did not fail
         args_ok = [o["cond"] for o in self.obl[o_args:]]
         saved = dict(self.env)
@@ -659,9 +697,22 @@ class SMT:
         if not ok:
             self.unsupported = f"unsupported callee requires of {h}"
             return None
+        fun = lambda tag, sort: z3.Function(f"${tag}.{h}", *(x.sort() for x in avs), sort)(*avs) if avs else z3.Const(f"${tag}.{h}", sort)
+        returns, fails_z = z3.BoolVal(True), []
+        if may_fail:  # equal arguments: the same result, or the same failure
+            returns = fun("ok", z3.BoolSort())
+            if callee.fails:  # proved: it fails exactly when one of these holds, and evaluating them does not go wrong
+                saved = dict(self.env); n = len(self.obl)
+                for (p, _), v in zip(callee.params, avs): self.env[p] = v
+                due = self.bool(["or", *callee.fails])
+                del self.obl[n:]; self.env.clear(); self.env.update(saved)
+                if due is None: self.unsupported = f"unsupported `fails if` of {h}"; return None
+                fails_z.append(returns == z3.Not(due))
         r = self.fresh(ret_s, f"call.{h}")
+        self.guard.append(returns)  # what follows is about a result, so it says nothing where there is none
         facts = self.known(r, lengths=False)
-        if A.INVS:  # v0.109: equal arguments give equal results, so what an invariant says about f(x) can be used where the code calls f(x)
+        if may_fail: facts.append(r == fun("fn", ret_s))
+        elif A.INVS:  # v0.109: equal arguments give equal results, so what an invariant says about f(x) can be used where the code calls f(x)
             facts.append(r == z3.Function(f"$fn.{h}", *(x.sort() for x in avs), ret_s)(*avs) if avs else z3.BoolVal(True))
         if callee.ensures:
             saved = dict(self.env)
@@ -684,8 +735,10 @@ class SMT:
             del self.obl[obl_ens:]
             self.env.clear(); self.env.update(saved)
             if not ok:
-                self.unsupported = f"unsupported callee ensures of {h}"
+                self.guard.pop(); self.unsupported = f"unsupported callee ensures of {h}"
                 return None
+        self.guard.pop()
+        if may_fail: facts = [*fails_z, *(z3.Implies(returns, f) for f in facts)]
         if facts:
             # Assume the contract only where the call is evaluated (the guard) and its requires
             # holds: `r` is fresh and the callee is proved total and correct, so for every value of
@@ -694,7 +747,16 @@ class SMT:
             # (`a >= 0 && g(a) == 0`) and discharge the callee's own requires (circular).
             # Nor where an argument fails (F15): `g(n + 1)` with `ensures result == x` would
             # otherwise "prove" that `n + 1` fits in i64, i.e. discharge its own overflow check.
-            self.call_assume.append(z3.Implies(z3.And(*self.guard, *args_ok, *reqs), z3.And(*facts)))
+            self.call_assume.append(z3.Implies(z3.And(*self.guard, *live, *args_ok, *reqs), z3.And(*facts)))
+        if caught:
+            ft = callee.fail_type or "Str"; fs, rs = self.sort(ft), self.sort(("Adt", A.RESULT, (A.subst(self.inst, callee.ret), ft)))
+            if fs is None or rs is None: self.unsupported = f"unsupported result type of `try {h}(...)`"; return None
+            err = fun("err", fs); known = self.known(err, lengths=False); d = SORTS[str(rs)]
+            if known: self.call_assume.append(z3.Implies(z3.And(*self.guard, *live, *args_ok, *reqs, z3.Not(returns)), z3.And(*known)))
+            return z3.If(returns, d.make[A.OK](r), d.make[A.ERR](err))
+        if may_fail:  # its failure is a failure of this function
+            if self.fails is not None: self.obligation(z3.Implies(z3.Not(returns), self.fails), f"fails if: {h} may fail here, although no condition holds")
+            self.alive.append(z3.Implies(z3.And(*self.guard), returns))
         return r
 
     def self_call_val(self, e):
@@ -751,7 +813,7 @@ class SMT:
         finally:
             if saved is None: self.env.pop("result", None)
             else: self.env["result"] = saved
-        self.call_assume.append(z3.Implies(z3.And(*self.guard, *args_ok, *reqs), z3.And(*facts)))
+        self.call_assume.append(z3.Implies(z3.And(*self.guard, *self.alive, *args_ok, *reqs), z3.And(*facts)))
         return ih
 
     def _trunc(self, a, b):
@@ -923,13 +985,14 @@ def cex_val(s, t):
     if isinstance(t, tuple) and t[0] in ("Adt", "Option") and s[:1] == "(" and s[-1:] == ")":  # v0.108
         name, *parts = _split_top(s[1:-1])
         for c, fs in fields_of(t):
-            if len(fs) == len(parts) and name == ("tuple" if A.tuple_size(c) else c.rpartition(".")[2]):
+            if len(fs) == len(parts) and name == A.shown_name(c):
                 xs = [cex_val(x, ft) for x, (_, ft) in zip(parts, fs)]
                 return None if any(x is None for x in xs) else A.Con(c, xs)
     return None
 
 
 FIX_HINTS = [
+    ("fails if:", "the conditions of `fails if` must hold in exactly those cases in which the function fails"),
     # ToDo R10: for every obligation kind, a one-line hint an LLM can turn into an edit
     ("fdiv", "add `requires d != 0` to every path that reaches this division"),
     ("quot", "add `requires d != 0` to every path that reaches this division"),
@@ -966,7 +1029,7 @@ def _replay_fails(fn, mod, cex):
     when the replay ran over its 2 s budget (R.2 F24). Side-effecting functions are skipped
     (replaying them would run the effect)."""
     import signal
-    if getattr(fn, "effects", None):
+    if set(getattr(fn, "effects", None) or ()) - {"fail"}:  # v0.111: a failure is no mistake, `call` checks whether it was announced
         return False, None
     inst = {tp: "Int" for tp in getattr(fn, "type_params", [])}
     args = []
@@ -1123,12 +1186,12 @@ def z3_prove(fn, mod, timeout=5, proved=None):
         return "unknown", Z3_REASON or "z3 not installed"
     # SMT-LIB strings only hold code points up to 0x2FFFF; Python strings go to 0x10FFFF. A literal
     # at or above 0x20000 cannot be compared soundly, so refuse the whole function (ToDo R1 item g).
-    for src in (fn.body, *fn.requires, *fn.ensures):
+    for src in (fn.body, *fn.contracts()):
         lits = []
         _scan_strs(src, lits)
         if any(ord(ch) >= 0x20000 for s in lits for ch in s):
             return "unknown", "string literal above the SMT-LIB character range (code point >= 0x20000)"
-    fn = A.Fn(**{**fn.__dict__, "body": positional(fn.body, mod), "requires": [positional(x, mod) for x in fn.requires], "ensures": [positional(x, mod) for x in fn.ensures]})
+    fn = A.Fn(**{**fn.__dict__, "body": positional(fn.body, mod), "requires": [positional(x, mod) for x in fn.requires], "ensures": [positional(x, mod) for x in fn.ensures], "fails": [positional(x, mod) for x in fn.fails]})
     smt = SMT(fn, mod)
     smt.proved = set(proved or ())
     ret = A.subst(smt.inst, fn.ret)
@@ -1139,6 +1202,7 @@ def z3_prove(fn, mod, timeout=5, proved=None):
     if smt.vars() is None:
         return "unknown", smt.unsupported
     if A._self_calls(fn.body, fn.name, []):
+        if "fail" in fn.effects: return "unknown", "a recursion that may fail"
         st, cex = _z3_induct(fn, mod, smt, timeout)
     else:
         st, cex = _z3_body(fn, mod, smt, timeout)
@@ -1164,13 +1228,22 @@ def _z3_body(fn, mod, smt, timeout):
     if len(smt.obl) > obl0:
         return "unknown", "partial operation in requires"
     reqz = z3.And(*req) if req else z3.BoolVal(True)
+    fails_assume = []
+    if fn.fails:  # v0.111: evaluated before the body
+        as_f = len(smt.call_assume); due = smt.bool(["or", *fn.fails])
+        if due is None: return "unknown", smt.unsupported or "unsupported `fails if`"
+        fails_assume = smt.call_assume[as_f:]
+        st, cex = _verify(smt, [reqz], smt.obl[obl0:], [], timeout, assume=fails_assume)
+        if st != "proved": return st, cex
+        smt.fails = due
     # A path that is merely `unknown` (e.g. its only counterexamples are spurious because a callee's
     # contract is weak) must not hide a real refutation on a later path: remember the first unknown
     # and keep going; a refutation anywhere wins, otherwise the function is unknown.
     first_unknown = None
     for steps, res_expr in smt._paths(fn.body):
         # every path condition's obligations are verified under its own prefix (ToDo R1)
-        pc, pc_assume = [], []
+        pc, pc_assume = [], [*fails_assume]
+        smt.alive = []
         for prefix, c_expr, pol in steps:
             obl_c = len(smt.obl)
             as_c = len(smt.call_assume)
@@ -1195,6 +1268,7 @@ def _z3_body(fn, mod, smt, timeout):
         while isinstance(core, list) and core and (core[0] == "let" and len(core) == 4 or core[0] == "do" and len(core) == 3):
             lets.append((core[1], core[2]) if core[0] == "let" else (None, core[1])); core = core[-1]
         if isinstance(core, list) and core and core[0] == "loop":
+            if "fail" in fn.effects: first_unknown = first_unknown or ("unknown", "a loop in a function that may fail"); continue
             st, cex = _z3_loop(fn, mod, smt, timeout, lets, core, [reqz, *pc],
                                assume=pc_assume)
             if st == "refuted":
@@ -1209,6 +1283,7 @@ def _z3_body(fn, mod, smt, timeout):
         rv = smt.val(res_expr, smt.sort(fn.ret))
         if rv is None:
             return "unknown", smt.unsupported or "unsupported body expression"
+        if smt.fails is not None: smt.obligation(z3.Not(smt.fails), "fails if: it returns, although a condition holds")
         obls = smt.obl[obl1:]
         assumes = smt.call_assume[as1:]
         saved = smt.env.get("result"); smt.env["result"] = rv
@@ -1221,6 +1296,7 @@ def _z3_body(fn, mod, smt, timeout):
         else: smt.env["result"] = saved
         if any(en is None for en in ens):
             return "unknown", smt.unsupported or "unsupported ensures"
+        if smt.alive: ens = [z3.Implies(z3.And(*smt.alive), en) for en in ens]
         status, cex = _verify(smt, [reqz, *pc], obls + ens_obls, ens, timeout,
                               assume=[*pc_assume, *assumes, *ens_assume])
         if status == "refuted":

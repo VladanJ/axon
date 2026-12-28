@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.109)
+# Axon language specification (prototype, v0.111)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -35,6 +35,7 @@
 | `(requires EXPR...)` | no | Preconditions; pure Bool expressions over params |
 | `(domain (P LO HI)...)` | no | Property-testing hint: generated values of Int parameter P (or elements of a (List Int) parameter) lie in LO..=HI. Integer literals; not part of the hash |
 | `(ensures EXPR...)` | no | Postconditions; may also use `result` |
+| `(fails EXPR...)` | no | Only with effect `fail`: the function fails exactly if one of the conditions holds (§5.0, v0.111). Pure Bool expressions over params |
 | `(assumes STRING...)` | no | Unconfirmed assumptions (§9.3); not part of the hash |
 | `(doc STRING)` | no | Not part of the hash |
 | `(pub)` | no | The function is importable from other modules; without it, references from outside its module are `E_PRIVATE` (the surface writes `pub fn ...`) |
@@ -132,6 +133,7 @@ type Shape = Circle(r: Int) invariant r > 0 | Rect(w: Int, h: Int) invariant w >
 | `(match E (case (Ctor b...) BODY)...)` | common type of the bodies | Exhaustive, no catch-all; see §4.3 |
 | `(forall (N LO HI) BODY)`, `(exists (N LO HI) BODY)` | Bool | N:Int ranges over `LO .. HI-1`; BODY: pure Bool. Short-circuits. Mainly for contracts: `(forall (i 1 (len xs)) (<= (get xs (- i 1)) (get xs i)))` |
 | `(fail VALUE)` | Never | VALUE must match the declared fail type (`Str` for untyped `(effects fail)`, or a value of T for `(effects (fail T))`); adds effect `fail` |
+| `(try (F ARGS...))` | `(Result T E)` | F: a function that may fail with E (`Str` if untyped) and returns T. The outcome as a value, §5.0. Removes effect `fail` of this call; the arguments may not fail |
 | `(with-resource HANDLE ACQUIRE BODY RELEASE)` | type of BODY | HANDLE is bound to the `File` from ACQUIRE (which must be `(open PATH)`) in BODY and RELEASE (which must be `(close HANDLE)`). RELEASE is guaranteed to run after BODY, even if BODY fails. Adds `io` |
 | `(field E NAME)` | the field's type | E must be a record (one constructor) |
 | `(lambda (X...) BODY)`, `(lambda ((X T)...) BODY)` | `(Fn (T...) R)`, or as the last argument of `map filter fold any all count position` | v0.79: a lambda is a value. As the last HOF argument its parameter types come from the list (as before); elsewhere each parameter is annotated `(X T)` or typed by the expected function type (a parameter of type `Fn`, the return type). A lambda value must be pure (function types carry no effects); `fail` is not allowed inside any lambda |
@@ -304,6 +306,28 @@ A foreign **C** function (v0.82, ToDo P2-6), declared with `(c "symbol" "library
 
 `fail` may be **typed**: `(effects (fail T))` declares that the function fails with a value of declared sum type T, and `(fail value)` must produce a value of exactly T. Untyped `(effects fail)` keeps the string payload. A function may declare at most one fail type, and a caller that propagates a callee's failure must declare the same type (calling callees with two different fail types is `E_EFFECT`).
 
+### 5.0 Handling and describing failures (v0.111)
+
+**`(try (f args...))`** evaluates the call and gives `Ok(v)` if it returns `v` and `Err(e)` if it fails with `e`, of the builtin type `Result<T, E> = Ok(value: T) | Err(error: E)`
+(core names `Result__0`, `Ok__0`, `Err__0`). Its type arguments are the return type and the fail type of `f`.
+
+- Only `(fail ...)` is caught. A broken contract, an overflow, or a wrong index is an error in the program and ends it, inside `try` as outside.
+- An argument that may fail has to be computed before, or in a `try` of its own: `(try (f (g x)))` would not say whose failure it is.
+- A `try` whose value nothing reads is `W_FAILURE_IGNORED`.
+
+**`(fails C1 ... Cn)`** (surface: `fails if C`, repeatable) says when: with these conditions evaluated on entry, after `requires`,
+
+- the function fails if at least one of them holds, and
+- it returns if none of them holds.
+
+Both directions are checked, by `test`, at every call and in compiled Rust, and proved by `prove`. A violation is `E_FAILS`, blamed on the function. Without the clause, a declared `fail`
+says only that a failure is possible, as before. `ensures` still speaks about returned values only.
+
+- The clause is part of the function's hash, `context` and `render` show it, and `diff` compares old and new conditions: `weakened` / `strengthened` / `changed` with an input.
+- `prove` uses the clause at calls: after a call that passed, no condition held; `Ok` and `Err` of a `try` are the two cases. Without a clause it knows nothing about when a callee fails.
+  Which error value a function fails with is not stated and not known to callers.
+- Not proved, but tested: functions that may fail and contain a loop or call themselves (`unbounded`, with the reason).
+
 ### 5.1 The outside world (v0.96)
 
 | Operation | Type | Effect | Meaning |
@@ -401,6 +425,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `E_EFFECT`, `E_EFFECT_SYNTAX`, `E_IMPURE_CONTRACT` | Effect violations |
 | `E_REQUIRES`, `E_ENSURES` | Contract violations at runtime |
 | `E_OVERFLOW` | An Int operation overflowed (Int is 64-bit signed in both backends); the message is the exact panic text of compiled Rust, e.g. `attempt to add with overflow` |
+| `E_FAILS` | A function failed although none of its `fails if` conditions holds, or returned although one does (§5.0) |
 | `E_TYPE_INVARIANT` | A value would break the invariant of its type (§3.2) |
 | `E_INVARIANT`, `E_DECREASES` | Loop invariant violated / measure not decreasing |
 | `E_DEPTH` | Recursion too deep or non-terminating |
@@ -413,6 +438,7 @@ A path is `fn:NAME/<clause>[/i]...` (or `type:NAME/...`, `test:NAME`), where eac
 | `W_HOLE` | A hole: the type it needs and the names in scope |
 | `W_BUILTIN` | The program declares `Option<T>`, which is builtin (v0.104). The declaration is ignored |
 | `W_TERMINATION_UNCHECKED` | A loop without a measure |
+| `W_FAILURE_IGNORED` | Nothing reads the value of a `try` (§5.0) |
 | `W_WILDCARD`, `W_RUST_SYNTAX` | A case `_` and the constructors it hides / syntax of another language and how it was read (SURFACE.md) |
 | `W_UNUSED_EFFECT` | Declared effect never performed |
 | `W_WEAK_COVERAGE` | Property test rejected > 90% of inputs |

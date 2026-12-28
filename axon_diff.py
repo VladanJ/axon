@@ -349,7 +349,7 @@ class Spec:
             sc[p] = f"$p{self.perm[i] if self.perm and f is self.f1 else i}"
         if kind == "ensures": sc["result"] = "$r"
         w.deep.tparams = w.flat.tparams = getattr(f, "type_params", None) or []
-        return {json.dumps(w.deep.c(x, sc, f.name)): x for x in conjuncts(getattr(f, kind))}
+        return {json.dumps(w.deep.c(x, sc, f.name)): x for x in (f.fails if kind == "fails" else conjuncts(getattr(f, kind)))}
 
     def compare(self, kind):
         c0, c1 = self.clauses(self.w0, self.f0, kind), self.clauses(self.w1, self.f1, kind)
@@ -370,6 +370,28 @@ class Spec:
         if kind == "requires" and w_strong: entry["now_rejected"] = w_strong
         entry["safe"] = (keeps if kind == "ensures" else holds) is True
         return entry
+
+    def compare_fails(self):
+        """v0.111: `fails if` promises both that it fails and that it does not, so any other condition is another promise."""
+        f0, f1 = self.f0, self.f1; c0, c1 = self.clauses(self.w0, f0, "fails"), self.clauses(self.w1, f1, "fails")
+        if c0.keys() == c1.keys(): return None
+        entry = {"fn": f1.name, "clause": "fails if", "removed": [self.w0.text(x) for k, x in c0.items() if k not in c1], "added": [self.w1.text(x) for k, x in c1.items() if k not in c0]}
+        if not c0 or not c1: return {**entry, "verdict": "weakened" if c0 else "strengthened", "safe": not c0}
+        due = lambda s: [Sym("or"), *(c1 if s else c0).values()]; seen = None
+        if self.perm is not None and not any(A.has_fn(t) for _, t in f1.params):
+            inst = {tp: "Int" for tp in getattr(f1, "type_params", None) or []}; types = [A.subst(inst, t) for _, t in f1.params]; names = [n for n, _ in f1.params]
+            self.w1.use(); gen = Inputs([*c0.values(), *c1.values(), f1.body, f0.body], random.Random(1)); end = time.time() + 3.0
+
+            def other(args):
+                if any(self.holds(s, f.requires, args, None) is not True for s, f in ((0, f0), (1, f1))): return False
+                a, b = self.holds(0, [due(0)], args, None), self.holds(1, [due(1)], args, None); self.w1.use(); return None not in (a, b) and a != b
+            for _ in range(1500):
+                if seen or time.time() > end: break
+                args = [gen.param(n, t, (f1.domain,)) for n, t in zip(names, types)]
+                if other(args): args = minimize(args, types, other); seen = {**{A.undecorate(n, self.w1.mod): A.dshow(v) for n, v in zip(names, args)}, "now": "fails" if self.holds(1, [due(1)], args, None) else "does not fail"}
+        if seen: return {**entry, "verdict": "different", "example": seen, "safe": False}
+        same = self.proved("requires", 1, [*f0.requires, *f1.requires], [[Sym("="), due(0), due(1)]])
+        return {**entry, "verdict": "equivalent" if same else "changed, review it", "safe": same}
 
     def implies(self, kind, side, p, q, missing):
         """Does clause set p (of version `side`) imply clause set q (of the other version)?
@@ -455,7 +477,7 @@ class Spec:
         both = lambda xs: True if not xs else ren(xs[0]) if len(xs) == 1 else [Sym("and")] + [ren(x) for x in xs]
         extra = [(res, self.f1.ret)] if kind == "ensures" else []
         fn = A.Fn(**{**self.f1.__dict__, "name": "spec$implies", "params": [*self.f1.params, *extra], "ret": "Bool",
-                     "effects": set(), "fail_type": None, "domain": {}, "requires": [ren(x) for x in (*pre, *p)],
+                     "effects": set(), "fail_type": None, "fails": [], "domain": {}, "requires": [ren(x) for x in (*pre, *p)],
                      "ensures": [[Sym("="), Sym("result"), True]], "body": both(q)})
         m = A.copy_module(w.mod, {**w.mod.fns, fn.name: fn})
         try: return axon_smt.z3_prove(fn, m)[0] == "proved"
@@ -532,7 +554,7 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
         for a, b in pairs:
             if h0[a] == h1[b] or not wanted(b): continue
             s = Spec(w0, f0[a], w1, f1[b])
-            contracts += [c for c in (s.compare("requires"), s.compare("ensures")) if c]
+            contracts += [c for c in (s.compare("requires"), s.compare("ensures"), s.compare_fails()) if c]
             w1.use()
         for a, b in pairs:
             if f0[a].domain != f1[b].domain and wanted(b):
@@ -544,7 +566,7 @@ def diff(old_path, new_path, names=(), cases=CASES, seconds=FN_SECONDS, spec_gat
         A.disarm(); signal.signal(signal.SIGALRM, old_handler)
     tests = diff_tests(w0, w1)
     w1.use()
-    lost = [n for n in gone if f0[n].requires or f0[n].ensures]
+    lost = [n for n in gone if f0[n].contracts()]
     contracts += diff_rules(w0, w1)
     w1.use()
     risks = ([f"{c['clause']} of '{c.get('fn') or c['type']}': {c['verdict']}" for c in contracts if not c["safe"]]

@@ -72,16 +72,16 @@ def job(path):
         missed = [x for x in mod.fns if t in uses[x] and new[x] == old[x]]
         if missed: bad.append({"case": f"{name}: change of the type {t}", "missed": missed[:8]})
     for f in rnd.sample(sorted(mod.fns), min(MOST, len(mod.fns))):
-        g = mod.fns[f]; mine = set(words([*g.requires, *g.ensures, g.body]))
+        g = mod.fns[f]; mine = set(words([*g.requires, *g.ensures, *g.fails, g.body]))
         free = [x for x in sorted(mod.fns) if x != f and x not in mine and x not in dict(g.params) and ("fn", x) not in A.fn_refs(g)]
         if not g.params or not free: continue
         q, z = rnd.choice(g.params)[0], rnd.choice(free)
         if str(q) in mod.fns: continue
-        keep = {x: (h.params, h.requires, h.ensures, h.body) for x, h in mod.fns.items()}
-        for x, h in mod.fns.items(): h.requires, h.ensures, h.body = (renamed(e, q, z, f, x == f) for e in (h.requires, h.ensures, h.body))
+        keep = {x: (h.params, h.requires, h.ensures, h.fails, h.body) for x, h in mod.fns.items()}
+        for x, h in mod.fns.items(): h.requires, h.ensures, h.fails, h.body = (renamed(e, q, z, f, x == f) for e in (h.requires, h.ensures, h.fails, h.body))
         g.params = [(A.Sym(z) if a == q else a, t) for a, t in g.params]; hs = A.Hasher(mod); n += 1
         wrong = sorted(x for x in mod.fns if hs.h(x) != old[x]); caller = ("fn", z) in A.fn_refs(g)
-        for x, h in mod.fns.items(): h.params, h.requires, h.ensures, h.body = keep[x]
+        for x, h in mod.fns.items(): h.params, h.requires, h.ensures, h.fails, h.body = keep[x]
         if wrong or caller: bad.append({"case": f"{name}: parameter {q} of {f} renamed to {z}", "changed without reason": wrong[:8], "false caller": caller})
     return name, n, bad
 

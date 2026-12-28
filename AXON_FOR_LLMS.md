@@ -61,7 +61,26 @@ test opt: match first_even([1, 4]) { Some(v) => v == 4, None => false }
 State a rule about data once, as `invariant EXPR` after a record or a constructor (over its fields; it may call pure functions, `invariant total == sum_of(items)`). A value
 that breaks it cannot exist: making one is `E_TYPE_INVARIANT`, random tests use valid values only, and `prove` may rely on it.
 
-Other clauses: `effects io` (print/files), `effects fail` / `effects fail T` (call `fail(...)`),
+**Failures** are in the signature: which one, when, and nothing else (`examples/failures.axs`).
+
+```rust
+type BankError = Insufficient(missing: Int) | Frozen
+fn withdraw(balance: Int, amount: Int) -> Int
+  requires 0 <= amount && 0 <= balance
+  effects fail BankError                       // may fail with a BankError; without a type: fail("text")
+  fails if amount > balance                    // exactly then: tested, and often proved
+{ if amount > balance { fail(Insufficient(amount - balance)) }
+  balance - amount }
+
+fn both(b: Int) -> Int requires 5 <= b effects fail BankError { withdraw(withdraw(b, 5), 5) }  // a call passes the failure on
+fn left(b: Int, n: Int) -> Int requires 0 <= n && 0 <= b {
+  match try withdraw(b, n) { Ok(rest) => rest, Err(_) => b }        // `try` makes it a value: no `effects fail` here
+}
+```
+
+`try f(x)` is a `Result<T, E>`; `let Ok(v) = try f(x) else { return 0 }` works too. A broken contract is a bug, not a failure: `try` does not catch it.
+
+Other clauses: `effects io` (print/files),
 `domain n in 0..100` (property-test range for an Int or List<Int> parameter), `doc "text"`.
 
 ## Types
@@ -116,7 +135,7 @@ Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 - Format strings and macros: build strings with `+` and `to_str(x)`: `"n = " + to_str(n)`.
 - Maps and sets: use a list of records, or `List<Bool>` / `List<Int>` indexed by a number.
 - Methods and `impl`: write functions; `p.f(x)` calls `f(p, x)`.
-- `?`, `unwrap`, `Result`: use `match`, `let ... else`, `unwrap_or(o, d)`, or `effects fail`.
+- `?`, `unwrap`, exceptions: a call of a function with `effects fail` passes the failure on by itself; `match try f(x) { Ok(v) => ..., Err(e) => ... }` handles it.
 - References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators.
 
 `let mut`, `struct`, `Type::Ctor`, `P { a: 1 }`, `i64`, `String`, `Vec<T>` and `&str` are read as the Axon form with a warning (`W_RUST_SYNTAX`);
@@ -162,7 +181,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
   that satisfy it. Unbounded recursion fails with `E_DEPTH` at 100,000 frames; self calls in tail
   position (`if n == 0 { acc } else { f(n - 1, acc + n) }`) run in constant stack.
 - `test name: expr` for examples, `test name fails CODE: expr` for expected errors (`E_OVERFLOW`,
-  `E_REQUIRES`, `E_ENSURES`, `E_INVARIANT`, `E_TYPE_INVARIANT`, `E_DECREASES`, `fail`).
+  `E_REQUIRES`, `E_ENSURES`, `E_FAILS`, `E_INVARIANT`, `E_TYPE_INVARIANT`, `E_DECREASES`, `fail`).
 - `prove` handles Int/Bool/Str/List/U64/Float, tuples, records, sum types and `Option` (not with a Float inside, not recursive types), recursion with a structural decrease (`n - 1`,
   `xs.slice(1, xs.len())`), loops with `invariant`/`decreases`, and calls to proved functions. For a
   loop, write the invariant that makes the `ensures` follow.
@@ -183,6 +202,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
 | `E_EFFECT` | undeclared effect (`io`, `fail`, `ffi`, `clock`, `random`, `fs`, `net`) | add `effects ...` or remove the effect |
 | `E_REQUIRES` | a precondition failed (yours or a builtin's) | the caller must establish it |
 | `E_ENSURES` | a postcondition failed | fix the body or the contract |
+| `E_FAILS` | the function failed although no `fails if` holds, or returned although one does | correct the condition or the body; callers rely on it |
 | `E_OVERFLOW` | i64 overflow | bound the inputs with `requires`, or use U64 for wrapping |
 | `E_TYPE_INVARIANT` | a value would break the `invariant` of its type | compute the fields that it mentions together, in one constructor call, or refuse the input before; do not weaken the rule |
 | `E_INVARIANT` / `E_DECREASES` | a loop invariant broke / the measure did not decrease | fix `next` values, the invariant, or the measure |
@@ -192,6 +212,7 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
 | `W_HOLE` / `E_HOLE` | a hole `??` is left / was reached | write an expression of the `expected` type |
 | `E_TIMEOUT` | a test ran 10 s in a loop without a measure | add `decreases EXPR`: the error then shows the stuck iteration |
 | `W_NAMED_REQUIRED` | a positional argument looks swapped | use the named call in the `fix` |
+| `W_FAILURE_IGNORED` | nothing reads the result of `try f(x)` | `match` it, or drop `try` and let the failure pass on |
 | `W_WEAK_COVERAGE` | the property test rejected > 90% of inputs (`requires`) | add `domain`, or test through a wrapper that builds valid inputs |
 | `W_SLOW` | one property-test case took > 2 s | bound the inputs; if it says "may not terminate", check the decrease |
 | `W_IMPLICIT_CONSTRAINT` | a generic `T` is compared without `T: Ord` | declare `fn f<T: Ord>` |

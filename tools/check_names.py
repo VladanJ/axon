@@ -110,7 +110,8 @@ def renamed(a):
         return name, [{"case": f"{name} round {rnd}", "file": p, "got": {k: v for k, v in got.items() if k in ("check", "load") or tests.get(back.get(k, k), "?")[0] != v[0]}}]
     mod = A.load_file(p); hs = A.Hasher(mod)
     if not typed & set(new):  # the names of types, constructors and fields are part of what a function is
-        wrong = [f for f, h in old.items() if hs.h(new.get(f, f)) != h]
+        here = lambda f: f if f in mod.fns else next(x for x in mod.fns if x.startswith(f + "__"))  # a word of the core, such as `try`, has another name inside
+        wrong = [f for f, h in old.items() if hs.h(here(new.get(f, f))) != h]
         if wrong: bad.append({"case": f"{name} round {rnd}", "file": p, "other hashes": wrong[:6]})
     if cargo:
         run = lambda q: subprocess.run([sys.executable, os.path.join(ROOT, "tools", "difftest.py"), q, "5"], capture_output=True, text=True, cwd=ROOT)

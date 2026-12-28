@@ -6,7 +6,7 @@ surface text and translates it. Mutable-looking code is translated to immutable 
 the termination measure inferred), and `return` inside a loop becomes an exit flag.
 """
 import re
-from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS, LIB, WORLD
+from axon import Sym, Str, AxError, U64, RESERVED as CORE_RESERVED, u64_literal, FAILS, LIB, WORLD, RESULT, OK, ERR
 
 LIB_NAMES = LIB | set(WORLD)
 KEYWORDS = {"fn", "let", "var", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "type",
@@ -27,7 +27,6 @@ WRONG_TYPE = {**dict.fromkeys(("i32", "u32", "i16", "u16", "i8", "u8", "i128", "
               "char": "use Str: a character is a Str of length 1, `s.code()` is its number", "Char": "use Str: a character is a Str of length 1, `s.code()` is its number",
               "void": "use Unit, or leave the result out", "Array": "use List<T>", "list": "use List<T>", "array": "use List<T>", "Box": "write T alone: a type may contain itself",
               "Tuple": "write the types in parentheses: `(Int, Str)`", "tuple": "write the types in parentheses: `(Int, Str)`",
-              "Result": "declare `effects fail` and call `fail(\"message\")`; or declare `type Answer = Good(value: Int) | Bad(reason: Str)`",
               **dict.fromkeys(("HashMap", "BTreeMap", "Map", "Dict", "dict"), "there are no maps: use List<Entry> with `type Entry { key: Str, value: Int }`"),
               **dict.fromkeys(("HashSet", "BTreeSet", "Set"), "there are no sets: use a List and `xs.contains(x)`")}
 NO_MAP = "there are no maps: use a list of records, `[Entry(key: \"a\", value: 1)]` with `type Entry { key: Str, value: Int }`"
@@ -224,6 +223,9 @@ class Parser:
                 while self.t[j][0] != "EOF" and (depth or self.t[j][1] == "("): depth += {"(": 1, ")": -1}.get(self.t[j][1], 0) if self.t[j][0] == "OP" else 0; j += 1
                 while self.t[j][1] == "invariant" or self.t[j][0] == "NL" and self.t[j + 1][1] == "invariant": j = self.rule_end(j + 1)  # v0.109
                 while self.t[j][0] == "NL" and self.t[j + 1][1] == "|": j += 1
+        # v0.111: Result<T, E> with Ok(v) and Err(e) is builtin, unless the module declares one of these names itself
+        self.result = {} if self.types & {"Result"} or self.ctors & {"Ok", "Err"} else {"Result": RESULT, "Ok": OK, "Err": ERR}
+        if self.result: self.ctors |= {"Ok", "Err"}
         CAPITALS.clear()
         self.nmatch = 0  # v0.106: values that a `match` looks at, so far
         self.assumes, self.nholes = [], 0  # v0.94: `assume "..."` of the current item; holes so far
@@ -295,7 +297,7 @@ class Parser:
     def path(self, name, ln):
         """`Color::Red` is `Red`: constructors need no type in front (v0.106)."""
         self.eat("::"); member = self.eat(kind="ID")[1]
-        if (name in self.types or name == "Option") and member[:1].isupper():
+        if (name in self.types or name == "Option" or name in self.result) and member[:1].isupper():
             self.habit(ln, f"`{name}::{member}` was read as `{member}`", "write constructors without their type")
             return member
         raise err(f"'{name}::{member}' has no meaning here", ln, fix=PATHS.get(f"{name}::{member}") or f"a function of a module is called with a dot: `{name}.{member}(...)`")
@@ -507,6 +509,7 @@ class Parser:
         if self.at("["):
             self.eat(); t = self.typ(); self.eat("]"); self.habit(ln, "the type `[T]` was read as `List<T>`", "write `List<T>`"); return [Sym("List"), t]
         name = self.eat(kind="ID")[1]
+        if name in self.result: name = self.result[name]
         if name in SAME_TYPE and name not in self.types:
             self.habit(ln, f"the type `{name}` was read as `{SAME_TYPE[name]}`", f"write `{SAME_TYPE[name]}`"); name = SAME_TYPE[name]
         if name == "Fn" and self.at("("):  # ToDo P1-4 part 2: Fn(Int, Int) -> Int
@@ -560,21 +563,26 @@ class Parser:
         ret = Sym("Unit")
         if self.at(":"): self.habit(ln, "`fn f(...): T` was read as `fn f(...) -> T`", "write `->` before the type of the result"); self.eat(); ret = self.typ()
         elif self.at("->"): self.eat("->"); ret = self.typ()
-        clauses = {"requires": [], "ensures": [], "effects": [], "domain": [], "doc": None}
+        clauses = {"requires": [], "ensures": [], "fails": [], "effects": [], "domain": [], "doc": None}
         self.nl()
         while not self.at("{"):
             kw = self.peek()
             if self.at("requires") or self.at("ensures"):
                 self.eat(); clauses[kw[1]].append(self.expr())
+            elif self.peek()[:2] == ("ID", "fails"):  # v0.111, contextual like the `fails` of a test
+                self.eat()
+                if not self.at("if"): raise err("`fails` needs a condition", kw[2], fix="write `fails if n < 0`; what the function fails with stands in `effects fail`")
+                self.eat(); clauses["fails"].append(self.expr())
             elif self.at("effects"):
                 self.eat()
                 while self.peek()[0] == "ID":
                     eff_name = self.eat()[1]
-                    if eff_name == "fail" and self.peek()[0] == "ID":
+                    if eff_name == "fail" and self.peek()[0] == "ID" and not (self.peek()[1] == "fails" and self.at("if", 1)):
                         clauses["effects"].append([S("fail"), self.typ()])
                     else:
                         clauses["effects"].append(eff_name)
                     if self.at(","): self.eat(",")
+                    if self.peek()[:2] == ("ID", "fails") and self.at("if", 1): break
             elif self.at("domain"):
                 self.eat(); pn = self.eat(kind="ID")[1]; self.eat("in")
                 lo = self.signed_int(); self.eat(".."); hi = self.signed_int()
@@ -583,7 +591,7 @@ class Parser:
             elif self.at("doc"):
                 self.eat(); clauses["doc"] = self.eat(kind="STR")[1]
             else:
-                raise err(f"expected requires/ensures/effects/domain/assume/doc or '{{', found {kw[1]!r}", kw[2])
+                raise err(f"expected requires/ensures/fails if/effects/domain/assume/doc or '{{', found {kw[1]!r}", kw[2])
             self.nl()
         clauses["pub"] = pub
         body = self.block()
@@ -625,6 +633,8 @@ class Parser:
                 if self.peek()[0] == "EOF" or self.at("}"):
                     break
                 self.nl()
+        for st in stmts[:-1]:
+            if st[0] == "expr" and st[1][0] == "try": note("W_FAILURE_IGNORED", st[-1], "nothing reads whether this call failed", "look at it: `match try f(x) { Ok(_) => ..., Err(e) => ... }`; or leave out `try`, then the failure goes to the caller")
         self.eat("}")
         self.close_scope()
         return stmts
@@ -778,7 +788,18 @@ class Parser:
             if self.peek()[:2] == ("ID", "mut"): raise err("there are no mutable references", ln, fix="pass the value and use the result: `xs = f(xs)`")
             self.habit(ln, "`&x` was read as `x`: there are no references", "write the value alone"); return self.unary()
         if self.at("~"): self.eat(); return ("bitnot", self.unary(), ln)
+        if self.peek()[:2] == ("ID", "try") and (self.peek(1)[0] == "ID" or self.at("{", 1) and (self.t[self.p - 1][0] == "NL" or self.t[self.p - 1][1] in (";", "{", "=", "return", "=>", "(", ","))): return self.try_()
         return self.postfix(self.primary())
+
+    def try_(self):
+        """`try f(x)`: Ok(v), or Err(e) if f fails (v0.111)."""
+        ln = self.eat()[2]; how = "`match try f(x) { Ok(v) => ..., Err(e) => ... }`"
+        if self.at("{"): raise err("`try` takes one call, not a block", ln, fix=f"write {how}")
+        if not self.result: raise err("`try` gives Ok(v) or Err(e), and this module has its own `Result`, `Ok` or `Err`", ln, code="E_DUPLICATE", fix="remove that type, if it means the same, or rename it")
+        e = self.postfix(self.primary())
+        if e[0] not in ("call", "mcall") or e[1] == "fail":
+            raise err("`try` takes the call of a function that may fail", ln, fix="a wrong index is a mistake in the program: check it before, `if i < xs.len() { ... }`" if e[0] == "index" else f"write {how}")
+        return ("try", e, ln)
 
     def args(self):
         self.eat("(")
@@ -815,7 +836,7 @@ class Parser:
                 e = ("callv", e, self.args(), ln)
             elif self.at("?"):
                 passes_on = self.peek(1)[0] in ("NL", "EOF") or self.peek(1)[1] in (";", ")", ",", "}", ".", "]", "+", "*", "/")
-                raise err("there is no operator `?`", ln, fix="an error goes to the caller by itself: write `f(x)`, and `effects fail` in the head of this function. For an Option: `let Some(x) = o else { return None }`"
+                raise err("there is no operator `?`", ln, fix="an error goes to the caller by itself: write `f(x)`, and `effects fail` in the head of this function. For an Option: `let Some(x) = o else { return None }`; for a Result: `let Ok(x) = r else { ... }`"
                           if passes_on else "write `if c { a } else { b }`")
             elif self.peek()[:2] == ("ID", "as") and self.peek(1)[0] == "ID":
                 to = self.peek(1)[1]
@@ -886,6 +907,7 @@ class Parser:
             self.habit(ln, "`mut` in a pattern was read as `var`", "write `var (a, b) = ...`, or `var x = a` for one of them"); return ("var", name)
         if self.at("::"): name = self.path(name, ln)
         if name == "_": return WILD
+        if name in ("Ok", "Err"): name = self.result.get(name, name)
         if self.at("."): self.eat(); name = f"{name}.{self.eat(kind='ID')[1]}"  # ToDo R6: a qualified pattern ctor: `mod.Ctor(x) => ...`
         elif not name[:1].isupper():
             if self.at("("): raise err(f"'{name}' is no constructor: they start with a capital letter", ln)
@@ -901,7 +923,7 @@ class Parser:
                     raise err(f"'{c[1]}' is not a constructor of this module", ln, code="E_TYPE", fix=_suggest(c[1], list(self.ctors)) or "start the name of a variable with a small letter")
                 if self.at(","): self.eat(",")
             self.eat(")")
-        if not subs and name not in self.ctors and "." not in name: CAPITALS.add(name)
+        if not subs and name not in self.ctors and "." not in name and "__" not in name: CAPITALS.add(name)
         return ("ctor", name, subs)
 
     def match(self):
@@ -1091,6 +1113,7 @@ class Parser:
         if tk[0] == "ID":
             self.eat(); name = tk[1]
             if self.at("::"): name = self.path(name, ln)
+            if name in ("Ok", "Err"): name = self.result.get(name, name)
             if self.at("("): return ("call", name, self.args(), ln)
             if name[:1].isupper() and self.at("{") and self.peek(1)[0] == "ID" and (self.at(":", 2) or self.at(",", 2)):  # v0.106: P { a: 1 } and P { a, b }
                 self.habit(ln, "`P { a: x }` was read as `P(a: x)`", f"write `{name}({self.peek(1)[1]}: ...)`")
@@ -1213,7 +1236,7 @@ def shape(p):
 
 def case_text(ctor, n):
     """`Some(_)`, `None`, `(_, _)`"""
-    return ("" if ctor.startswith("Tuple__") else ctor) + (f"({', '.join('_' * n)})" if n else "")
+    return ("" if ctor.startswith("Tuple__") else re.sub("__0$", "", ctor)) + (f"({', '.join('_' * n)})" if n else "")
 
 
 def bound(p, out):
@@ -1522,6 +1545,7 @@ IO_BUILTINS = {"print", "open", "read", "close", *WORLD}
 def calls_any(x, own, ext):
     """Does a surface expression call a function in `own` (names) or `ext` ((module, name) pairs)?"""
     if isinstance(x, (tuple, list)):
+        if len(x) == 3 and x[0] == "try" and isinstance(x[1], tuple) and own is Translator.failing: return any(calls_any(y, own, ext) for y in (x[1][1:3] if x[1][0] == "call" else x[1][1:4]) if not isinstance(y, str))
         if x and x[0] == "call" and isinstance(x[1], str) and x[1] in own: return True
         if len(x) > 2 and x[0] == "mcall" and isinstance(x[2], str) and (x[2] in own or (
                 isinstance(x[1], tuple) and x[1][0] == "name" and (x[1][1], x[2]) in ext)): return True
@@ -2027,6 +2051,7 @@ class Translator:
             Translator.cv_n = getattr(Translator, "cv_n", 0) + 1
             tmp = S(f"$cv{Translator.cv_n}")
             return [S("let"), tmp, self.E(e[1], env), [tmp] + [self.E(a, env) for _, a in e[2]]]
+        if k == "try": return [S("try"), self.E(e[1], env)]
         if k == "mcall":
             name, args = e[2], e[3]
             if name == "code": name = "str-code" if args else "code"
@@ -2481,6 +2506,7 @@ def translate(src, effects_of=lambda module: {}, prefix=None, keep_lines=False):
                   [S("returns"), rett], [S("effects")] + effects]
             if cl["requires"]: f.append([S("requires")] + [tr.E(x, env) for x in cl["requires"]])
             if cl["ensures"]: f.append([S("ensures")] + [tr.E(x, env) for x in cl["ensures"]])
+            if cl["fails"]: f.append([S("fails")] + [tr.E(x, env) for x in cl["fails"]])
             if cl["domain"]: f.append([S("domain")] + [[S(core_name(p)), lo, hi] for p, lo, hi in cl["domain"]])
             if cl["assumes"]: f.append([S("assumes")] + [Str(x) for x in cl["assumes"]])
             if cl["doc"]: f.append([S("doc"), Str(cl["doc"])])

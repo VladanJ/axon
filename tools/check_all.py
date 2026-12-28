@@ -407,6 +407,8 @@ def main(argv):
                       # v0.108: what the prover says about tuples, records, sum types and Option, against runs on concrete inputs
                       ("measures", ["tools/check_measures.py"]),  # v0.110: the inferred measures of loops
                       ("invariants", ["tools/check_invariants.py"] + ([] if a.quick else ["--cargo"])),  # v0.109: invariants of types
+                      ("failures", ["tools/check_failures.py"] + ([] if a.quick else ["--cargo"])),  # v0.111: `try` and `fails if`
+                      ("prove_fail_fuzz", ["tools/prove_fail_fuzz.py", "--count", "1500" if a.quick else "10000"]),
                       ("prove_data_fuzz", ["tools/prove_data_fuzz.py", "--count", "3000" if a.quick else "15000"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)
