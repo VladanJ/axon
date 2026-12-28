@@ -1,0 +1,40 @@
+ 82662 translated
+ 23197 python: Dict
+ 11681 a value of type function
+  8143 a value of type dict
+  7502 a variable with values of different types
+  6477 too few tests that Python passes
+  6303 axon: a test fails
+  3963 python: DictComp
+  3010 Str where Float is needed
+  2945 sorting by a key
+  2841 a target
+  2729 an expression as a statement
+  2642 a power
+  2624 no simple tests
+  2597 two targets
+  2016 a loop variable that is assigned
+  1952 raise
+  1023 a range
+   994 python: Set
+   940 the tested function is missing
+   891 the function round
+   840 too slow
+   777 a keyword
+   737 parameters with defaults or stars
+   709 
+   563 the method capitalize
+   557 the method pop
+   534 a number beyond Int
+   485 python: Starred
+   450 a value of type set
+   374 sorting Float
+   355 order of 
+   342 the function int
+   313 python: attribute
+   286 the method find
+   279 two generators
+   255 a negative index into an expression
+   254 the method title
+   223 python: Nonlocal
+   218 arithmetic on 
