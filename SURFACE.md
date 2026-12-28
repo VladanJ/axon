@@ -32,7 +32,7 @@ import lists                                 // a module: loads lists.axs/.ax ne
 import util.lists                            // dots become path separators: util/lists.axs
 type Shape = Circle(r: Int) | Rect(w: Int, h: Int) | Empty     // sum type
 type Tree<T> = Leaf | Node(left: Tree<T>, value: T, right: Tree<T>)   // generic sum type (v0.66)
-type Result<T, E> = Ok(value: T) | Err(error: E)               // a generic sum type with two parameters
+type Either<A, B> = Left(value: A) | Right(value: B)           // a generic sum type with two parameters
 type Point { x: Int, y: Int }                // record: one constructor named like the type
 type Box<T> { value: T }                     // generic record
 fn largest<T: Ord>(xs: List<T>) -> T { ... } // a constrained type parameter (v0.80): Ord, Eq, Show
@@ -41,6 +41,7 @@ fn name(a: Int, b: List<Str>) -> Option<Int> // `-> T` omitted means Unit
     requires a >= 0                          // optional clauses, one per line, before `{`
     ensures result != None
     effects io                               // default: pure. Others: io, fail, or fail T (typed)
+    fails if a > 100                         // only with `effects fail`: it fails exactly then (v0.111)
     domain a in 0..100                       // property-test inputs for Int / List<Int> params
     doc "text"
 { body }
@@ -78,12 +79,28 @@ Types: `Int` (64-bit in compiled code; overflow is an error), `Float` (64-bit IE
 | `for (a, b) in ps { ... }`, `for (i, x) in xs.enumerate() { ... }` | A list of tuples; each element with its index |
 | `break`, `continue` | Leave / skip to the next iteration of the innermost loop |
 | `fail("message")` | The `fail` effect (declare `effects fail`); `fail(Ctor(...))` for typed failure (declare `effects fail T`) |
+| `try f(x)` | The outcome of a function that may fail, as a value: `Ok(v)` or `Err(e)` of the builtin type `Result<T, E>` (v0.111). See [Failures](#failures-v0111) |
 | `assume "text"` | Records an unconfirmed assumption; no runtime effect, listed in every report (also at the top level or as a clause) |
 | `??` / `?? : T` | A hole, usable wherever an expression is: `check` says which type is needed, running it is `E_HOLE` |
 | `test t replay "FILE": e` | Top level: a test whose clock, files, ... answer as recorded (SPEC §5.1) |
 | any expression | e.g. `print(s)` (declare `effects io`) |
 
 The **last expression** of a block is its value (no `return` needed).
+
+### Failures (v0.111)
+
+`effects fail T` says which failure a function may end with, `fails if COND` when. A call of such a function passes the failure on to the caller, who has to
+declare it as well; `try` in front of the call makes it a value instead:
+
+```rust
+match try withdraw(a, 30) { Ok(b) => b.balance, Err(Insufficient(m)) => -m, Err(Frozen) => 0 }
+let Ok(b) = try withdraw(a, 30) else { return 0 }
+let r: Result<Account, BankError> = try withdraw(a, 30)
+```
+
+`try` takes one call, not a block, and there is no `catch` and no `?`. `Ok`, `Err` and `Result` are ordinary names of a builtin type: values can be returned, compared and
+put into lists. A module that declares one of these names itself keeps its own and cannot use `try` (`E_DUPLICATE`). `try` is a keyword only in front of a call;
+a variable may still be called `try`. SPEC §5.0 has the rules of `fails if`.
 
 **Every value counts (v0.105).** A value that nothing reads is still checked and computed: `let x = xs[9]` or `let ok = check(n)` breaks a contract although `x`
 and `ok` are never used, and `let x = p.typo` is an error. The declared type of a variable is compared with its value and is the type of the variable.
@@ -203,7 +220,7 @@ never bytes (`"héllo".len()` is 5, `"héllo"[1]` is `"é"`). Characters are 1-c
 point: `'a' <= c && c <= 'z'` works.
 
 Strings (`s.f(...)`): `len`, `s[i]`, `slice(a, b)`, `contains(sub)`, `find(sub) -> Option<Int>`, `split(sep)`
-(keeps empty parts: `"a  b".split(" ")` → `["a", "", "b"]`), `trim()` (spaces only), `starts_with(p)`,
+(keeps empty parts: `"a  b".split(" ")` → `["a", "", "b"]`), `trim()` (spaces, tabs and line ends, as `is_space`), `starts_with(p)`,
 `ends_with(p)`, `upper()`, `lower()` (ASCII letters only), `chars()`, `reverse()`, `parse_int() -> Option<Int>`
 (strict: an optional `-` then one or more ASCII digits, any number of leading zeros, value must fit in 64 bits;
 `+`, spaces, `_` are rejected), `code()` (code point of a 1-char string), `s.code(i)` (code point at index i),

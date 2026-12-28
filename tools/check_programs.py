@@ -9,7 +9,7 @@ All programs must check and all tests must pass. CASES below are fixed programs,
 With --rust the programs are compiled together and their tests run in Rust (needs cargo).
 
 Since v0.106 the programs also use patterns (literals, ranges, `|`, nested, guards, several values), `if let`, `let ... else`, slices and `a..=b`; since v0.107
-tuples, and every fifth program is translated in the way that is meant for large functions (`Translator.once`).
+tuples, and every fifth program is translated in the way that is meant for large functions (`Translator.once`); since v0.111 `match try f(x)`.
 
 usage: python3 tools/check_programs.py [--n PROGRAMS] [--from SEED] [--jobs N] [--rust] [--old] [--keep DIR]        exit 0 iff everything holds
 AXON_ROOT=DIR tests another checkout; --old leaves out what is new in v0.106 (negative control: 254 of the first 400 such programs fail in v0.104).
@@ -233,6 +233,21 @@ class Gen:
             if at and r.random() < .7: q, i = r.choice(at); a, fa = X(q); return f"{a}.{i}", lambda e: fa(e)[1 + i]
             if t in ("Int", "Bool") and r.random() < .5: a, fa = X(T3); i = int(t == "Bool"); return f"{a}.1.{i}", lambda e: fa(e)[2][1 + i]
             if t in PARTS[T2] and (y := X(LT)) and "[]" not in y[0]: i = PARTS[T2].index(t); (a, fa), (b, fb) = y, X("Int"); return f"{a}[{b}].{i}", lambda e: idx(fa(e), fb(e))[1 + i]
+        if self.tuples and r.random() < .1:  # v0.111: the failure of a call as a value; an overflow or a broken contract is none
+            fs = [g for g in self.fns if g["fail"]]
+            if fs:
+                g = r.choice(fs); args = [self.expr(pt, env, d - 1, True) for _, pt in g["params"]]; fa = [f for _, f in args]; n, q = self.name("m"), self.name("m")
+                (a, fv), (b, fe) = self.expr(t, {**env, n: (g["ret"], False)}, d - 1, pure), self.expr(t, {**env, q: ("Str", False)}, d - 1, pure)
+
+                def caught(e):
+                    vs = [f(e) for f in fa]
+                    try: v = g["run"](vs)
+                    except Err as x:
+                        if x.args[0] != "fail": raise
+                        e[q] = "no"; return fe(e)
+                    e[n] = v; return fv(e)
+                arms = [f"Ok({n}) => {a}", f"Err({q}) => {b}"]; r.shuffle(arms)
+                return f"(match try {g['name']}({', '.join(a for a, _ in args)}) {{ {', '.join(arms)} }})", caught
         k = r.random()
         if k < .10:
             (c, fc), (a, fa), (b, fb) = X("Bool"), X(t), X(t)
@@ -323,7 +338,7 @@ class Gen:
         if k == 4: a, fa = X(P); return f"{a}.s", lambda e: fa(e)[2]
         if k == 5: (a, fa), (b, fb) = X("Str"), X("Int"); return f"{a}[{b}]", lambda e: idx(fa(e), fb(e))
         if k == 6: a, fa = X(LS); return f'{a}.join("-")', lambda e: size("-".join(fa(e)))
-        if k == 7: a, fa = X("Str"); return f"{a}.trim()", lambda e: fa(e).strip(" ")
+        if k == 7: a, fa = X("Str"); return f"{a}.trim()", lambda e: fa(e).strip(" \t\n\r")
         (a, fa), (b, fb) = X("Str"), X("Int"); n = self.name("t")
         return f"{a}.slice(0, min({a}.len(), 2))", lambda e: (fa(e), fa(e))[1][:2]
 

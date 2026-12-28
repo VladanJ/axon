@@ -98,6 +98,17 @@ explicit slice of typeclasses: declared at each type parameter, enforced at ever
 
 **Not taken (and reversed):** Rust *allows* shadowing (`let x = x + 1`); Axon **forbids** it (`E_SHADOW`), because one name with two meanings in a scope is a classic source of LLM confusion. The borrow checker isn't needed without mutation. Linear/unique types for a future `state` effect are under consideration.
 
+## Blood
+
+[Blood](https://github.com/anomalyco/blood) is a general-purpose language, public since December 2026, that also names coding agents as its users. Read at commit `7c7526c33`: its documentation, examples and parts of its source; not installed or run.
+[AXON_VS_BLOOD.md](./AXON_VS_BLOOD.md) compares both languages.
+
+| Borrowed | In Axon |
+|---|---|
+| A caller must handle or declare every failure (`fails { ... }`, `?`, `catch`) | `effects fail T` declares it since v0.12; `try f(x)` handles it since v0.111, as a value that `match` has to cover |
+
+**Axon's own twist:** `fails if COND` also says *when*, in both directions, tested and where possible proved. Blood's signature says only what may go wrong.
+
 ## Elm
 
 | Borrowed | In Axon |

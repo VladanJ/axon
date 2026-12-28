@@ -61,7 +61,7 @@ GOOD = [  # (name, program with a test t, code of the expected warning or None)
 ]
 BAD = [  # (name, program, code, line, a regular expression for the message and the fix)
     ("type of another size", "fn f(x: Int,\n     y: i32) -> Int { 1 }", "E_TYPE_SYNTAX", 2, "i32.*use Int"), ("map type", "fn f(x: HashMap<Str, Int>) -> Int { 1 }", "E_TYPE_SYNTAX", 1, "no maps: use List<Entry>"),
-    ("Result", "fn f(x: Int) -> Result<Int, Str> { x }", "E_TYPE_SYNTAX", 1, "effects fail"), ("a field twice", "type Q {\n    a: Int,\n    b: Int,\n    a: Str,\n}", "E_FORM", 4, "'a' is declared twice.*rename"),
+    ("Result", "fn f(x: Int) -> Result<Int, Str> { x }", "E_TYPE", 1, r"Ok\(x\).*effects fail"), ("a field twice", "type Q {\n    a: Int,\n    b: Int,\n    a: Str,\n}", "E_FORM", 4, "'a' is declared twice.*rename"),
     ("a constructor twice", P + "type S = Q(x: Int)\n    | P", "E_DUPLICATE", 3, "'P' is already defined"), ("unknown import", "import nowhere\nfn f() -> Int { 1 }", "E_IMPORT", 1, "nowhere"),
     ("type of a field", "type Q {\n    a: Int,\n    b: Foo,\n}", "E_TYPE_SYNTAX", 3, "Foo"), ("macro", "fn f(x: Int) -> Str { format!(\"{}\", x) }", "E_SYNTAX", 1, r"to_str\(n\)"),
     ("f-string", "fn f(x: Int) -> Str { f\"{x}\" }", "E_SYNTAX", 1, r"to_str\(n\)"), ("vec!", "fn f(x: Int) -> List<Int> { vec![x] }", "E_SYNTAX", 1, r"write `\[a, b\]`"),

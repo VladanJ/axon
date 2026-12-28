@@ -4,6 +4,41 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.111: failures in signatures: when a function fails, and what the caller does about it
+
+```rust
+fn withdraw(a: Account, amount: Int) -> Account
+  effects fail BankError
+  fails if a.frozen || amount > a.balance
+
+match try withdraw(a, 30) { Ok(b) => ..., Err(Insufficient(m)) => ..., Err(Frozen) => ... }
+```
+
+Until now a signature said that a function may fail and with which type, but not when, and no Axon program could handle a failure: it went up to `run`. Now
+
+- **`try f(x)`** gives `Ok(v)` or `Err(e)`, an ordinary value of the builtin type `Result<T, E>`. Only failures are caught, never a broken contract;
+- **`fails if COND`** is exact: the function fails if a condition holds and only then. `test`, every call, compiled Rust and `prove` check both directions (`E_FAILS`), and callers may rely on it;
+- `prove` reads functions that may fail: before, one `fail` in a body made it give up. `diff` says if a new version fails more or less often, with an input;
+- a `try` that nothing reads is `W_FAILURE_IGNORED`. The syntax of other languages (`?`, `catch`, `is_ok`, `match f(x) { Ok ...`) gets one error with the Axon form.
+
+SPEC §5.0 has the rules, `examples/failures.axs` a bank account. **Where it comes from:** Blood puts the types of errors into signatures and makes callers write `?` or `catch`. Axon had the types;
+the exact condition is Axon's own addition. INFLUENCES.md has more.
+
+**How it is checked.** `tools/check_failures.py` (new gate step): 129 checks, 152 with Rust. `tools/prove_fail_fuzz.py` (new gate step): random functions that fail, call and handle each other; what `prove` calls proved is run on
+concrete inputs. No false proof in 28,000 functions, and five sabotages of the prover are noticed. Two of them were not at first: the generator made too few callers that depend on the condition of a callee. `check_programs` has `try` in its random programs.
+
+**An incompatible change: `trim()`** removes tabs and line ends too, as in Rust and Python. It removed only spaces, and SURFACE.md said so. `(str-trim s)` of the core is unchanged.
+**The hash of a function that calls `trim()` does not change although its meaning may**: library functions are part of a hash by name only. Check such functions by hand; `diff` between versions of a program cannot see it.
+
+**An old mistake found on the way.** A declared type named like the type parameters of the builtin tuples (`T0`) made a program with tuples fail with `E_FORM`.
+
+**z3 4.9.** Its usual engine runs out of time on simple questions (`n > 5`: can `n + 1` be too large?), and `prove` gave up. It now asks z3's other engine for a second before it gives up, with every version of z3.
+
+No function of the examples or of the benchmark programs has another hash.
+
+**Limits.** A function has one type of failure. `prove` does not read functions that may fail and have a loop or call themselves; those are tested. `fails if` says when, not with which value. In Rust, `try` builds the value it matches on.
+No model has used this yet, so there is no evidence that it helps models.
+
 ## v0.110: correct loops are no longer refused or stopped by a measure that nobody wrote
 
 ```rust

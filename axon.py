@@ -145,6 +145,14 @@ def tuple_size(name):
     return int(name[7:]) if name[:7] == "Tuple__" and name[7:].isdigit() else 0
 
 
+RESULT, OK, ERR = "Result__0", "Ok__0", "Err__0"  # v0.111: the builtin type of `try f(x)`; the author writes and sees Result, Ok and Err
+
+
+def shown_name(c):
+    """The name of a constructor or type as values show it: without its module, `tuple` for a tuple, and `Ok` for the builtin Ok__0 (v0.111)."""
+    return "tuple" if tuple_size(c) else c[:-3] if c in (RESULT, OK, ERR) else c.rpartition(".")[2] or c
+
+
 def vshow(v, limit=None):
     if isinstance(v, Rope): v = v._flatten()
     if v is None: return "unit"
@@ -153,7 +161,7 @@ def vshow(v, limit=None):
     if isinstance(v, Con):
         # constructors are registered qualified (mod.Ctor, ToDo R6); values print the local name,
         # matching Rust's AxShow (the variant name inside its `pub mod`)
-        return "(" + " ".join(["tuple" if tuple_size(v.ctor) else v.ctor.rpartition(".")[2] or v.ctor] + [vshow(x, limit) for x in v.fields]) + ")"
+        return "(" + " ".join([shown_name(v.ctor)] + [vshow(x, limit) for x in v.fields]) + ")"
     if isinstance(v, FileHandle):
         return "(File)"
     if isinstance(v, list):
@@ -411,6 +419,7 @@ def parse_type(t, path, tparams=()):
     if isinstance(t, list) and t and isinstance(t[0], Sym) and str(t[0]) in TYPES:
         want = len(TARITY[str(t[0])])
         if len(t) - 1 != want:
+            if t[0] == RESULT: raise AxError("E_TYPE_SYNTAX", f"type 'Result' takes 2 type arguments, got {len(t) - 1}", path, fix="write Result<T, E>: the type of the value and that of the error, for example `Result<Int, Str>`")
             raise AxError("E_TYPE_SYNTAX", f"type '{t[0]}' takes {want} type argument(s), "
                           f"got {len(t) - 1}", path, fix=surface_fix(f"write ({t[0]}" + " T" * want + ")", f"write {t[0]}<{', '.join('T' * want)}>") if want else
                           f"'{t[0]}' takes no type arguments")
@@ -445,7 +454,7 @@ def tstr(t):
     if t[0] == "Flex": return "?"  # ToDo R7: an unresolved inference variable prints as `?`
     if t[0] == "Adt":
         if tuple_size(t[1]): return "(" + ", ".join(tstr(a) for a in t[2]) + ")"
-        return t[1] + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
+        return (shown_name(t[1]) if t[1] == RESULT else t[1]) + ("<" + ", ".join(tstr(a) for a in t[2]) + ">" if t[2] else "")
     if t[0] == "Var": return t[1]
     if t[0] == "Fn": return "(Fn (" + " ".join(tstr(a) for a in t[1]) + ") " + tstr(t[2]) + ")"
     return f"({t[0]} {tstr(t[1])})"
@@ -516,6 +525,13 @@ class FnRef:
     def __init__(self, name): self.name = name
 
     def __repr__(self): return "<fn>"
+
+
+def may_fail(x, mod):
+    """Does the expression fail with something that is not caught in it (v0.111)?"""
+    if not isinstance(x, list) or not x: return False
+    if x[0] == "try" and len(x) == 2 and isinstance(x[1], list): return any(may_fail(y, mod) for y in x[1][1:])
+    return isinstance(x[0], Sym) and (x[0] == "fail" or x[0] in mod.fns and "fail" in mod.fns[x[0]].effects) or any(may_fail(y, mod) for y in x)
 
 
 def needs_named(params):
@@ -627,7 +643,7 @@ ARITH = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a *
 PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # precondition: b != 0
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
-SPECIAL = {"if", "let", "do", "list", "nil", "fail", "and", "or", "loop", "match", "case", "_",
+SPECIAL = {"if", "let", "do", "list", "nil", "fail", "try", "and", "or", "loop", "match", "case", "_",
            "forall", "exists", "lambda", "field", "Some", "None", "with-resource", "??"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "to_u64", "to_int",
@@ -734,11 +750,15 @@ RESERVED = SPECIAL | OTHER | set(ARITH) | set(PARTIAL) | set(CMP)
 # parameter can stand for (function types cannot instantiate one), so they document intent.
 CONSTRAINTS = {"Ord", "Eq", "Show"}
 COMPARABLE = ("Int", "Float", "U64", "Str")
-FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "domain", "doc", "pub", "assumes", "body")
+FN_CLAUSES = ("type-params", "params", "returns", "effects", "requires", "ensures", "fails", "domain", "doc", "pub", "assumes", "body")
 
 
 class Fn:
+    fails = []  # v0.111: `fails if`: the function fails exactly when one of these conditions holds
+
     def __init__(self, **kw): self.__dict__.update(kw)
+
+    def contracts(self): return [*self.requires, *self.ensures, *self.fails]
 
 
 class Module:
@@ -768,7 +788,8 @@ CALLS = {**dict.fromkeys(("length", "size", "count_chars"), "len(x)"), **dict.fr
          **dict.fromkeys(("parse", "parseInt", "atoi", "int", "to_i64"), "s.parse_int(), an Option"), **dict.fromkeys(("ord", "charCodeAt"), "s.code()"), **dict.fromkeys(("chr", "fromCharCode", "from_code"), "str_from_code(n)"),
          **dict.fromkeys(("panic", "error", "raise", "throw"), "fail(\"message\"), and `effects fail` in the head"), **dict.fromkeys(("is_empty", "isEmpty", "empty"), "xs.len() == 0"), "strip": "s.trim()", "replace": "s.split(old).join(new)", "replace_all": "s.split(old).join(new)", "format": "a + to_str(b)", "float": "to_float(x)",
          **dict.fromkeys(("for_each", "forEach"), "for x in xs { ... }"), "enumerate": "for (i, x) in xs.enumerate() { ... }", **dict.fromkeys(("unwrap", "expect", "unwrap_or_default"), "o.unwrap_or(d), or `match`"),
-         **dict.fromkeys(("Ok", "Err"), "a value, or fail(\"message\") with `effects fail` in the head")}
+         **dict.fromkeys(("is_ok", "is_err", "map_err", "and_then"), "match r { Ok(v) => ..., Err(e) => ... }"),
+         "catch": "match try f(x) { Ok(v) => ..., Err(e) => ... }", "try": "try f(x), without parentheses around the call"}
 NEEDLESS = {"iter", "into_iter", "collect", "clone", "cloned", "copied", "to_owned", "as_str", "to_vec", "copy", "borrow", "as_ref", "iter_mut", "as_bytes"}
 
 
@@ -863,6 +884,8 @@ def parse_fn(f):
         else:
             raise AxError("E_EFFECT_SYNTAX", f"unknown effect {show(e)}", p, fix=suggest(e, EFFECTS))
     if len(cl["body"]) != 1: raise AxError("E_FORM", "(body EXPR) takes exactly one expression", p)
+    if cl.get("fails") and "fail" not in effs:
+        raise AxError("E_EFFECT", f"'{name}' says when it fails, but does not declare that it may fail", p, fix=surface_fix("declare it: (effects fail)", "declare it in the head of the function: `effects fail`"))
     if not all(isinstance(a, Str) for a in cl.get("assumes", [])):
         raise AxError("E_FORM", '(assumes "TEXT"...) takes string literals', p)
     doc = cl.get("doc", [Str("")])
@@ -880,7 +903,7 @@ def parse_fn(f):
     return Fn(name=name, params=params, ret=parse_type(cl["returns"][0], p, tparams), effects=effs,
               fail_type=fail_type, type_params=tparams,
               requires=[desugar(r, p) for r in cl.get("requires", [])],
-              ensures=[desugar(r, p) for r in cl.get("ensures", [])],
+              ensures=[desugar(r, p) for r in cl.get("ensures", [])], fails=[desugar(r, p) for r in cl.get("fails", [])],
               doc=str(doc[0]) if doc else "", body=desugar(cl["body"][0], f"{p}/body"), domain=domain,
               pub="pub" in cl, tbounds=tbounds, assumes=[str(a) for a in cl.get("assumes", [])])
 
@@ -1182,13 +1205,26 @@ def tuple_types(forms):
         for x in todo.pop():
             if isinstance(x, list): todo.append(x)
             elif isinstance(x, Sym) and tuple_size(x): sizes.add(tuple_size(x))
-    return [[Sym("type"), Sym(f"Tuple__{n}"), [Sym("type-params")] + [Sym(f"T{i}") for i in range(n)],
-             [Sym(f"Tuple__{n}")] + [[Sym(f"_{i}"), Sym(f"T{i}")] for i in range(n)]] for n in sorted(sizes)]
+    par = lambda i: Sym(f"T{i}__T")  # no name that a program can have: a type `T0` of its own was an error next to a pair (until v0.110)
+    return [[Sym("type"), Sym(f"Tuple__{n}"), [Sym("type-params")] + [par(i) for i in range(n)],
+             [Sym(f"Tuple__{n}")] + [[Sym(f"_{i}"), par(i)] for i in range(n)]] for n in sorted(sizes)]
+
+
+def result_type(forms):
+    """`type Result<T, E> = Ok(value: T) | Err(error: E)`, if the program uses it (v0.111). Like a tuple it belongs to no module; a module may still declare
+    a type `Result` of its own."""
+    todo = [forms]
+    while todo:
+        for x in todo.pop():
+            if isinstance(x, list): todo.append(x)
+            elif isinstance(x, Sym) and x in ("try", RESULT, OK, ERR):
+                return [[Sym("type"), Sym(RESULT), [Sym("type-params"), Sym("T__T"), Sym("E__T")], [Sym(OK), [Sym("value"), Sym("T__T")]], [Sym(ERR), [Sym("error"), Sym("E__T")]]]]
+    return []
 
 
 def load_forms(forms, surface=False, notes=()):
     fns, tests, externs, modname = {}, [], {}, "main"
-    forms = forms + tuple_types(forms)
+    forms = forms + tuple_types(forms) + result_type(forms)
     load_types(forms)
     notes, assumed, traces = list(notes), [], {}
     forms = [expand_wild(f, f"{f[0]}:{f[1]}", notes) if isinstance(f, list) and len(f) > 2 and
@@ -1292,7 +1328,7 @@ def ensure_settled(mod):
 def settle_guesses(mod):
     """No guess survives the checker, also not in a function with an error, where no type helps: its number would be part of what is hashed and shown (v0.110)."""
     import axon_surface
-    todo = [fn.body for fn in mod.fns.values()] + [x for fn in mod.fns.values() for x in (*fn.requires, *fn.ensures)]
+    todo = [fn.body for fn in mod.fns.values()] + [x for fn in mod.fns.values() for x in fn.contracts()]
     while todo:
         e = todo.pop()
         if isinstance(e, list):
@@ -1303,7 +1339,7 @@ def settle_guesses(mod):
 def gaps(mod):
     """{function: {"hole": function that has it, "loop": ...}}, transitively through calls. No contract of
     such a function can be proved: the hole has no value, and the loop may not terminate."""
-    own = {n: own_gaps([f.body, *f.requires, *f.ensures], set()) for n, f in mod.fns.items()}
+    own = {n: own_gaps([f.body, *f.contracts()], set()) for n, f in mod.fns.items()}
     if not any(own.values()): return {}
     calls, _ = call_graph(mod)
     out = {}
@@ -1617,7 +1653,7 @@ def load_graph(path, seen):
                         nf.append([c[0]] + [
                             [c1[0], _rt_type(c1[1], types_own, prefix)] if isinstance(c1, list) else c1
                             for c1 in c[1:]])
-                    elif c[0] in ("requires", "ensures"):
+                    elif c[0] in ("requires", "ensures", "fails"):
                         nf.append([c[0]] + [_re_expr(x, fns_own, types_own, prefix,
                                                      entry["imports"], pubmap, {**own, "result": (Sym("result"),) * 2} if c[0] == "ensures" else own, ctors_own, ctormap)
                                           for x in c[1:]])
@@ -1669,7 +1705,7 @@ def type_hashes(plain=False):
     fixpoint, so mutually recursive types hash as one group — and moving a type between modules
     changes no hash."""
     now = [(tn, cs, len(cs)) for tn, cs in TYPES.items()]
-    def texts(f): g = INV_MOD["mod"].fns.get(f); return (g.requires, g.ensures, g.body) if g else (None,) * 3
+    def texts(f): g = INV_MOD["mod"].fns.get(f); return (g.requires, g.ensures, g.body, g.fails) if g else (None,) * 4
     old = TYPE_HASHES[0]
     if old is not None and len(old) == len(now) and all(a[0] == b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(old, now)) \
             and all(x is y for f, *xs in TYPE_HASHES[3] for x, y in zip(xs, texts(f))): return TYPE_HASHES[2 if plain else 1]
@@ -1742,7 +1778,7 @@ def node_line(mod, path):
         if len(parts) > 1:
             m = re.match(r"(\w+)(?:\[(\d+)\])?$", parts[1])
             if m and m.group(1) == "body": node = fn.body
-            elif m and m.group(1) in ("requires", "ensures") and m.group(2):
+            elif m and m.group(1) in ("requires", "ensures", "fails") and m.group(2):
                 xs = getattr(fn, m.group(1)); i = int(m.group(2))
                 node = xs[i] if i < len(xs) else None
         rest = parts[2:]
@@ -1886,7 +1922,7 @@ def subst(sub, t):
     return t
 
 
-FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_INVARIANT", "E_TYPE_INVARIANT", "E_DECREASES", "fail")
+FAILS = ("E_OVERFLOW", "E_REQUIRES", "E_ENSURES", "E_FAILS", "E_INVARIANT", "E_TYPE_INVARIANT", "E_DECREASES", "fail")
 # ToDo R8: the codes an expected-failure test may demand, and the substring each one contributes to
 # the compiled Rust panic message (the interpreter compares the code itself, not the message)
 
@@ -2031,7 +2067,9 @@ class Checker:
         got, want = self._resolve_flex(got, want, path)  # ToDo R7: fix `?`-vars at their first use
         if join(got, want) is None:
             raise self.conflict(path, tstr(want), path) or AxError("E_TYPE", f"{what}: expected {tstr(want)}, got {tstr(got)}", path,
-                          fix=surface_fix("convert it: (to_str x)", "convert it: `to_str(x)`") if want == "Str" and what.endswith("'+'") else None)
+                          fix=surface_fix("convert it: (to_str x)", "convert it: `to_str(x)`") if want == "Str" and what.endswith("'+'") else
+                          "take the value out: `match r { Ok(v) => ..., Err(e) => ... }`" if isinstance(got, tuple) and got[:2] == ("Adt", RESULT) and join(got[2][0], want) is not None else
+                          f"write `Ok(x)`; or let the function fail: `-> {tstr(want[2][0])}`, `effects fail {tstr(want[2][1])}` and `fail(...)`" if isinstance(want, tuple) and want[:2] == ("Adt", RESULT) and join(want[2][0], got) is not None else None)
 
     def as_declared(self, node, i, got, path, name):
         """`let x: T = value`: the value must have the type T, and x has it (v0.105; the annotation used to be ignored). Returns the type of x."""
@@ -2315,6 +2353,21 @@ class Checker:
                               fix=surface_fix("declare it: (effects fail) or (effects (fail T))", "declare it in the head of the function: `effects fail`"))
             self.want(t, self.cur_fail_type, P(1), "fail payload")
             return "Never", U(ef, {"fail": path})
+        if h == "try":  # v0.111: the failure of a call as a value
+            arity(1); c = e[1]
+            name = c[0] if isinstance(c, list) and c and isinstance(c[0], Sym) else None
+            g = self.mod.fns.get(name) if name is not None and name not in env else None
+            if g is None or "fail" not in g.effects:
+                what = f"'{name}' cannot fail" if g is not None or name is not None and callee_params(self.mod, name) else "`try` takes the call of a function that may fail"
+                raise AxError("E_EFFECT", what, path, fix="`try` turns the failure of a function with `effects fail` into a value; "
+                              "leave it out here" + (" (a wrong index, an overflow or a broken contract is a mistake in the program: check the values before)" if g is None else ""))
+            saved, self.cur_fail_type = self.cur_fail_type, g.fail_type or "Str"
+            try: t, ef = sub(1)
+            finally: self.cur_fail_type = saved
+            for i, x in enumerate(c[1:], 1):
+                if may_fail(x, self.mod):
+                    raise AxError("E_EFFECT", f"an argument of '{name}' may fail as well, and `try` is about one call", f"{P(1)}/{i}", fix="compute the argument first: `let a = ...`, then `try " + f"{name}(a)`")
+            return ("Adt", RESULT, (t, g.fail_type or "Str")), {k: v for k, v in ef.items() if k != "fail"}
         if h == "with-resource":
             arity(4)
             if not (isinstance(e[1], Sym) and not is_kw(e[1])):
@@ -2366,7 +2419,9 @@ class Checker:
             if self.holes: st = subst_flex(self.flex, st)
             if ctors_of(st) is None:
                 raise AxError("E_TYPE", f"match needs a value of a declared type or Option, got {tstr(st)}", P(1),
-                              fix="state the type of the hole: `?? : T`" if self.holes and st == "?" else None)
+                              fix="state the type of the hole: `?? : T`" if self.holes and st == "?" else
+                              "`try` makes a Result of the call: `match try " + f"{e[1][0]}(...) {{ Ok(v) => ..., Err(e) => ... }}`" if isinstance(e[1], list) and e[1] and isinstance(e[1][0], Sym) and e[1][0] in self.mod.fns
+                              and "fail" in self.mod.fns[e[1][0]].effects and any(case_parts(c, "")[0] in (OK, ERR) for c in e[2:]) else None)
             ctors, seen, rt = ctors_of(st), set(), "Never"
             for i in range(2, len(e)):
                 cp = P(i)
@@ -2696,7 +2751,7 @@ class Checker:
         if h in ("unwrap_or", "is_some", "is_none"):
             arity(2 if h == "unwrap_or" else 1)
             if not (ts[0] == "Never" or (isinstance(ts[0], tuple) and ts[0][0] == "Option")):
-                raise AxError("E_TYPE", f"'{h}' needs an Option, got {tstr(ts[0])}", P(1))
+                raise AxError("E_TYPE", f"'{h}' needs an Option, got {tstr(ts[0])}", P(1), fix="write `match r { Ok(v) => ..., Err(e) => ... }`" if isinstance(ts[0], tuple) and ts[0][:2] == ("Adt", RESULT) else None)
             if h != "unwrap_or": return "Bool", effs
             inner = ts[0][1] if isinstance(ts[0], tuple) else "?"
             self.want(ts[1], inner, P(2), "default value")
@@ -2705,7 +2760,7 @@ class Checker:
 
     def contract(self, e, env, path):
         t, effs = self.tc(e, env, path); self.want(t, "Bool", path, "contract")
-        if effs: raise AxError("E_IMPURE_CONTRACT", f"contracts must be pure, found {sorted(effs)}", path)
+        if effs: raise AxError("E_IMPURE_CONTRACT", f"contracts must be pure, found {sorted(effs)}", path, fix="`try f(x)` cannot fail: compare it with `Ok(...)`" if set(effs) == {"fail"} else None)
 
     def check_fn(self, fn):
         p = f"fn:{fn.name}"
@@ -2724,6 +2779,11 @@ class Checker:
                               f"yet ('{pn}': {tstr(pt)})", p, fix="pass the function as a parameter instead")
         for i, r in enumerate(fn.requires): self.contract(r, env, f"{p}/requires[{i}]")
         for i, r in enumerate(fn.ensures): self.contract(r, {**env, "result": fn.ret}, f"{p}/ensures[{i}]")
+        for i, r in enumerate(fn.fails):
+            try: self.contract(r, env, f"{p}/fails[{i}]")
+            except AxError as x:
+                if x.d["code"] == "E_UNBOUND" and "'result'" in x.d["message"]: x.d["fix"] = "a failure has no result: write the condition about the parameters"
+                raise
         t, effs = self.tc_expect(fn.body, env, f"{p}/body", fn.ret, "return value")
         for el, at in self.sorted: self.sortable(el, at)
         # ToDo R7: the resolved types of `?`-carrying let bindings (by node: two branches may use one name, v0.106), for the Rust backend (which
@@ -2770,7 +2830,7 @@ class Checker:
                     if self.compared: raise AxError("E_TYPE", f"the invariant orders values of the type parameter {', '.join(sorted(self.compared))}, which may have no order", p, fix="use a concrete type, such as Int, for this field")
                     direct = {n for k, n in refs(r, set(), {f: Slot("", False) for f, _ in TYPES[tn][c]}, rules=False) if k == "fn" and n in self.mod.fns}
                     for n in sorted(set().union(*(reach(calls, d) for d in direct))) + [None]:
-                        body = [r] if n is None else [self.mod.fns[n].body, *self.mod.fns[n].requires, *self.mod.fns[n].ensures]
+                        body = [r] if n is None else [self.mod.fns[n].body, *self.mod.fns[n].contracts()]
                         if any(makes(x, tn) for x in body):
                             raise AxError("E_FORM", f"the invariant of '{tn}' makes a value of '{tn}'" + (f" (in '{n}')" if n else "") + ", whose invariant would have to be checked first, and so on", p,
                                           fix="write the invariant about the fields alone")
@@ -2875,6 +2935,10 @@ class Interp:
             for i in range(1, len(e)): r = self.ev(e[i], env, f"{path}/{i}")
             return r
         if h == "fail": raise AxFail(self.ev(e[1], env, path + "/1"))
+        if h == "try":
+            try: v = self.ev(e[1], env, path + "/1")
+            except AxFail as f: return Con(ERR, [f.value])
+            return Con(OK, [v])
         if h == "with-resource":
             v = self.ev(e[2], env, path + "/2")
             env2 = {**env, e[1]: v}
@@ -2989,7 +3053,7 @@ class Interp:
                     raise AxError("E_REQUIRES", "precondition of builtin 'split' violated: separator is not empty", path)
                 return a[0].split(a[1])
             if h == "join": return a[1].join(a[0])
-            if h == "trim": return a[0].strip(" ")
+            if h == "trim": return a[0].strip(" \t\n\r")  # what `is_space` calls a space (v0.111); `str-trim` takes only spaces away
             if h == "upper": return "".join(c.upper() if "a" <= c <= "z" else c for c in a[0])
             if h == "lower": return "".join(c.lower() if "A" <= c <= "Z" else c for c in a[0])
             if h == "starts_with": return a[0].startswith(a[1])
@@ -3321,6 +3385,7 @@ class Interp:
                                   callee=f"fn:{name}/requires[{i}]",
                                   args={p: dshow(v) for p, v in params.items()},
                                   fix="the caller must establish this condition")
+            due = next((i for i, r in enumerate(fn.fails) if self.ev(r, env, f"fn:{name}/fails[{i}]")), None)
             self.depth += 1
             self.stack.append((name, params))
             if self.depth > self.MAX_DEPTH:
@@ -3330,16 +3395,23 @@ class Interp:
                 if not hasattr(slow, "deep"):
                     slow.deep = self.depth_error(slow_secs=CASE_SECONDS).d if self.depth > DEEP else None
                 raise
+            except AxFail as f:
+                for ps, at in [(params, due)] + frames[::-1]:
+                    if fn.fails and at is None: raise self.not_due(fn, ps, f.value) from None
+                raise
             finally: self.depth -= 1; self.stack.pop()
             if not isinstance(res, _TailCall):
                 break
-            if fn.ensures:
-                frames.append(params)
+            if fn.ensures or fn.fails:
+                frames.append((params, due))
             args, site = res.args, res.site
             tail_n += 1
             if tail_n > self.tail_iters:
                 self.tail_iters, self.tail_top = tail_n, (name, tail_n)
-        for params in [params] + frames[::-1]:
+        for params, due in [(params, due)] + frames[::-1]:
+            if due is not None:
+                raise AxError("E_FAILS", f"'{name}' returned, although it says that it fails if {src_of(fn.fails[due])}", f"fn:{name}/fails[{due}]", args={p: dshow(v) for p, v in params.items()},
+                              result=dshow(res), fix="fail in this case, or correct the condition")
             env = {**params, "result": res}
             for i, r in enumerate(fn.ensures):
                 if not self.ev(r, env, f"fn:{name}/ensures[{i}]"):
@@ -3347,6 +3419,11 @@ class Interp:
                                   f"fn:{name}/ensures[{i}]", args={p: dshow(v) for p, v in params.items()},
                                   result=dshow(res), fix="the function body is wrong, or the contract is")
         return res
+
+    def not_due(self, fn, params, value):
+        """v0.111: a failure that no `fails if` of the function announces."""
+        return AxError("E_FAILS", f"'{fn.name}' failed, although none of its `fails if` conditions holds: {', '.join(map(src_of, fn.fails))}", f"fn:{fn.name}/fails[0]",
+                       args={p: dshow(v) for p, v in params.items()}, failure=dshow(value), fix="the conditions must name every case in which the function fails: add `fails if ...`, or correct the body")
 
     def depth_error(self, slow_secs=None):
         """E_DEPTH: blame the function that dominates the stack, not the one that happened to hit the
@@ -3489,6 +3566,7 @@ class Hasher:
                      [self.c(r, sc, name) for r in fn.requires],
                      [self.c(r, {**sc, "result": Slot("$r", fn_type(fn.ret))}, name) for r in fn.ensures],
                      self.c(fn.body, sc, name)]
+            if fn.fails: canon.append(["fails", *(self.c(r, sc, name) for r in fn.fails)])  # v0.111
             # ToDo P1-4 part 3: only an Ord the body does not already imply restricts the interface
             # beyond the body's meaning, so only that is hashed: making an inferred constraint
             # explicit changes no hash; Eq and Show hold for every instantiation
@@ -4189,7 +4267,7 @@ def _refs(e, out, sc=None):
 
 def fn_refs(fn, part="all"):
     out = set()
-    exprs = fn.requires + fn.ensures + ([fn.body] if part == "all" else [])
+    exprs = fn.contracts() + ([fn.body] if part == "all" else [])
     for x in exprs: refs(x, out, {str(p): Slot("", fn_type(t) or False) for p, t in fn.params})
     ts = [t for _, t in fn.params] + [fn.ret]
     if getattr(fn, "fail_type", None) is not None: ts.append(fn.fail_type)
@@ -4224,6 +4302,7 @@ def header_sexpr(fn, hs):
              f"  (returns {tstr(fn.ret)}){effects_sexpr(fn)}"]
     if fn.requires: parts.append("  (requires " + " ".join(show(r) for r in fn.requires) + ")")
     if fn.ensures: parts.append("  (ensures " + " ".join(show(r) for r in fn.ensures) + ")")
+    if fn.fails: parts.append("  (fails " + " ".join(show(r) for r in fn.fails) + ")")
     if getattr(fn, "assumes", None): parts.append("  (assumes " + " ".join(ax_quote(a) for a in fn.assumes) + ")")
     if fn.doc: parts.append(f"  (doc {json.dumps(fn.doc)})")
     return "\n".join(parts) + f")  ; {hs.h(fn.name)}"
@@ -4408,7 +4487,7 @@ def verify(mod, src_path, names=None):
         f = mod.fns[n]
         if n not in good:
             continue
-        if n in called and not f.requires and not f.ensures:
+        if n in called and not f.contracts():
             props.append({"fn": n, "status": "skipped",
                           "reason": "helper without contracts: tested through its callers"})
             continue
@@ -5222,7 +5301,7 @@ def prove(mod, names, budget=200_000):
 
     for name in names:
         fn = mod.fns[name]
-        if fn.effects & OUTSIDE or name not in good or not (fn.requires or fn.ensures or makes_checked(fn.body)):
+        if fn.effects & OUTSIDE or name not in good or not (fn.contracts() or makes_checked(fn.body)):
             results.append({"fn": name, "status": "skipped",
                             "reason": "performs io/ffi" if fn.effects & {"io", "ffi"} else
                                       "depends on the outside world" if fn.effects & OUTSIDE else
@@ -5512,7 +5591,7 @@ def _type_text(t):
 def render(mod):
     hs, out = Hasher(mod), [f"# module {mod.name}   (rendered view; the .ax file is the source of truth)", ""]
     for tn, ctors in mod.types.items():
-        if tuple_size(tn): continue
+        if tuple_size(tn) or tn == RESULT: continue
         tps = TARITY.get(tn, [])
         out.append(f"type {tn}" + (f"<{', '.join(tps)}>" if tps else "") + " = " + " | ".join(
             f"{c}({', '.join(f'{f}: {tstr(t)}' for f, t in fs)})" + "".join(f" invariant {strip(rx(x))}" for x in INVS.get(c, ())) for c, fs in ctors.items()))
@@ -5528,6 +5607,7 @@ def render(mod):
         out.append(f"def {fn.name}({ps}) -> {tstr(fn.ret)}" + (f"   [{effs}]" if effs else "") + f"   {hs.h(fn.name)}")
         for r in fn.requires: out.append(f"    requires {strip(rx(r))}")
         for r in fn.ensures: out.append(f"    ensures  {strip(rx(r))}")
+        for r in fn.fails: out.append(f"    fails if {strip(rx(r))}")
         for a in getattr(fn, "assumes", None) or []: out.append(f"    assume   {ax_quote(a)}")
         rs(fn.body, 1, True, out); out.append("")
     for name, e, code in mod.tests:
@@ -5546,14 +5626,14 @@ def generated_names(mod):
     named like a builtin, `max` -> `max__0`, or a reassigned variable, `best` -> `best__1`), mapped
     back to the names the author wrote. Only these exact tokens are rewritten in output."""
     if not getattr(mod, "surface", False): return {}
-    names = set(mod.fns) | {p for fn in mod.fns.values() for p, _ in fn.params}
+    names = {RESULT, OK, ERR} | set(mod.fns) | {p for fn in mod.fns.values() for p, _ in fn.params}
 
     def walk(e):
         if isinstance(e, Sym): names.add(str(e))
         elif isinstance(e, list):
             for x in e: walk(x)
     for fn in mod.fns.values():
-        for x in [fn.body, *fn.requires, *fn.ensures]: walk(x)
+        for x in [fn.body, *fn.contracts()]: walk(x)
     for _, e, _ in mod.tests: walk(e)
     return {n: re.sub(r"__\d+$", "", n) for n in names if re.search(r"[A-Za-z0-9_]__\d+$", n)}
 
@@ -5696,7 +5776,7 @@ def main(argv):
             if names and n not in names:
                 continue
             f = mod.fns[n]
-            if n in good and n in called and not f.requires and not f.ensures:
+            if n in good and n in called and not f.contracts():
                 res["properties"].append({"fn": n, "status": "skipped",
                                           "reason": "helper without contracts: tested through its callers"})
                 continue
@@ -5747,8 +5827,9 @@ def main(argv):
         try:
             world = axon_world.Replay(opts["--replay"]) if opts["--replay"] else axon_world.Real(allow)
             if opts["--record"]: world = axon_world.Recorder(world); about = {"trace": opts["--record"]}
-            def tuples(x):  # `(tuple 1 2)`, as a result shows it (v0.107)
+            def tuples(x):  # `(tuple 1 2)`, as a result shows it (v0.107), and `(Ok 1)` (v0.111)
                 if not isinstance(x, list): return x
+                if x[:1] in (["Ok"], ["Err"]) and x[0] not in CTORS: return [Sym(x[0] + "__0"), *map(tuples, x[1:])]
                 return [Sym(f"Tuple__{len(x) - 1}") if x[:1] == ["tuple"] and "tuple" not in mod.fns else x[0], *map(tuples, x[1:])] if x else x
             exprs = [tuples(parse(a)[0]) for a in rest]
             if len(exprs) != len(fn.params):
