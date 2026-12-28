@@ -10,6 +10,7 @@ Emits a Cargo crate from a type-checked Axon module. Design notes:
   or always with `--features contracts`.
 """
 import os, re
+from axon_model import clauses, is_model
 from axon import (RESULT, OK, ERR, shown_name, tuple_size, unchecked, _vars_of, Sym, Str, AxError, TYPES, TARITY, Hasher, tstr, parse_type, subst, loop_parts, resolve_args,
                   case_parts, callee_params, show, join, ARITH, PARTIAL, CMP, CTORS, INVS, STR_BUILTINS, PARTIAL_T,
                   HOF, LIB, WORLD, ctors_of, U64, is_lambda, lam_names)
@@ -406,6 +407,47 @@ contracts = []
 # Axon's Int is unbounded; in Rust it is i64, so overflow must panic, never wrap.
 overflow-checks = true
 '''
+
+
+AX_MODEL = '''
+    type AxNext<S> = Rc<dyn Fn(S) -> Rc<Vec<S>>>;
+    type AxHolds<S> = Rc<dyn Fn(S) -> bool>;
+
+    /// Looks at every state that can be reached from `init`, nearest first. A search that is cut off without a `limit` in the model has not passed.
+    fn ax_model<S: Clone + std::fmt::Debug>(init: Rc<Vec<S>>, next: Vec<AxNext<S>>, always: Vec<AxHolds<S>>, reaches: Vec<AxHolds<S>>, ends: Vec<AxHolds<S>>, limit: Option<usize>) -> bool {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut todo: std::collections::VecDeque<S> = std::collections::VecDeque::new();
+        let mut missing = reaches;
+        let add = |s: &S, begun: bool, seen: &mut std::collections::HashSet<String>, todo: &mut std::collections::VecDeque<S>, missing: &mut Vec<AxHolds<S>>| -> Option<bool> {
+            let key = format!("{:?}", s);
+            if seen.contains(&key) { return None; }
+            if begun && seen.len() >= limit.unwrap_or(100000) { return Some(limit.is_some() && missing.is_empty()); }
+            seen.insert(key);
+            todo.push_back(s.clone());
+            if !always.iter().all(|f| f(s.clone())) { return Some(false); }
+            missing.retain(|f| !f(s.clone()));
+            None
+        };
+        for s in init.iter() { if let Some(r) = add(s, false, &mut seen, &mut todo, &mut missing) { return r; } }
+        if seen.is_empty() { return false; }
+        while let Some(s) = todo.pop_front() {
+            let mut followers = 0;
+            for f in &next {
+                for t in f(s.clone()).iter() {
+                    followers += 1;
+                    if let Some(r) = add(t, true, &mut seen, &mut todo, &mut missing) { return r; }
+                }
+            }
+            if followers == 0 && !ends.iter().any(|f| f(s.clone())) { return false; }
+        }
+        missing.is_empty()
+    }
+'''
+
+
+def first(e, kind):
+    """The expression of a clause of a model, or None."""
+    return next((x for k, x, _ in clauses(e) if k == kind), None)
 
 
 def ident(n):
@@ -1483,13 +1525,16 @@ class RustGen:
     def emit_tests(self):
         if not self.mod.tests: return ""
         self.cur_fail_type, self.cur_fn = None, None
-        out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"]
+        out = ["#[cfg(test)]", "mod axon_tests {", "    use super::*;"] + ([AX_MODEL] if any(is_model(e) for _, e, _ in self.mod.tests) else [])
         for name, e, code in self.mod.tests:
             loc = self._locals([], [e])  # ToDo P3-7: Rust names of the test's locals
             _RN.update(loc)
             try:
                 err = self.test_err(e)
                 # v0.105: a call of a function that may fail ends in `?`, so it stands in a closure that returns the result
+                if is_model(e):
+                    out += ["    #[test]", f"    fn t_{ident(name)}() {{", f"        assert!({self.emit_model(e)}, {rstr('axon model ' + name + ' failed')});", "    }"]
+                    continue
                 tried = code and f"(|| -> AxResult<_, {err}> {{ AxResult::Ok({self.emit(e, {}, set())[0]}) }})()"
                 if code == "fail":  # ToDo R8: a `fails fail` test asserts the function returned AxFail
                     out += ["    #[test]", f"    fn t_{ident(name)}() {{",
@@ -1515,6 +1560,17 @@ class RustGen:
                 k = max(i for i, x in enumerate(out) if x.startswith(f"    fn t_{ident(name)}()"))
                 out.insert(k + 1, "        ax_simulate();")
         return "\n".join(out + ["}"]) + "\n"
+
+    def emit_model(self, e):
+        """v0.112: the same search as in the interpreter (axon_model.py), without the trace."""
+        init, t = self.emit(first(e, "init"), {}, set())
+        want = lambda k: ("Fn", (t[1],), t if k == "next" else "Bool")
+        fs = {k: ", ".join(self.emit_as(x, want(k)) for c, x, _ in clauses(e) if c == k) for k in ("next", "always", "reaches", "ends")}
+        limit = first(e, "limit")
+        return f"ax_model({init}, vec![{fs['next']}], vec![{fs['always']}], vec![{fs['reaches']}], vec![{fs['ends']}], {f'Some({limit})' if limit else 'None'})"
+
+    def emit_as(self, x, want):
+        return f"({self.emit(x, {}, set())[0]} as {rty(want)})"
 
     def crate(self):
         _RN.clear()

@@ -136,6 +136,7 @@ Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 - Maps and sets: use a list of records, or `List<Bool>` / `List<Int>` indexed by a number.
 - Methods and `impl`: write functions; `p.f(x)` calls `f(p, x)`.
 - `?`, `unwrap`, exceptions: a call of a function with `effects fail` passes the failure on by itself; `match try f(x) { Ok(v) => ..., Err(e) => ... }` handles it.
+- `==>`: write `!a || b`.
 - References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators.
 
 `let mut`, `struct`, `Type::Ctor`, `P { a: 1 }`, `i64`, `String`, `Vec<T>` and `&str` are read as the Axon form with a warning (`W_RUST_SYNTAX`);
@@ -186,6 +187,19 @@ real files use `axon.py run FILE FN ARGS --allow fs`; `--record t.json` saves wh
   `xs.slice(1, xs.len())`), loops with `invariant`/`decreases`, and calls to proved functions. For a
   loop, write the invariant that makes the `ensures` follow.
 - Keep a helper's contract **as strong as its callers need**: callers may only assume what it ensures.
+
+**Order of events: `model`** (v0.112, `examples/models.axs`). For protocols, retries, locks and workflows, where single inputs are not enough: `test` looks at every state that can be
+reached and shows the shortest way to a mistake. Let the steps call the real functions of the program, not copies, and keep the numbers small.
+
+```rust
+model counter {
+  init [0]                              // list of the first states (any type: usually a record)
+  next |n| if n < 3 { [n + 1] } else { [] }     // Fn(S) -> List<S>, a step; several `next` for several actors
+  next |n| if n > 0 { [n - 1] } else { [] }
+  always |n| 0 <= n && n <= 3           // in every reachable state
+  reaches |n| n == 3                    // in at least one: guards against a model in which nothing happens
+}                                       // `ends p`: where no step may be possible; `limit N`: stop there, then it is not every state
+```
 
 ## Error codes and their usual fix
 

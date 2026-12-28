@@ -644,7 +644,7 @@ PARTIAL = {"div": lambda a, b: a // b, "mod": lambda a, b: a % b}  # preconditio
 CMP = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
        ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 SPECIAL = {"if", "let", "do", "list", "nil", "fail", "try", "and", "or", "loop", "match", "case", "_",
-           "forall", "exists", "lambda", "field", "Some", "None", "with-resource", "??"}
+           "forall", "exists", "lambda", "field", "Some", "None", "with-resource", "model", "??"}
 OTHER = {"not", "=", "concat", "show", "print", "len", "get", "push", "set", "range", "unit", "result",
          "min", "max", "pop", "last", "slice", "quot", "rem", "fdiv", "to_float", "neg", "to_u64", "to_int",
          "code", "cond", "else",
@@ -2368,6 +2368,24 @@ class Checker:
                 if may_fail(x, self.mod):
                     raise AxError("E_EFFECT", f"an argument of '{name}' may fail as well, and `try` is about one call", f"{P(1)}/{i}", fix="compute the argument first: `let a = ...`, then `try " + f"{name}(a)`")
             return ("Adt", RESULT, (t, g.fail_type or "Str")), {k: v for k, v in ef.items() if k != "fail"}
+        if h == "model":  # v0.112: the whole expression of a test
+            from axon_model import clauses
+            if path != f"test:{path[5:]}" or "/" in path: raise AxError("E_FORM", "a model is an item of its own: (test NAME (model ...))", path)
+            state = None
+            for k, x, i in clauses(e, path):
+                if k != "init": continue
+                t, ef = self.tc(x, env, P(i))
+                if not (isinstance(t, tuple) and t[0] == "List") or has_hole(t[1]):
+                    raise AxError("E_TYPE", f"`init` is the list of the states that the model starts in, got {tstr(t)}", P(i), fix="init [STATE, ...]")
+                state = t[1]
+                if ef: raise AxError("E_EFFECT", f"a model is pure; `init` performs '{sorted(ef)[0]}'", P(i))
+            for k, x, i in clauses(e, path):
+                if k in ("init", "limit"): continue
+                exp = ("Fn", (state,), ("List", state) if k == "next" else "Bool")
+                if not is_lambda(x) and not isinstance(x, Sym):
+                    raise AxError("E_TYPE", f"`{k}` takes a function of the state", P(i), fix=f"`{k} |s| ...`, or the name of a function `fn f(s: {tstr(state)}) -> {tstr(exp[2])}`")
+                self.tc_expect(x, env, P(i), exp, f"`{k}`")
+            return "Bool", {}
         if h == "with-resource":
             arity(4)
             if not (isinstance(e[1], Sym) and not is_kw(e[1])):
@@ -2939,6 +2957,9 @@ class Interp:
             try: v = self.ev(e[1], env, path + "/1")
             except AxFail as f: return Con(ERR, [f.value])
             return Con(OK, [v])
+        if h == "model":
+            from axon_model import search
+            return search(self, e, path)["status"] == "passed"
         if h == "with-resource":
             v = self.ev(e[2], env, path + "/2")
             env2 = {**env, e[1]: v}
@@ -3990,6 +4011,8 @@ TEST_SECONDS = 10.0
 def run_test_expr(mod, e, name):
     """Loops have a checked measure and recursion a depth limit, so a test ends; only a loop without a
     measure (v0.94) can run forever, so tests of a module that has one get a time limit."""
+    from axon_model import is_model, run_model
+    if is_model(e): return run_model(mod, name, e)["status"] == "passed"  # with its own time limit
     if not any("loop" in g for g in [*gaps(mod).values(), own_gaps(e, set())]): return _run_test_expr(mod, e, name)
     old = signal.signal(signal.SIGALRM, _alarm)
     arm(TEST_SECONDS)
@@ -4003,6 +4026,8 @@ def run_test_expr(mod, e, name):
 
 def run_unit_test(mod, name, e, code):
     """The report entry of one unit test."""
+    from axon_model import is_model, run_model
+    if is_model(e): return run_model(mod, name, e)
     try:
         ok = run_test_expr(mod, e, name)
         if code is not None:  # ToDo R8: an expected-failure test passes iff the exact error is raised
@@ -5610,7 +5635,9 @@ def render(mod):
         for r in fn.fails: out.append(f"    fails if {strip(rx(r))}")
         for a in getattr(fn, "assumes", None) or []: out.append(f"    assume   {ax_quote(a)}")
         rs(fn.body, 1, True, out); out.append("")
+    import axon_model
     for name, e, code in mod.tests:
+        if axon_model.is_model(e): out += axon_model.render(name, e, lambda x: strip(rx(x))); continue
         t = getattr(mod, "traces", {}).get(name)
         out.append(f"test {name}" + (f" replay {ax_quote(t)}" if t else "") + (f" fails {code}" if code else "") + f": {strip(rx(e))}")
     return "\n".join(out).rstrip() + "\n"
@@ -5760,6 +5787,7 @@ def main(argv):
         if bad:
             emit({"ok": False, "errors": [{"code": "E_USAGE", "message": f"unknown function '{bad[0]}'",
                                            "fix": suggest(bad[0], mod.fns)}]}); return 1
+        from axon_model import report
         res = {"errors": ck.errors, "warnings": ck.warnings, "unit_tests": [], "properties": []}
         bad_test_paths = {e.get("path") for e in ck.errors}
         broken = set(mod.fns) - good
@@ -5793,7 +5821,8 @@ def main(argv):
         ut, pr = res["unit_tests"], res["properties"]
         cex = [p["fn"] for p in pr if p["status"] == "counterexample"]
         summary = (f"{verdict(res['ok'], ck.errors, ut, pr)}: {len(ck.errors)} errors, "
-                   f"{sum(t['status'] == 'passed' for t in ut)}/{len(ut)} unit tests passed, "
+                   f"{sum(t['status'] == 'passed' for t in ut if 'model' not in t)}/{sum('model' not in t for t in ut)} unit tests passed, "
+                   + (f"{sum(t['status'] == 'passed' for t in ut if 'model' in t)}/{sum('model' in t for t in ut)} models hold, " if any("model" in t for t in ut) else "") +
                    f"{sum(p['status'] == 'passed' for p in pr)}/{len(pr)} functions property-tested"
                    + (f", counterexamples in {', '.join(cex)}" if cex else "")
                    + (f", {len(res['warnings'])} warnings" if res["warnings"] else "")
@@ -5803,6 +5832,7 @@ def main(argv):
                    "failed_tests": [{**t, "path": f"test:{t['test']}"} for t in ut if t["status"] not in ("passed", "skipped")] +
                                    [t for t in ut if t["status"] == "skipped"],
                    "counterexamples": [p for p in pr if p["status"] == "counterexample"],
+                   "models": [report(t) for t in ut if t.get("model") and t["status"] == "passed"],  # always shown: whether it was every state
                    "incomplete": [p for p in pr if p["status"] == "incomplete"]}
             res = {k: v for k, v in res.items() if v or k == "ok"}
         emit(with_assumptions({"summary": summary, **res}, mod)); return 0 if res["ok"] else 1

@@ -408,6 +408,8 @@ def main(argv):
                       ("measures", ["tools/check_measures.py"]),  # v0.110: the inferred measures of loops
                       ("invariants", ["tools/check_invariants.py"] + ([] if a.quick else ["--cargo"])),  # v0.109: invariants of types
                       ("failures", ["tools/check_failures.py"] + ([] if a.quick else ["--cargo"])),  # v0.111: `try` and `fails if`
+                      ("models", ["tools/check_models.py"] + (["--n", "10"] if a.quick else ["--cargo"])),  # v0.112: every state of a model
+                      ("docs_blood", ["tools/check_docs_blood.py"]),
                       ("prove_fail_fuzz", ["tools/prove_fail_fuzz.py", "--count", "1500" if a.quick else "10000"]),
                       ("prove_data_fuzz", ["tools/prove_data_fuzz.py", "--count", "3000" if a.quick else "15000"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:

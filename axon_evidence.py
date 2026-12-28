@@ -66,9 +66,15 @@ def evidence(mod, names=(), full=False):
     count = {lv: sum(r["level"] == lv for r in rows) for lv in (*reversed(LEVELS), "no_contract")}
     shown = lambda r: (r["level"], r.get("weakest_link", {}).get("level"))
     bad = [r["fn"] for r in rows if "refuted" in shown(r)]
-    out = {"summary": ("FAIL: " if bad else "") + ", ".join(f"{k} {lv.replace('_', ' ')}" for lv, k in count.items() if k),
+    import axon_model
+    models = [axon_model.run_model(mod, n, e) for n, e, _ in mod.tests if axon_model.is_model(e)
+              and (not names or any(k == "fn" and f in mod.fns and set(names) & A.reach(calls, f) for k, f in A.refs(e, set())))]  # v0.112
+    bad += [m["test"] for m in models if m["status"] not in ("passed", "incomplete")]
+    out = {"summary": ("FAIL: " if bad else "") + ", ".join([f"{k} {lv.replace('_', ' ')}" for lv, k in count.items() if k]
+                                                                    + [f"{sum(m['status'] == 'passed' for m in models)}/{len(models)} models hold"] * bool(models)),
            "ok": not bad, "functions": rows,
            "levels": {lv: MEANING[lv] for lv in LEVELS if any(lv in shown(r) for r in rows)}}
+    if models: out["models"] = [axon_model.report(m) for m in models]
     if not full and not names:  # v0.103: a function without a contract that rests on nothing weak is only named; nothing weak is ever left out
         plain = [r for r in rows if r["level"] == "no_contract" and not r.get("assumes") and r.get("weakest_link", {}).get("level", "tested") in ("proved", "proved_in_domain", "tested")]
         out["functions"] = [r for r in rows if r not in plain]
