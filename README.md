@@ -87,6 +87,7 @@ python3 tools/check_all.py --quick                   # the regression gate witho
 python3 tools/check_all.py                           # the full gate (~35 min; needs z3 and cargo)
 python3 tools/recheck_cvc5.py                        # asks a second solver about every proof (needs z3 and cvc5)
 python3 tools/second_prover.py                       # compares `prove` with a second prover, written separately
+python3 tools/station_mistakes.py                    # plants every small mistake in examples/station.axs: who notices it, and what would happen
 ```
 
 **Continuous integration** ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)): every push

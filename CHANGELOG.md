@@ -4,6 +4,40 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.115: a railway station as a showcase; a fourth false proof fixed; `prove` reads through small helpers
+
+**The showcase.** [`examples/station.axs`](./examples/station.axs) sets the signals and points of a small station with two single-track lines and two platforms. [`showcase/station/index.html`](./showcase/station/index.html) (one file, open it in a browser) runs that program, compiled to Rust and
+WebAssembly, and lets you try to crash trains. What is known about the program:
+
+- `prove`: none of its functions can break a rule of the station, for every station and every argument.
+- `model no_crash`: with any number of trains, for any length of time, and orders given and taken back in any order, there are 498 situations. In none are two trains in one place, and points never move under a train.
+- `model no_jam`: six trains always get through, whatever a dispatcher does first (3,809 situations).
+
+`tools/station_mistakes.py` plants 170 small mistakes in it, one at a time, and lets trains run into them with all contracts switched off:
+
+| 170 mistakes | Noticed |
+|---|---|
+| by the 5 ordinary tests, without contracts | 105 |
+| by `prove` | 145 |
+| by the models | 169 |
+| together | 170 |
+
+Of the 65 that pass the ordinary tests, 22 end in a collision or derailment and 36 block the station. At first one mistake was noticed by nobody: the station refused a departure that would have been fine. The fifth test is there because of it, so the number of tests was not chosen before the count.
+
+**What the showcase found in its own program.** The first version ([`first_try.axs`](./showcase/station/first_try.axs)) passed its tests and all its proofs. It freed a platform when the front of a train had passed the signal. Once the model said that a train is long, it found a collision after 12 steps. The rules in the types said nothing
+about the length of trains, so the proofs said nothing either.
+
+**A fourth false proof, since v0.70.** A called function promises that its result is an `Int`, and what its `ensures` says. `prove` used that promise also for what is evaluated before the call. After `let x = n + 1`, a call `same(x)` with `ensures result == x` "proved" that `n + 1` fits in an `Int`. The same happened
+with a call in `ensures`, with the field of a returned record and in recursions. Now a promise holds only if everything before it went well. All 139 functions of the examples that were proved are still proved.
+
+It was found by reading the code while writing the next item. Neither fuzzer nor the second prover had seen it, because their programs hardly ever put a value near the ends of `Int` into a `let` and then into a call. `prove_data_fuzz` now writes such programs (every fifth one) and notices the old bug, put back on
+purpose, in 11 of 1,000 programs.
+
+**`prove` reads through small helpers.** A pure helper without `ensures`, such as `fn other(side: Side) -> Side`, told its callers nothing, so everything that used it was `unbounded`. Now its body is used in place of the call, with its `requires` and everything that can go wrong in it. A call can also be a condition (`requires is_small(n)`).
+Recursive and generic helpers are still known only by their contract.
+
+**Limits of the showcase.** The trains in the browser are drawn by JavaScript that follows the rules of the model. Every train stops at red and every sensor works. It shows a way of working, and it is no interlocking for a real railway.
+
 ## v0.114: a second prover with a translation of its own; `/` checks its overflow in the interpreter
 
 **What it found.** `-9223372036854775808 / -1` does not fit in an `Int`. The specification asks for `E_OVERFLOW`, and compiled Rust stops there, but the interpreter returned 9223372036854775808, since v0.6. `quot`, `div`, `rem`, `mod` and `%` did check. `prove` asks the

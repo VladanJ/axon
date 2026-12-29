@@ -10,7 +10,7 @@
 // Hard assertion:  python3 axon.py prove examples/prove_soundness.axs   -> must report "0 proved"
 // Cross-check:    python3 tools/adversarial.py                          -> must report 0 violations
 // proved helpers (correct contracts, needed as callees by the R5 modular-call cases; the gate and
-// the adversarial tool ignore them): mod_inc mod_pos dom_id dom_only id_ens
+// the adversarial tool ignore them): mod_inc mod_pos dom_id dom_only id_ens same
 module prove_soundness
 
 // ---- order theory (ordered_prove): three-valued evaluation ----
@@ -537,3 +537,44 @@ fn divide_smallest(a: Int, b: Int) -> Int
 requires b != 0
 ensures true
 { a / b }
+
+// ---- v0.115 ----
+
+fn same(x: Int) -> Int
+ensures result == x
+{ x }
+
+// "proved" from v0.70 to v0.114: `same` promises an Int that equals n + 1, and that promise was used to prove that n + 1 is an Int
+fn promise_before_let(n: Int) -> Int
+ensures true
+{
+    let x = n + 1
+    same(x)
+}
+
+fn promise_in_ensures(n: Int) -> Int
+ensures same(result) == result
+{ n + 1 }
+
+fn promise_in_recursion(n: Int, a: Int) -> Int
+requires 0 <= n && n <= 10
+ensures true
+{
+    if n == 0 { a } else {
+        let b = a + 1
+        promise_in_recursion(n - 1, same(b))
+    }
+}
+
+// a helper without `ensures` is read through (v0.115): what can go wrong in it goes wrong here
+fn next(x: Int) -> Int { let y = x + 1
+  same(y) }
+fn read_through(n: Int) -> Int
+ensures true
+{ next(n) }
+
+fn is_small(n: Int) -> Bool { n < 10 }
+fn condition_by_name(n: Int) -> Int
+requires n < 11
+ensures is_small(result)
+{ n }

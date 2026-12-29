@@ -192,10 +192,10 @@
    },
    "bad_to_float": {
     "hint": null,
-    "line": null,
-    "obligation": null,
-    "reason": "solver timeout on an ensures",
-    "status": "unbounded"
+    "line": 203,
+    "obligation": "ensures: (= result (to_float n))",
+    "reason": null,
+    "status": "refuted"
    },
    "best_wrong": {
     "hint": null,
@@ -229,6 +229,13 @@
     "hint": null,
     "line": 375,
     "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "condition_by_name": {
+    "hint": null,
+    "line": 579,
+    "obligation": "ensures: (is_small result)",
     "reason": null,
     "status": "refuted"
    },
@@ -351,6 +358,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "is_small": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "last_el": {
     "hint": null,
     "line": 98,
@@ -421,6 +435,13 @@
     "reason": "== on lists of Float",
     "status": "unbounded"
    },
+   "next": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "nil_len_wrong": {
     "hint": null,
     "line": 461,
@@ -463,10 +484,38 @@
     "reason": null,
     "status": "refuted"
    },
+   "promise_before_let": {
+    "hint": null,
+    "line": 551,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_ensures": {
+    "hint": null,
+    "line": 557,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_recursion": {
+    "hint": null,
+    "line": 564,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
    "push_len": {
     "hint": null,
     "line": 67,
     "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "read_through": {
+    "hint": null,
+    "line": 570,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
     "reason": null,
     "status": "refuted"
    },
@@ -794,6 +843,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "condition_by_name": {
+    "hint": null,
+    "line": 579,
+    "obligation": "ensures: (is_small result)",
+    "reason": null,
+    "status": "refuted"
+   },
    "cons_len": {
     "hint": null,
     "line": 63,
@@ -913,6 +969,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "is_small": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "last_el": {
     "hint": null,
     "line": 98,
@@ -983,6 +1046,13 @@
     "reason": "== on lists of Float",
     "status": "unbounded"
    },
+   "next": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "nil_len_wrong": {
     "hint": null,
     "line": 461,
@@ -1025,10 +1095,38 @@
     "reason": null,
     "status": "refuted"
    },
+   "promise_before_let": {
+    "hint": null,
+    "line": 551,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_ensures": {
+    "hint": null,
+    "line": 557,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_recursion": {
+    "hint": null,
+    "line": 564,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
    "push_len": {
     "hint": null,
     "line": 67,
     "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "read_through": {
+    "hint": null,
+    "line": 570,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
     "reason": null,
     "status": "refuted"
    },
@@ -1356,6 +1454,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "condition_by_name": {
+    "hint": null,
+    "line": 579,
+    "obligation": "ensures: (is_small result)",
+    "reason": null,
+    "status": "refuted"
+   },
    "cons_len": {
     "hint": null,
     "line": 63,
@@ -1475,6 +1580,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "is_small": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "last_el": {
     "hint": null,
     "line": 98,
@@ -1545,6 +1657,13 @@
     "reason": "== on lists of Float",
     "status": "unbounded"
    },
+   "next": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "no contracts",
+    "status": "skipped"
+   },
    "nil_len_wrong": {
     "hint": null,
     "line": 461,
@@ -1587,10 +1706,38 @@
     "reason": null,
     "status": "refuted"
    },
+   "promise_before_let": {
+    "hint": null,
+    "line": 551,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_ensures": {
+    "hint": null,
+    "line": 557,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "promise_in_recursion": {
+    "hint": null,
+    "line": 564,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
+    "reason": null,
+    "status": "refuted"
+   },
    "push_len": {
     "hint": null,
     "line": 67,
     "obligation": "ensures: (= result 0)",
+    "reason": null,
+    "status": "refuted"
+   },
+   "read_through": {
+    "hint": null,
+    "line": 570,
+    "obligation": "Int result fits in i64 (E_OVERFLOW)",
     "reason": null,
     "status": "refuted"
    },

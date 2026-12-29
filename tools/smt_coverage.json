@@ -52,6 +52,11 @@
     "elements of a list are 64-bit": "element_min",
     "string literal with a backslash": "backslash_length",
     "counterexample that takes too long to run": "slow_counterexample",
-    "surface `/` of the smallest Int by -1": "divide_smallest"
+    "surface `/` of the smallest Int by -1": "divide_smallest",
+    "promise of a later call, for the value before it": "promise_before_let",
+    "call in `ensures`, for the result": "promise_in_ensures",
+    "promise inside a recursion": "promise_in_recursion",
+    "overflow in a helper that is read through": "read_through",
+    "call as a condition": "condition_by_name"
   }
 }
