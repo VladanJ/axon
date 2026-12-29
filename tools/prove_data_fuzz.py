@@ -147,7 +147,25 @@ class Gen:
         return head + "{ " + pre + body + " }\n", ps, t, lim
 
 
+def chain(r):
+    """v0.115: one value after the other, near the ends of Int, through helpers that promise something (`g`) and helpers that do not (`h`). What a later call
+    promises must not prove that an earlier value fits: no program of `Gen` was wrong because of that in 45 versions."""
+    k = lambda: r.choice([1, 1, 2, 3, 10]); step = lambda x: f"{x} {r.choice('+-')} {k()}" if r.random() < 0.8 else f"{x} * {r.choice([2, 3, -1])}" if r.random() < 0.7 else f"{x} / {r.choice([-1, 2])}"
+    lim = r.choice(["", "", "  requires x >= 0\n"])
+    src = f"fn g(x: Int) -> Int\n{lim}  ensures {r.choice(['result == x', 'result == x', 'result >= x', 'result <= x'])}\n{{ x }}\n"
+    src += f"fn h(x: Int) -> Int {{ {r.choice([f'let y = {step(chr(120))}{chr(10)} g(y)', 'g(x)', step('x'), f'if x > {k()} {{ g(x) }} else {{ {step(chr(120))} }}'])} }}\n"
+    ps = [(c, "Int") for c in "ab"[:r.randint(1, 2)]]; vs, body = [c for c, _ in ps], ""
+    call = lambda: f"{r.choice('gggh')}({r.choice(vs[-2:])})"
+    for i in range(r.randint(1, 4)):
+        x = r.choice(vs[-2:]); e = r.choice([step(x), step(x), call(), call(), f"if {x} > {k()} {{ {call()} }} else {{ {step(x)} }}", f"{call()} - {x}"])
+        body += f"let v{i} = {e}\n "; vs.append(f"v{i}")
+    req = "".join(f"  requires {q}\n" for c, _ in ps for q in [r.choice(["", "", f"{c} >= 0", f"{c} >= -100 && {c} <= 100", f"{c} <= 9000000000000000000"])] if q)
+    last = r.choice([vs[-1], call(), step(vs[-1])])
+    return f"{src}fn f({', '.join(f'{c}: Int' for c, _ in ps)}) -> Int\n{req}  ensures {r.choice(['true', 'true', 'g(result) == result' if not lim else 'result == result', f'result != {k()} || true'])}\n{{ {body}{last} }}\n", ps
+
+
 def program(seed):
+    if seed % 5 == 4: return chain(random.Random(seed))
     g = Gen(random.Random(seed)); src, helper = TYPES, None; g.rules = seed % 2 == 1
     if g.rules:
         for a, b in RULES: assert a in src; src = src.replace(a, b)
@@ -155,9 +173,9 @@ def program(seed):
     g.helper = helper; f, ps, _, _ = g.fn("f", helper); return src + f, ps
 
 
-def small(t, r, d=0):
+def small(t, r, d=0, edge=0.15):
     """A small value of a type of this file."""
-    if t == "Int": return r.choice([0, 1, -1, 2, 3, r.randint(-9, 9), r.randint(-9, 9), 2**63 - 1, -2**63][:9 if r.random() < 0.15 else 7])
+    if t == "Int": return r.choice([0, 1, -1, 2, 3, r.randint(-9, 9), r.randint(-9, 9), 2**63 - 1, -2**63][:9 if r.random() < edge else 7])
     if t == "Bool": return r.random() < 0.5
     if t == "Str": return A.Str(r.choice(["", "a", "b c", "(d"]))
     if t in LISTS: return [small(LISTS[t], r, d + 1) for _ in range(r.choice([0, 1, 1, 2, 3]))]
@@ -185,6 +203,7 @@ SABOTAGE = {  # name -> what to break
     "bounds": lambda: setattr(S, "bounds", lambda v, lengths=True, b=S.bounds: [*b(v, lengths), *([v >= 0] if S.z3.is_int(v) else [])]),
     "rules_not_shown": lambda: setattr(S.SMT, "construct", S.SMT.construct_),  # v0.109: a value that breaks its invariant
     "rules_too_strong": lambda: setattr(S.SMT, "rules_of", strict),  # `x < y` taken for granted where the invariant is `x <= y`
+    "too_early": lambda: setattr(S.SMT, "promise", lambda self, when, facts: self.call_assume.append(S.z3.Implies(S.z3.And(*when), S.z3.And(*facts)))),  # v0.70 to v0.114
     "callee": lambda: setattr(S.SMT, "bool", lambda self, e, b=S.SMT.bool: S.z3.BoolVal(True) if e == A.Sym("result") else b(self, e)),
 }
 
@@ -218,7 +237,7 @@ def job(a):
         fn = m.fns[name]; types = ps if name == "f" else [(n, A.tstr(t)) for n, t in fn.params]; held = 0
         if name != "f": continue
         for _ in range(samples):
-            args = [small(t, r) for _, t in types]
+            args = [small(t, r, edge=0.6 if a[0] % 5 == 4 else 0.15) for _, t in types]
             if not all(A.valid(m, x) for x in args): continue
             it = A.Interp(m); env = dict(zip([n for n, _ in fn.params], args))
             try:

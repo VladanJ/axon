@@ -5318,6 +5318,12 @@ def prove(mod, names, budget=200_000):
             st, cex, _ = deps_status(callee)
             if st == "proved":
                 proved_callees.add(callee)
+        seen, todo = {name}, [name]  # v0.115: and what those call, because a helper without `ensures` is read through
+        while todo:
+            for g in calls.get(todo.pop(), ()):
+                if g not in seen:
+                    seen.add(g); todo.append(g)
+                    if smt_status.get(g, ("",))[0] == "proved": proved_callees.add(g)
         visiting.discard(name)
         fn = mod.fns[name]
         st, cex, how = _smt_or_legacy(fn, mod, proved=proved_callees)
