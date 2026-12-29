@@ -4,6 +4,16 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.116: a tour of the language in the browser
+
+[`showcase/tour`](./showcase/tour/README.md) shows eight short programs that look right. The reader guesses, and Axon answers with a proof or with the input that breaks the program. Every program can be edited. The station of v0.115 shows what the tools can do, but hardly any of the language; this page is about the language.
+
+It is the real Axon: the browser loads the same `axon*.py` files, with Python (Pyodide) and z3 as WebAssembly. Nothing in Axon had to change. Python in a browser has no timers, so Axon's own time limits do not work there; the page stops the worker after 30 seconds instead.
+
+`tools/tour_page.py --check` (new gate step) asks Axon about all 18 programs again and fails if an answer is no longer the one on the page. Without z3 it is skipped.
+
+**The random value generator gave up when the clock jumped** (since v0.109). For a type with an invariant it looks for a valid value for at most 0.5 seconds, and it asked the clock on the wall. If the computer slept or the clock was set during these milliseconds, `test` said "found no random value", and the same run said something else the next time. It now counts only the time that it computes.
+
 ## v0.115: a railway station as a showcase; a fourth false proof fixed; `prove` reads through small helpers
 
 **The showcase.** [`examples/station.axs`](./examples/station.axs) sets the signals and points of a small station with two single-track lines and two platforms. [`showcase/station/index.html`](./showcase/station/index.html) (one file, open it in a browser) runs that program, compiled to Rust and

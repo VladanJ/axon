@@ -418,6 +418,7 @@ def main(argv):
                       ("second_prover", ["tools/second_prover.py", "--random", "500" if a.quick else "10000"]),
                       # v0.115: the showcase says nothing that the program does not do any more
                       ("station", ["tools/station_page.py", "--check"]),
+                      ("tour", ["tools/tour_page.py", "--check"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)
         report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}

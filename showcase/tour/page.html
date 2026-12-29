@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Looks right. Is it?</title>
+<meta name="claude:search" content="Eight short programs that look right, some with a mistake in them. Readers guess, and the Axon checker, running inside the page, answers with a proof or with the input that breaks the program. Every program can be edited. Looks like a school exercise book with corrections in red pen. Also known as: Axon language tour, playground, proof checker demo, code review quiz.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;700&family=Source+Sans+3:wght@400;600;700&family=JetBrains+Mono:wght@400;700&family=Caveat:wght@700&display=swap">
+<style>
+:root{color-scheme:light dark;--blue:light-dark(#1c37b5,#131f5c);--bg:light-dark(#fff,#0c1130);--ink:light-dark(#12173a,#eef0ff);--soft:light-dark(#4a5078,#b3b9de);--sheet:light-dark(#fffef8,#151c46);--grid:light-dark(#e3e9ff,#1f2859);--red:light-dark(#d3141c,#ff7376);--pen:light-dark(#1c37b5,#a9b8ff);--word:light-dark(#1c37b5,#a9b8ff);--type:light-dark(#8a3a00,#ffc48a);--quiet:light-dark(#656b8c,#9097c0);--band:light-dark(#ffd84a,#ffd84a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Source Sans 3",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Zilla Slab",Georgia,serif;font-weight:700;line-height:1.08;margin:0;text-wrap:balance}
+p{margin:0 0 12px;max-width:62ch}
+.in{max-width:1240px;margin:auto;padding-inline:clamp(16px,3vw,40px)}
+header{background:var(--blue);color:#fff}
+header .in{padding-block:clamp(22px,4vw,44px) 0}
+h1{font-size:clamp(38px,6vw,64px)}
+header p{font-size:19px;margin:12px 0 22px;max-width:66ch}
+nav{display:flex;flex-wrap:wrap;gap:4px}
+nav a{color:#fff;text-decoration:none;padding:10px 14px;min-height:44px;font-weight:600;border-radius:8px 8px 0 0;white-space:nowrap}
+nav a:hover{background:#ffffff26}
+nav a[aria-current]{background:var(--bg);color:var(--ink)}
+nav a.done::after{content:" ✓"}
+main .in{display:grid;grid-template:"text code" auto "act code" 1fr / minmax(0,5fr) minmax(0,7fr);gap:0 clamp(24px,4vw,56px);padding-block:clamp(24px,3.5vw,44px) 48px}
+.text{grid-area:text}.act{grid-area:act}.code{grid-area:code}
+h2{font-size:clamp(27px,3.2vw,38px);margin-bottom:12px}
+button,.go{font:600 17px/1.2 "Source Sans 3",system-ui,sans-serif;min-height:44px;padding:10px 18px;border-radius:8px;border:2px solid currentColor;background:none;color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 9%,transparent)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--band);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.guess button{flex:1 1 180px;font-size:19px;min-height:56px;color:#12173a;background:var(--band);border-color:var(--band)}
+.guess button:hover:not(:disabled){background:#ffe680}
+.main{background:var(--blue)!important;color:#fff!important;border-color:var(--blue)!important}
+:root[data-theme=dark] .main{background:#4259d8!important}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .main{background:#4259d8!important}}
+.sheet{position:relative;background:var(--sheet);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:22px 22px;border:1px solid var(--grid);border-radius:4px;box-shadow:0 10px 30px #0b124022}
+.sheet::before{content:"";position:absolute;inset:0 auto 0 46px;width:2px;background:var(--red);opacity:.45}
+.scroll{overflow-x:auto}
+.layers{position:relative;min-width:max-content;padding:22px 20px 22px 60px;font:14px/22px "JetBrains Mono",ui-monospace,monospace;tab-size:2;font-variant-ligatures:none}
+.layers pre,.layers textarea{margin:0;font:inherit;white-space:pre;letter-spacing:0}
+.layers textarea{position:absolute;inset:0;width:100%;height:100%;padding:inherit;border:0;background:none;color:transparent;caret-color:var(--ink);resize:none;overflow:hidden;outline-offset:-3px}
+.layers textarea::selection{background:#ffd84a88}
+.layers i{font-style:normal;color:var(--word);font-weight:700}.layers b{font-weight:400;color:var(--type)}.layers s{text-decoration:none;color:var(--quiet)}
+.layers .hit{text-decoration:underline wavy var(--red) 2px;text-underline-offset:4px}
+.layers .n{position:absolute;left:0;width:36px;text-align:right;color:var(--quiet);user-select:none}
+.layers .n.hit{color:var(--red);font-weight:700;text-decoration:none}
+.note{font:700 27px/22px Caveat,cursive;color:var(--red);margin-left:18px;position:absolute;pointer-events:none}
+.verdict{margin-top:18px}
+.verdict h3{font-size:26px;margin-bottom:10px}
+.stamp{display:inline-block;font:700 27px/1 "Zilla Slab",serif;color:var(--pen);border:4px double currentColor;border-radius:8px;padding:11px 16px 9px;rotate:-3deg;margin:6px 0 16px}
+.stamp.no{color:var(--red)}
+.fresh .stamp{animation:st .28s cubic-bezier(.2,1.6,.5,1)}
+@keyframes st{from{scale:1.9;opacity:0}}
+@media(prefers-reduced-motion:reduce){.fresh .stamp{animation:none}}
+.call{font:700 15px/1.5 "JetBrains Mono",monospace;overflow-wrap:anywhere;margin-bottom:8px}
+ol{margin:6px 0 14px;padding:0;list-style:none;counter-reset:a}
+ol li{counter-increment:a;display:grid;grid-template-columns:30px 1fr;padding:6px 0}
+ol li::before{content:counter(a);font:700 17px/24px "Zilla Slab",serif;color:var(--pen)}
+ol li:last-child,ol li:last-child::before{color:var(--red);font-weight:600}
+.said{color:var(--soft);font-size:16px}
+details{margin:14px 0}summary{cursor:pointer;min-height:32px;font-weight:600}
+details pre,.old{overflow:auto;max-height:340px;font:13.5px/1.5 "JetBrains Mono",monospace;background:var(--sheet);border:1px solid var(--grid);padding:14px;border-radius:4px;margin:8px 0}
+.state{font-size:15px;color:var(--soft);margin:10px 0 0}
+progress{accent-color:var(--pen);width:160px;vertical-align:middle}
+.more{background:var(--band);color:#12173a}
+.more .in{padding-block:clamp(28px,4vw,52px);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:26px 44px}
+.more h2{font-size:30px}.more a{color:inherit;font-weight:700}.more code{font:15px "JetBrains Mono",monospace}
+.old{max-height:none}
+@media(max-width:860px){main .in{grid-template:"text" "code" "act" / minmax(0,1fr);row-gap:18px}.layers{font-size:13px;padding-left:52px}.sheet::before{left:40px}.layers .n{width:30px}nav a{padding:8px 10px}}
+</style>
+</head>
+<body>
+<header><div class="in">
+<h1>Looks right. Is it?</h1>
+<p>More and more code is written by AI, and it nearly always looks right. In Axon, a program also says what it promises, and a checker looks for an input that breaks the promise. Look at each program, make your guess, then ask Axon.</p>
+<nav id="nav" aria-label="Programs"></nav>
+</div></header>
+<main><div class="in">
+<div class="text" id="text"></div>
+<div class="code">
+<div class="sheet"><div class="scroll"><div class="layers"><pre id="ink" aria-hidden="true"></pre><textarea id="program" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="The program. You can edit it."></textarea></div></div></div>
+<div class="row"><button id="ask" class="main">Ask Axon</button><button id="reset">Start again</button><button id="rust">Show it as Rust</button></div>
+<p class="state" id="state" role="status">Axon is loading.</p>
+<div id="crab"></div>
+</div>
+<div class="act" id="act" aria-live="polite"></div>
+</div></main>
+<section class="more"><div class="in">
+<div><h2>What runs here</h2><p>The real Axon: the same files as in the repository, with the z3 solver, all inside this page. Nothing you type is sent anywhere.</p></div>
+<div><h2>What it can’t tell you</h2><p>A proof covers what the program promises, and no more. Some correct programs can’t be proved. Then Axon says so, and doesn’t call it proved.</p></div>
+<div><h2>Try it at home</h2><p>Axon is a prototype, one Python program, free under MIT or Apache-2.0. It compiles to Rust. <a href="https://github.com/VladanJ/axon">Read the code on GitHub</a>.</p></div>
+</div></section>
+<script>
+{
+const P = {{programs}}
+const RECORDED = {{recorded}}
+const STEPS = [
+ {id: 'promise', tab: 'Promises', h: 'A number in the middle', p: '`requires` is what the caller owes. `ensures` is what the function promises: a result between a and b. The test passes.', prog: 'middle_sum', right: false,
+  after: 'a + b can be too big for 64 bits, and the program stops. The same mistake sat in Java’s own binary search for about nine years.',
+  fix: [['Try the famous repair', 'middle_famous', 'This is how Java’s was repaired. There it was enough, because positions in a list are never negative. This function never said that.'], ['Say that a isn’t negative', 'middle_bounded', 'Now the caller owes a little more, and the promise holds for everything that is left.']]},
+ {id: 'all-inputs', tab: 'All inputs', h: 'This one looks odd', p: 'Someone halves both numbers first and then puts back what got lost. Negative numbers are allowed. Does it always stay between a and b?', prog: 'middle_odd', right: true,
+  after: 'It’s right for every pair of 64-bit numbers, far more than anyone could test. The z3 solver worked it out without trying them. Change a sign and ask again.', fix: []},
+ {id: 'callers', tab: 'Callers', h: 'Splitting the bill', p: 'share needs at least one guest. The second function calls it when some guests have already left.', prog: 'share', right: false,
+  after: 'If everyone has left, nobody is there to pay. Axon checks each call against the rules of the function it calls, so the mistake shows up where it was made.',
+  fix: [['Someone has to stay', 'share_fixed', 'One character changed: `gone < guests`. Now the rule is visible to everyone who calls this function.']]},
+ {id: 'data', tab: 'Data', h: 'A rule for the data', p: 'The `invariant` says what a Concert is: never fewer than zero free seats, never more than there are. Every function has to respect it, and it’s written down only once.', prog: 'concert', right: false,
+  after: 'Someone gives back more tickets than were sold. The function doesn’t mention the rule, but the type does, and that’s enough.',
+  fix: [['Compare with the tickets sold', 'concert_fixed', 'No function can make an impossible concert now.']]},
+ {id: 'failures', tab: 'Failures', h: 'Not enough money', p: 'A function can fail, and says when: `fails if amount > balance`. That means exactly then, and never otherwise.', prog: 'withdraw', right: true,
+  after: 'It fails in exactly those cases. The next button makes a typical slip: `>=` in the body where `>` belongs.',
+  fix: [['Make the slip', 'withdraw_edge', 'You couldn’t take out your last cent. The test still passes, because nobody thought of that case.']]},
+ {id: 'weak-promise', tab: 'Weak promises', h: 'Half price', p: 'The promise: a reduced price is never negative and never higher than the old one. The test passes too.', prog: 'reduced', right: false,
+  after: 'Proved, and still wrong! It returns the discount instead of the price. At 50% the two are the same, so the test misses it. Axon proves what you promise, not what you mean.',
+  fix: [['Add a second example', 'reduced_test', 'One more example, and it’s out.'], ['Repair it', 'reduced_fixed', 'Both examples and the promise hold.']]},
+ {id: 'order', tab: 'Order', h: 'The last seat', p: 'Ann and Ben each look first and buy later. Every single step is fine. The `model` asks about every order in which their steps can happen: do they ever both get a ticket?', prog: 'seat', right: false,
+  after: 'Both looked before either had bought. A test would have to hit exactly this order. Axon tries every order, and shows the shortest one that goes wrong.',
+  fix: [['Look again when buying', 'seat_fixed', 'All of the orders are fine now.']]},
+ {id: 'edits', tab: 'Edits', h: 'Just a clean-up', p: 'An AI tidied up this function. This is how it was before:', before: 'grade_before', prog: 'grade_after', right: false, yes: 'It does the same', no: 'Something changed',
+  after: 'One grade moved. Axon runs the old and the new code against each other and reports the smallest input it finds with a different result. The tests don’t notice.',
+  fix: [['Repair it', 'grade_fixed', '']]},
+ {id: 'yours', tab: 'Your turn', h: 'Your turn', p: 'Change this program or write your own. For a loop, Axon needs its `invariant`: what is true before every round. Take a part of it away and see what happens. If you don’t know something yet, write `??` for it.', prog: 'yours', free: true, fix: []},
+]
+const $ = i => document.getElementById(i), esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt() + ';'), md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>')
+const saved = {}                       // per step: {text, guess, answer, note}
+let now = STEPS[0], worker, ready = false, failed = '', busy = null, count = 0, slow
+const mine = () => saved[now.id] ??= {text: P[now.prog]}
+
+const WORDS = /(\/\/.*)|("(?:\\.|[^"\\\n])*")|\b(fn|requires|ensures|invariant|fails|if|else|match|effects|fail|type|model|init|next|always|reaches|ends|test|let|var|while|for|in|return|decreases|domain|module|import|pub|try)\b|\b([A-Z]\w*)\b/g
+const NOTES = {input: 'here!', order: 'broken', test: 'no', error: '?', hole: 'to do'}
+function ink() {
+  const s = mine(), text = $('program').value, a = s.answer && s.answer.text === text ? s.answer : null, hit = a?.line
+  $('ink').innerHTML = text.split('\n').map((l, i) => {
+    const h = i + 1 === hit, body = l.replace(WORDS, '\u0001$&\u0002').split(/\u0001|\u0002/).map((t, k) => { if (!(k % 2)) return esc(t); const e = esc(t); return t.startsWith('//') || t[0] === '"' ? `<s>${e}</s>` : /^[A-Z]/.test(t) ? `<b>${e}</b>` : `<i>${e}</i>` }).join('')
+    const pad = l.length - l.trimStart().length
+    return `<span class="n${h ? ' hit' : ''}">${i + 1}</span>` + (h ? body.slice(0, pad) + `<span class="hit">${body.slice(pad)}</span><span class="note">${NOTES[a.kind] || ''}</span>` : body) }).join('\n') + '\n'
+}
+
+const TITLES = {input: ['An input that breaks it', 1], order: ['An order that breaks it', 1], test: ['A test fails', 1], error: ['Axon can’t read this', 1], changed: ['Not the same', 1], hole: ['Not finished', 1], proved: ['Proved for every input'], 'every order': ['Every order is fine'], same: ['No difference found'], tested: ['Not proved']}
+function facts(a) {
+  let h = ''
+  if (a.call) h += `<div class="call">${esc(a.call)}</div>`
+  if (a.kind === 'order') h += '<ol>' + a.trace.slice(1).map(([who, s], i) => { const [x, y] = [a.trace[i][1], s]; return `<li><span>${esc(STORY[who]?.(x, y) || who + ': ' + s)}</span></li>` }).join('') + '</ol>'
+  else if (a.why) h += `<p>${md(a.why)}</p>`
+  if (a.fix) h += `<p>${md(a.fix)}</p>`
+  if (a.kind === 'hole') h += `<p>You can use: ${esc(a.scope.join(', '))}</p>`
+  if (a.kind === 'tested') h += a.open.length ? `<p>${esc(a.open.map(o => o[0]).join(', '))}: Axon found no proof, and random inputs found no mistake. That’s a test, not a proof.</p>` : '<p>There’s nothing here to prove, because no function promises anything. Add an <code>ensures</code>.</p>'
+  if (a.models?.length) h += `<p>Axon went through ${esc(a.models[0].replace('every reachable state: ', 'every state that can be reached: '))}.</p>`
+  if (a.kind === 'proved') h += `<p>${esc(a.proved.join(', '))}: no input breaks the promise, and none makes the program stop.</p>`
+  if (a.kind === 'same') h += '<p>The old and the new code gave the same result for every random input that Axon tried.</p>'
+  return h
+}
+// the model of the last seat, told in words
+const does = who => (x, y) => { const at = s => s.replace(/^Shop\(|\)$/g, '').split(', ')[who === 'Ann' ? 1 : 2]; const t = at(y); return x.startsWith('Shop(') && y.startsWith('Shop(') ? ({SawFreeSeat: `${who} sees a free seat.`, HasTicket: `${who} buys it.` + (y.endsWith('HasTicket, HasTicket)') ? ' Two tickets for one seat!' : ''), WentAway: `${who} goes away.`})[t] : '' }
+const STORY = {ann: does('Ann'), ben: does('Ben')}
+
+function show(fresh) {
+  const s = mine(), i = STEPS.indexOf(now), next = STEPS[i + 1], a = s.answer
+  $('nav').innerHTML = STEPS.map(x => `<a href="#${x.id}"${x === now ? ' aria-current="page"' : ''}${saved[x.id]?.answer ? ' class="done"' : ''}>${x.tab}</a>`).join('')
+  $('text').innerHTML = `<h2>${esc(now.h)}</h2><p>${md(now.p)}</p>` + (now.before ? `<pre class="old">${esc(P[now.before].split('\n\ntest')[0])}</pre>` : '')
+  if ($('program').value !== s.text) $('program').value = s.text
+  let h = ''
+  if (!now.free && s.guess === undefined && !a) h += `<div class="row guess"><button data-guess="1">${now.yes || 'It’s right'}</button><button data-guess="0">${now.no || 'There’s a mistake'}</button></div>`
+  if (busy?.step === now) h += '<p class="said">Axon is thinking.</p>'
+  else if (a) {
+    const [title, no] = a.broken ? ['No answer', 1] : TITLES[a.kind]
+    if (s.guess !== undefined && a.text === P[now.prog]) h += `<h3>${s.guess === now.right ? 'You’re right.' : now.right ? 'It is right, actually.' : now.yes ? 'It did change something.' : 'There is a mistake.'}</h3>`
+    h += `<div class="stamp${no ? ' no' : ''}">${title}</div>` + (a.broken ? `<p>${esc(a.broken)}</p>` : facts(a))
+    const f = now.fix.find(f => P[f[1]] === a.text)
+    if (a.text === P[now.prog] && now.after) h += `<p>${md(now.after)}</p>`
+    if (f?.[2]) h += `<p>${md(f[2])}</p>`
+    const k = now.fix.findIndex(f => P[f[1]] === a.text), go = now.fix[k + 1], known = k >= 0 || a.text === P[now.prog]
+    h += '<div class="row">' + (known && go ? `<button data-fix="${k + 1}">${esc(go[0])}</button>` : '') + (next ? `<a class="go main" style="text-decoration:none" href="#${next.id}">Next: ${esc(next.h.toLowerCase().replace('ann', 'Ann'))}</a>` : '') + '</div>'
+    if (a.said) h += `<details><summary>What an AI gets to read</summary><pre>${esc(a.said.map(([c, d]) => `$ axon ${c}\n` + JSON.stringify(d, null, 1)).join('\n\n'))}</pre></details>`
+    if (a.recorded) h += '<p class="said">This answer was recorded when the page was made, because Axon was still loading.</p>'
+  }
+  $('act').innerHTML = `<div class="verdict${fresh ? ' fresh' : ''}">${h}</div>`
+  $('crab').innerHTML = s.rust ? `<pre class="old">${esc(s.rust)}</pre>` : ''
+  ink(); state()
+}
+function state(part) {
+  $('ask').disabled = $('rust').disabled = !!busy
+  $('state').innerHTML = failed ? 'Axon couldn’t start in this browser. The answers to the printed programs are recorded. To check your own changes, get Axon from GitHub.' : ready ? 'Axon is running in this page. Edit the program and ask again.' : `Axon is loading (about 9 MB). ${part === undefined ? '' : `<progress value="${part}"></progress>`}`
+}
+
+function launch() {
+  ready = false
+  try { worker = new Worker('worker.mjs', {type: 'module'}) } catch (e) { failed = String(e); return state() }
+  worker.onerror = () => { failed ||= 'worker'; busy = null; show() }
+  worker.onmessage = ({data: m}) => {
+    if (m.kind === 'progress') return state(m.part)
+    if (m.kind === 'ready') { ready = true; dispatchEvent(new Event('axon-ready')); return state() }
+    if (m.kind === 'failed') { failed = m.why; busy = null; console.warn(m.why); return show() }
+    if (m.kind !== 'answer' || m.id !== busy?.id) return
+    clearTimeout(slow); const b = busy, s = saved[b.step.id]; busy = null
+    if (b.what === 'rust') s.rust = m.broken ? '// ' + m.broken : m.text
+    else s.answer = {...(m.broken ? {broken: m.broken} : JSON.parse(m.text)), text: b.text}
+    show(b.what !== 'rust')
+  }
+}
+function ask(what = 'ask') {
+  const s = mine(), text = s.text, name = Object.keys(RECORDED).find(k => P[k] === text && (k !== 'yours' || now.free))
+  if (busy) return
+  if (!ready && what === 'ask' && name) { s.answer = {...RECORDED[name], text, recorded: !failed}; return show(true) }
+  if (failed) { s.answer = {broken: 'Axon isn’t running in this browser, so only the printed programs have an answer.', text}; return show(true) }
+  busy = {id: ++count, step: now, what, text}
+  worker.postMessage({id: count, what, text, before: now.before ? P[now.before] : ''})
+  const patience = () => { slow = setTimeout(() => { if (!busy) return; if (!ready) return patience(); const b = busy; busy = null; worker.terminate(); saved[b.step.id].answer = {broken: 'Axon had no answer after 30 seconds. The program may never end, or the question is too hard.', text: b.text}; launch(); show(true) }, 30000) }
+  patience(); show()
+}
+
+$('act').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return
+  const s = mine()
+  if (b.dataset.guess) { s.guess = b.dataset.guess === '1'; ask() }
+  if (b.dataset.fix) { s.text = P[now.fix[b.dataset.fix][1]]; s.rust = ''; ask() }
+}
+$('ask').onclick = () => ask()
+$('rust').onclick = () => ask('rust')
+$('reset').onclick = () => { delete saved[now.id]; if (busy?.step === now) saved[now.id] = {text: P[now.prog]}; show() }
+$('program').oninput = () => { mine().text = $('program').value; ink() }
+$('program').onkeydown = e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); ask() } }
+const route = () => { const s = STEPS.find(s => '#' + s.id === location.hash); if (s) now = s; show() }
+addEventListener('hashchange', () => { route(); if ($('text').getBoundingClientRect().top < 0) $('nav').scrollIntoView() })
+const hot = window.claude?.hot, begin = d => { if (d?.saved) { Object.assign(saved, d.saved); now = STEPS.find(s => s.id === d.at) || now } route(); launch() }
+hot?.snapshot?.(() => ({at: now.id, saved}))
+if (hot?.ready) hot.ready(begin); else begin(hot?.data)
+}
+</script>
+</body>
+</html>

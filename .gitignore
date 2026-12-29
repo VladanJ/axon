@@ -10,3 +10,4 @@ Cargo.lock
 
 # Incremental-verification baselines
 *.verify.json
+showcase/tour/site/
