@@ -3,7 +3,7 @@
 
 usage: python3 tools/check_invariants.py [--cargo]      exit 0 iff everything holds; --cargo also compiles the programs and runs their tests in Rust
 AXON_ROOT=DIR tests another checkout."""
-import concurrent.futures as cf, json, os, random, re, shutil, subprocess, sys, tempfile
+import concurrent.futures as cf, json, os, random, re, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.environ.get("AXON_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -118,6 +118,18 @@ def main():
         for name, src, t in (("computed field", B, ("Adt", "B", ())), ("range", R, ("Adt", "R", ())), ("sum type", S, ("Adt", "S", ())), ("sorted", GOOD["a quantifier"], ("Adt", "M", ()))):
             m = A.load(src, surface=True); r = random.Random(3); vs = [A.gen(t, r) for _ in range(200)]
             expect(f"generator: {name}", all(A.valid(m, v) for v in vs) and len({A.vshow(v) for v in vs}) > 20, len({A.vshow(v) for v in vs}))
+        # a clock that jumps, or a computer that sleeps, changes nothing (v0.116): the generator counts only the time that it computes
+        class Jumps:
+            now = 0.0
+            def __getattr__(self, n): return getattr(time, n)
+            def time(self): self.now += 3.0; return self.now
+            monotonic = perf_counter = time
+        m = A.load(S, surface=True); some = lambda: [A.vshow(A.gen(("Adt", "S", ()), r)) for r in [random.Random(3)] for _ in range(50)]
+        steady, A.time = some(), Jumps()
+        try: jumped = some()
+        except A.NoValue as err: jumped = err.d["message"]
+        finally: A.time = time
+        expect("generator: the clock jumps", jumped == steady, jumped)
         m = A.load(R + "fn f(r: R) -> Bool requires r.hi > 3 { r.hi < 100 }", surface=True)
         # a module keeps its rule when others use it
         write("shop.axs", "module shop\n\ntype Line { qty: Int } invariant ok(qty)\n\nfn ok(qty: Int) -> Bool { qty > 0 }\n\npub fn line(qty: Int) -> Line { Line(qty) }\n")

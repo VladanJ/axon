@@ -1,0 +1,1053 @@
+{
+ "concert": {
+  "call": "give_back(c: Concert(10, 1), n: 10)",
+  "kind": "input",
+  "line": 15,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "book": "#578df55ed33c",
+      "give_back": "#47b93ac5b245"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 2/2 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "counterexamples": [
+      {
+       "error": {
+        "args": {
+         "free": "11",
+         "seats": "10"
+        },
+        "code": "E_TYPE_INVARIANT",
+        "fix": "every value of the type must satisfy this, so compute all the fields that it mentions together, or check the inputs before",
+        "invariant": "type:Concert/invariant[Concert:0]",
+        "line": 15,
+        "message": "'Concert' breaks the invariant of its type: (0 <= free) and (free <= seats)",
+        "path": "fn:give_back/body/3"
+       },
+       "fn": "give_back",
+       "input": {
+        "c": "(Concert 10 1)",
+        "n": "10"
+       },
+       "minimal": true,
+       "secs": 0.0,
+       "status": "counterexample"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 1/2 functions property-tested, counterexamples in give_back"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": false,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "book",
+       "smt": true,
+       "status": "proved"
+      },
+      {
+       "c": "(Concert 9223372036854754569 9223372036854754569)",
+       "error": "E_OVERFLOW",
+       "fix": "add Int bounds to the requires/domain so the arithmetic cannot overflow",
+       "fn": "give_back",
+       "line": 15,
+       "n": "21239",
+       "obligation": "Int result fits in i64 (E_OVERFLOW)",
+       "path": "fn:give_back/body/3/4",
+       "smt": true,
+       "status": "refuted"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 1 proved, 1 refuted, 0 unbounded, 0 skipped, refuted: give_back"
+    }
+   ]
+  ],
+  "why": "It would make a value that is not allowed (seats: 10, free: 11). The rule: (0 <= free) and (free <= seats)"
+ },
+ "concert_fixed": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "book",
+   "give_back"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "book": "#578df55ed33c",
+      "give_back": "#cd7aae2354f0"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 2/2 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 2/2 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "book",
+       "smt": true,
+       "status": "proved"
+      },
+      {
+       "cases": "all inputs",
+       "fn": "give_back",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 2 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "grade_after": {
+  "call": "grade(points: 75)",
+  "kind": "changed",
+  "line": null,
+  "others": 0,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "grade": "#f5c4d0877a00"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "diff",
+    {
+     "functions": [
+      {
+       "differs": "12/300",
+       "edited": true,
+       "fn": "grade",
+       "input": {
+        "points": "75"
+       },
+       "new": "\"C\"",
+       "old": "\"B\"",
+       "status": "changed"
+      }
+     ],
+     "ok": true,
+     "summary": "1 edited; behaviour changed in 1 (grade), no difference found in 0, 0 not compared; spec not weakened"
+    }
+   ]
+  ],
+  "why": "It was \"B\", and now it is \"C\"."
+ },
+ "grade_fixed": {
+  "kind": "same",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "grade"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "grade": "#9562603c19cb"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "diff",
+    {
+     "functions": [
+      {
+       "cases": 300,
+       "edited": true,
+       "fn": "grade",
+       "status": "no_difference_found"
+      }
+     ],
+     "ok": true,
+     "summary": "1 edited; behaviour changed in 0, no difference found in 1, 0 not compared; spec not weakened"
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 2/2 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "grade",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": [
+   "grade"
+  ]
+ },
+ "middle_bounded": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "middle"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "middle": "#a85eeec293b5"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "middle",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "middle_famous": {
+  "call": "middle(a: -1, b: 9223372036854775807)",
+  "kind": "input",
+  "line": 6,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "middle": "#07911f7f3975"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "counterexamples": [
+      {
+       "error": {
+        "code": "E_OVERFLOW",
+        "line": 6,
+        "message": "attempt to subtract with overflow",
+        "path": "fn:middle/body/2/1"
+       },
+       "fn": "middle",
+       "input": {
+        "a": "-9223372036854775798",
+        "b": "10"
+       },
+       "minimal": true,
+       "secs": 0.0,
+       "status": "counterexample"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 0/1 functions property-tested, counterexamples in middle"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": false,
+     "functions": [
+      {
+       "a": "-1",
+       "b": "9223372036854775807",
+       "error": "E_OVERFLOW",
+       "fix": "add Int bounds to the requires/domain so the arithmetic cannot overflow",
+       "fn": "middle",
+       "line": 6,
+       "obligation": "Int result fits in i64 (E_OVERFLOW)",
+       "path": "fn:middle/body/2/1",
+       "smt": true,
+       "status": "refuted"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 proved, 1 refuted, 0 unbounded, 0 skipped, refuted: middle"
+    }
+   ]
+  ],
+  "why": "The result of this step does not fit in an Int (64 bits)."
+ },
+ "middle_odd": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "middle"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "middle": "#5355c8288002"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "middle",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "middle_sum": {
+  "call": "middle(a: 1, b: 9223372036854775807)",
+  "kind": "input",
+  "line": 6,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "middle": "#910361ebd566"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "counterexamples": [
+      {
+       "error": {
+        "code": "E_OVERFLOW",
+        "line": 6,
+        "message": "attempt to add with overflow",
+        "path": "fn:middle/body/1"
+       },
+       "fn": "middle",
+       "input": {
+        "a": "-9223372036854775643",
+        "b": "-4611686018427387903"
+       },
+       "minimal": true,
+       "secs": 0.01,
+       "status": "counterexample"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 0/1 functions property-tested, counterexamples in middle"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": false,
+     "functions": [
+      {
+       "a": "1",
+       "b": "9223372036854775807",
+       "error": "E_OVERFLOW",
+       "fix": "add Int bounds to the requires/domain so the arithmetic cannot overflow",
+       "fn": "middle",
+       "line": 6,
+       "obligation": "Int result fits in i64 (E_OVERFLOW)",
+       "path": "fn:middle/body/1",
+       "smt": true,
+       "status": "refuted"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 proved, 1 refuted, 0 unbounded, 0 skipped, refuted: middle"
+    }
+   ]
+  ],
+  "why": "The result of this step does not fit in an Int (64 bits)."
+ },
+ "reduced": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "reduced"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "reduced": "#18313cbffdaa"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "reduced",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "reduced_fixed": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "reduced"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "reduced": "#727c3cb3d5e6"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 2/2 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "reduced",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "reduced_test": {
+  "call": "ten_percent_off",
+  "kind": "test",
+  "line": 11,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "reduced": "#18313cbffdaa"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "failed_tests": [
+      {
+       "expected": "180",
+       "failing": "reduced(price=200, percent=10) == 180",
+       "got": "20",
+       "line": 11,
+       "path": "test:ten_percent_off",
+       "status": "failed",
+       "test": "ten_percent_off"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/2 unit tests passed, 1/1 functions property-tested"
+    }
+   ]
+  ],
+  "why": "It gives 20, and 180 was expected."
+ },
+ "seat": {
+  "kind": "order",
+  "line": 25,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "ann": "#6dfe0e5ab72f",
+      "ben": "#8d5a97aafb1a",
+      "step": "#5dbeda881bd1"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 3/3 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "failed_tests": [
+      {
+       "line": 25,
+       "model": {
+        "complete": false,
+        "depth": 4,
+        "states": 11,
+        "steps": 16
+       },
+       "path": "test:last_seat",
+       "status": "failed",
+       "test": "last_seat",
+       "trace": [
+        "init: (Shop true (Looking) (Looking))",
+        "ann: (Shop true (SawFreeSeat) (Looking))",
+        "ben: (Shop true (SawFreeSeat) (SawFreeSeat))",
+        "ann: (Shop false (HasTicket) (SawFreeSeat))",
+        "ben: (Shop false (HasTicket) (HasTicket))"
+       ],
+       "why": "`always 1` does not hold in the last state"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 0/1 models hold, 2/3 functions property-tested"
+    }
+   ]
+  ],
+  "states": 11,
+  "trace": [
+   [
+    "init",
+    "Shop(true, Looking, Looking)"
+   ],
+   [
+    "ann",
+    "Shop(true, SawFreeSeat, Looking)"
+   ],
+   [
+    "ben",
+    "Shop(true, SawFreeSeat, SawFreeSeat)"
+   ],
+   [
+    "ann",
+    "Shop(false, HasTicket, SawFreeSeat)"
+   ],
+   [
+    "ben",
+    "Shop(false, HasTicket, HasTicket)"
+   ]
+  ],
+  "why": "`always 1` does not hold in the last state"
+ },
+ "seat_fixed": {
+  "kind": "every order",
+  "line": null,
+  "models": [
+   "every reachable state: 10 states, 20 steps, depth 3"
+  ],
+  "open": [],
+  "proved": [],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "ann": "#50ab4dede4eb",
+      "ben": "#deeeba1af480",
+      "step": "#7da37c67e9e3"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 3/3 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "models": [
+      {
+       "model": "last_seat",
+       "searched": "every reachable state: 10 states, 20 steps, depth 3",
+       "status": "passed"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 models hold, 2/3 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "fn": "step",
+       "reason": "no contracts",
+       "status": "skipped"
+      },
+      {
+       "fn": "ann",
+       "reason": "no contracts",
+       "status": "skipped"
+      },
+      {
+       "fn": "ben",
+       "reason": "no contracts",
+       "status": "skipped"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 0 proved, 0 refuted, 0 unbounded, 3 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "share": {
+  "call": "share_of_the_rest(bill: 0, guests: 0, gone: 0)",
+  "kind": "input",
+  "line": 14,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "share": "#079470eae818",
+      "share_of_the_rest": "#3ea5580721f0"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 2/2 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "counterexamples": [
+      {
+       "error": {
+        "args": {
+         "bill": "0",
+         "guests": "0"
+        },
+        "callee": "fn:share/requires[0]",
+        "code": "E_REQUIRES",
+        "fix": "the caller must establish this condition",
+        "line": 14,
+        "message": "precondition of 'share' violated: (0 <= bill) and (0 < guests)",
+        "path": "fn:share_of_the_rest/body"
+       },
+       "fn": "share_of_the_rest",
+       "input": {
+        "bill": "0",
+        "gone": "0",
+        "guests": "0"
+       },
+       "minimal": true,
+       "secs": 0.0,
+       "status": "counterexample"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 1/2 functions property-tested, counterexamples in share_of_the_rest"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": false,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "share",
+       "smt": true,
+       "status": "proved"
+      },
+      {
+       "_fix": null,
+       "bill": "0",
+       "error": "E_REQUIRES",
+       "fn": "share_of_the_rest",
+       "gone": "0",
+       "guests": "0",
+       "line": 14,
+       "obligation": "share: requires",
+       "path": "fn:share_of_the_rest/body",
+       "smt": true,
+       "status": "refuted"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 1 proved, 1 refuted, 0 unbounded, 0 skipped, refuted: share_of_the_rest"
+    }
+   ]
+  ],
+  "why": "It breaks a rule of share: (0 <= bill) and (0 < guests)"
+ },
+ "share_fixed": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "share",
+   "share_of_the_rest"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "share": "#079470eae818",
+      "share_of_the_rest": "#aa6d12391364"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 2/2 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 2/2 functions property-tested, 1 warnings",
+     "warnings": [
+      {
+       "code": "W_WEAK_COVERAGE",
+       "fix": "test through a harness function that builds valid inputs (e.g. sorts a random list), or weaken the precondition",
+       "line": 10,
+       "message": "93% of generated inputs were rejected by requires; only 300 cases ran, so 'passed' means little",
+       "path": "fn:share_of_the_rest/requires"
+      }
+     ]
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "share",
+       "smt": true,
+       "status": "proved"
+      },
+      {
+       "cases": "all inputs",
+       "fn": "share_of_the_rest",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 2 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "withdraw": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "withdraw"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "withdraw": "#d992d0401974"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "withdraw",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ },
+ "withdraw_edge": {
+  "call": "withdraw(balance: 0, amount: 0)",
+  "kind": "input",
+  "line": 7,
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "withdraw": "#746e858cffbe"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "counterexamples": [
+      {
+       "error": {
+        "args": {
+         "amount": "9223372036854775807",
+         "balance": "9223372036854775807"
+        },
+        "code": "E_FAILS",
+        "failure": "(TooLittle 0)",
+        "fix": "the conditions must name every case in which the function fails: add `fails if ...`, or correct the body",
+        "line": 7,
+        "message": "'withdraw' failed, although none of its `fails if` conditions holds: amount > balance",
+        "path": "fn:withdraw/fails[0]"
+       },
+       "fn": "withdraw",
+       "input": {
+        "amount": "9223372036854775807",
+        "balance": "9223372036854775807"
+       },
+       "minimal": false,
+       "secs": 0.0,
+       "status": "counterexample"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 errors, 1/1 unit tests passed, 0/1 functions property-tested, counterexamples in withdraw"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": false,
+     "functions": [
+      {
+       "amount": "0",
+       "balance": "0",
+       "error": "E_FAILS",
+       "fix": "the conditions of `fails if` must hold in exactly those cases in which the function fails",
+       "fn": "withdraw",
+       "line": 7,
+       "obligation": "fails if: it fails, although no condition holds",
+       "path": "fn:withdraw/fails[0]",
+       "smt": true,
+       "status": "refuted"
+      }
+     ],
+     "ok": false,
+     "summary": "FAIL: 0 proved, 1 refuted, 0 unbounded, 0 skipped, refuted: withdraw"
+    }
+   ]
+  ],
+  "why": "It fails, although no `fails if` condition holds."
+ },
+ "yours": {
+  "kind": "proved",
+  "line": null,
+  "models": [],
+  "open": [],
+  "proved": [
+   "sum_to"
+  ],
+  "said": [
+   [
+    "check",
+    {
+     "errors": [],
+     "functions": {
+      "sum_to": "#5616e101a744"
+     },
+     "ok": true,
+     "summary": "OK: 0 errors, 0 warnings, 1/1 functions check",
+     "warnings": []
+    }
+   ],
+   [
+    "test",
+    {
+     "ok": true,
+     "summary": "OK: 0 errors, 1/1 unit tests passed, 1/1 functions property-tested"
+    }
+   ],
+   [
+    "prove",
+    {
+     "complete": true,
+     "functions": [
+      {
+       "cases": "all inputs",
+       "fn": "sum_to",
+       "smt": true,
+       "status": "proved"
+      }
+     ],
+     "ok": true,
+     "summary": "OK: 1 proved, 0 refuted, 0 unbounded, 0 skipped"
+    }
+   ]
+  ],
+  "same": []
+ }
+}

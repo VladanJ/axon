@@ -3809,7 +3809,7 @@ def settle(c, vals, types=None, rnd=None, depth=0):
     `total == sum_of(items)` one field follows from the others, so it is computed. For anything else, a field that a broken part of the invariant mentions
     gets another value. Without `rnd`, only computed fields may change, and the answer is None if that is not enough."""
     names, rules = [f for f, _ in TYPES[CTORS[c]][c]], [y for x in INVS[c] for y in ands(x)]
-    env, it, end = dict(zip(names, vals)), Interp(INV_MOD["mod"]), time.time() + SETTLE_SECONDS
+    env, it, end = dict(zip(names, vals)), Interp(INV_MOD["mod"]), time.process_time() + SETTLE_SECONDS
 
     def mentions(x): return {str(x)} & set(names) if isinstance(x, Sym) else set().union(*map(mentions, x)) if isinstance(x, list) else set()
 
@@ -3835,7 +3835,7 @@ def settle(c, vals, types=None, rnd=None, depth=0):
         if len(done) > n: continue  # a field was computed: look again
         if not rnd: return None
         done = set()  # another value changes what follows from it
-        if time.time() > end: break
+        if time.process_time() > end: break
         f = rnd.choice(sorted(mentions(x)) or names); t, v = types[names.index(f)], env[f]
         k = rnd.random()
         if t == "Int" and k < .5: env[f] = rnd.randint(0, 20) if k < .35 or v == I64_MIN else abs(v)
