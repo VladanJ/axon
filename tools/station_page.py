@@ -10,9 +10,11 @@ import argparse, base64, html, json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
+import axon_smt
 import station_mistakes as S
 
 A, HERE = S.A, os.path.join(ROOT, "showcase", "station")
+Z3 = axon_smt.z3 is not None
 ROUTES, LINES = ["Idle", "Enter", "In", "Out"], ["Clear", "Inbound", "Outbound"]
 PLACES = [["OnLine", "West"], ["OnPoints", "West"], ["AtPlatform", "North"], ["AtPlatform", "South"], ["OnPoints", "East"], ["OnLine", "East"]]
 
@@ -29,18 +31,22 @@ def small(way):
     return [[bits(w[1]), [[int(t[1] == "East"), PLACES.index(t[2])] for t in w[2]]] for _, w in way]
 
 
+def proved(mod):
+    """All six functions are proved. Without z3 nobody can say so: `--check` then checks only the models and the tests, and building the page is refused."""
+    if Z3: r = A.prove(mod, S.PROVED); assert r["summary"].startswith("OK: 6 proved, 0 refuted, 0 unbounded"), r["summary"]
+
+
 def first_try():
     """The first version of the program: proved, tested, and wrong."""
     mod = A.load_file(os.path.join(HERE, "first_try.axs"))
-    proof, r = A.prove(mod, S.PROVED), S.run_model(mod, "no_crash")
-    assert proof["summary"].startswith("OK: 6 proved, 0 refuted, 0 unbounded"), proof["summary"]
+    proved(mod); r = S.run_model(mod, "no_crash")
     assert not S.example_tests(mod) and r["status"] == "failed" and "`always safe`" in r["why"], r.get("why")
     return {"way": small(S.way(r)), "h": "collides"}
 
 
 def facts():
     mod = A.load_file(S.FILE)
-    proof = A.prove(mod, S.PROVED); assert proof["summary"].startswith("OK: 6 proved, 0 refuted, 0 unbounded"), proof["summary"]
+    proved(mod)
     m = {}
     for n in ("no_crash", "no_jam"):
         r = S.run_model(mod, n); assert r["status"] == "passed" and r["model"]["complete"], r
@@ -65,12 +71,13 @@ def part(src, start, end):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--mistakes"); ap.add_argument("--check", action="store_true"); a = ap.parse_args()
+    if not (a.check or Z3): sys.exit("building the page needs z3: it says what is proved")
     f = facts()
     if a.check:
         first_try()
         with open(os.path.join(HERE, "index.html")) as x: old = json.loads(re.search(r'<script type="application/json" id="facts">(.*?)</script>', x.read(), re.S)[1])
         wrong = {k: (old.get(k), v) for k, v in f.items() if old.get(k) != v}
-        print(json.dumps({"ok": not wrong, "summary": f"OK: {f['states']} situations, 6 proofs; the page says the same" if not wrong else f"the page is out of date: {wrong}"})); return 1 if wrong else 0
+        print(json.dumps({"ok": not wrong, "summary": f"OK: {f['states']} situations, {'6 proofs' if Z3 else 'proofs not checked (no z3)'}; the page says the same" if not wrong else f"the page is out of date: {wrong}"})); return 1 if wrong else 0
     if not a.mistakes:
         a.mistakes = os.path.join(tempfile.mkdtemp(), "m.json"); subprocess.run([sys.executable, os.path.join(ROOT, "tools", "station_mistakes.py"), "--out", a.mistakes], check=True, stdout=subprocess.DEVNULL)
     with open(a.mistakes) as x: m = json.load(x)
