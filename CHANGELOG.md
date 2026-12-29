@@ -4,6 +4,25 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.113: two false proofs fixed; a second solver checks every proof
+
+Both false proofs were found by reading the prover before the second solver was connected. Both are in `examples/prove_soundness.axs` now.
+
+**A counterexample that takes long to run was forgotten** (since v0.63). `prove` runs every counterexample of z3 in the interpreter, for at most 2 seconds. One that runs without a failure is left out, and z3 is asked again. A run that was stopped
+after 2 seconds was left out as well, and if there was no other counterexample the answer was `proved`: for example for a function with `requires n == 40000000` that counts to `n` and promises `result == 0`. Now an input is only left out if exactly this
+input ran to its end, or is not allowed by `requires`. Otherwise the answer is `unbounded`, and the reason names the input. The same holds for a counterexample that could not be run for another reason.
+
+**A backslash in a string.** z3 reads `\u{41}` in a string as the letter `A`. In Axon, `"\\u{41}"` is a string of six characters, but the prover passed it on unchanged, so `"\\u{41}" == "A"` was `proved`. Backslashes are now escaped for z3.
+
+**A second solver.** `tools/recheck_cvc5.py` (new gate step, optional: `pip install cvc5`) takes every question that z3 answered with "no counterexample" and asks cvc5. With 10 seconds for each question, cvc5 confirms 113 of the 119 proofs in the examples
+that z3 made; for the other 6, all about the order of strings or hashing, it gave no answer in time. In 8,000 random programs it confirms all 4,205 proofs. It contradicts none. The step ends with a test of itself: z3 is made to hide its counterexamples, and
+cvc5 notices.
+
+**What this does not show.** Both solvers get the same questions. If Axon asks the wrong one, both agree: cvc5 would not have found the backslash, nor any false proof that comes from the translation. The fuzzers look for those by running programs. No gate step
+had noticed the other mistake, because no test had a counterexample that slow.
+
+No proof of a correct example was lost: the same 139 functions are proved as before. No hash changes.
+
 ## v0.112: `model`: every state that can be reached
 
 ```rust

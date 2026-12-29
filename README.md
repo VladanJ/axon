@@ -85,6 +85,7 @@ python3 axon.py impact  examples/stdlib/main.axs lists.max2  # cross-module depe
 python3 tools/check_modules_bad.py                   # negative module suite: cycle/missing/clash/private -> 4/4
 python3 tools/check_all.py --quick                   # the regression gate without difftest/cargo (~10 min)
 python3 tools/check_all.py                           # the full gate (~35 min; needs z3 and cargo)
+python3 tools/recheck_cvc5.py                        # asks a second solver about every proof (needs z3 and cvc5)
 ```
 
 **Continuous integration** ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)): every push

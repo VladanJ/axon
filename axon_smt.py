@@ -86,6 +86,7 @@ I64_LO, I64_HI = (z3.IntVal(-(2**63)), z3.IntVal(2**63 - 1)) if z3 else (None, N
 
 DATA = {}   # (type, its constructors) -> Data
 SORTS = {}  # name of the z3 sort -> Data
+WATCH = None  # v0.113: called with every question that z3 answered with `unsat`, and the inputs left out of it because they ran without a failure (tools/recheck_cvc5.py)
 
 
 class Data:
@@ -200,6 +201,25 @@ def bounds(v, lengths=True):
 
 
 def h_fail(e): return e[0] == "fail" and len(e) == 2
+
+
+def str_val(s):
+    """A string literal. z3 reads an escape such as `\\u{41}` in it as one character, so a backslash of the program has to be written as an escape itself (v0.113)."""
+    return z3.StringVal(s.replace("\\", "\\u{5c}"))
+
+
+def concrete(v, sort):
+    """The z3 term of a value of the interpreter (v0.113). Raises an exception if there is none."""
+    if isinstance(v, bool): return z3.BoolVal(v)
+    if isinstance(v, A.U64): return z3.BitVecVal(int(v), 64)
+    if isinstance(v, int): return z3.IntVal(v)
+    if isinstance(v, float): return z3.FPVal(v, z3.Float64())
+    if isinstance(v, str): return str_val(v)
+    if isinstance(v, list):
+        parts = [z3.Unit(concrete(x, sort.basis())) for x in v]
+        return z3.Empty(sort) if not parts else parts[0] if len(parts) == 1 else z3.Concat(*parts)
+    make = SORTS[str(sort)].make[v.ctor]
+    return make(*(concrete(x, make.domain(i)) for i, x in enumerate(v.fields)))
 
 
 class SMT:
@@ -481,7 +501,7 @@ class SMT:
         if isinstance(e, A.U64): return z3.BitVecVal(int(e), 64)  # before `int`: U64 subclasses int
         if isinstance(e, int): return z3.IntVal(e)
         if isinstance(e, float): return z3.FPVal(e, z3.Float64())
-        if isinstance(e, A.Str): return z3.StringVal(str(e))
+        if isinstance(e, A.Str): return str_val(str(e))
         if isinstance(e, A.Sym) and e == "unit": return unit_sort().make["unit"]()
         if isinstance(e, A.Sym): return self.env.get(str(e))
         if not isinstance(e, list) or not e: return None
@@ -1026,8 +1046,9 @@ def fix_hint(what):
 def _replay_fails(fn, mod, cex):
     """Soundness gate (ToDo P0-1.2): (True, err) iff the counterexample really fails in the
     interpreter — err is the raised AxError (code + path) for the R10 report. (False, "timeout")
-    when the replay ran over its 2 s budget (R.2 F24). Side-effecting functions are skipped
-    (replaying them would run the effect)."""
+    when the replay ran over its 2 s budget (R.2 F24), (False, "passed") when this input is really
+    no counterexample: the call came to its end, or the input is not allowed (v0.113). (False, None):
+    not known. Side-effecting functions are skipped (replaying them would run the effect)."""
     import signal
     if set(getattr(fn, "effects", None) or ()) - {"fail"}:  # v0.111: a failure is no mistake, `call` checks whether it was announced
         return False, None
@@ -1038,7 +1059,7 @@ def _replay_fails(fn, mod, cex):
         if v is None:
             return False, None  # cannot replay -> do not claim "refuted"
         args.append(v)
-    if not all(A.valid(mod, v) for v in args): return False, None  # v0.109: no program can make this value
+    if not all(A.valid(mod, v) for v in args): return False, "passed"  # v0.109: no program can make this value
     old = signal.signal(signal.SIGALRM, A._alarm)
     try:
         A.arm(2.0)  # a huge counterexample must not hang the replay
@@ -1046,9 +1067,10 @@ def _replay_fails(fn, mod, cex):
             it = A.Interp(mod)
             env = {p: v for (p, _), v in zip(fn.params, args)}
             if not all(it.ev(r, env, "") for r in fn.requires):
-                return False, None  # the cex does not even satisfy the requires: not a counterexample
-            it.call(fn.name, args)
-            return False, None
+                return False, "passed"  # the cex does not even satisfy the requires: not a counterexample
+            try: it.call(fn.name, args)
+            except A.AxFail: pass  # a failure that the signature announces
+            return False, "passed"
         except A.AxError as err:
             return True, err
         except A._Slow:
@@ -1115,17 +1137,37 @@ def _check(s):
         raise
 
 
+def _same_input(smt, m, cex):
+    """Is the input that was run the one of the model? It went through its text (v0.113)."""
+    import math, struct
+    try:
+        for p, t in smt.fn.params:
+            v, term = cex_val(cex[p], A.subst(smt.inst, t)), smt.env[p]
+            if isinstance(v, float):
+                bits = m.eval(z3.fpToIEEEBV(term), model_completion=True).as_long()
+                if math.isnan(v): same = bits & (1 << 63) - 1 > 0x7FF << 52
+                else: same = bits == struct.unpack("<Q", struct.pack("<d", v))[0]
+            else: same = z3.is_true(m.eval(term == concrete(v, term.sort()), model_completion=True))
+            if not same: return False
+        return True
+    except Exception: return False
+
+
 def _solve_refute(smt, conds, timeout):
     """Solve `conds` for a counterexample that *really* fails in the interpreter (ToDo P0-1.2):
     the model is replayed and, if the replay passes, the parameter assignment is blocked and the
-    solver asked again, so a "refuted" always carries a real counterexample."""
+    solver asked again, so a "refuted" always carries a real counterexample.
+    v0.113: if nothing is left then, this is a proof only if every input that was blocked really ran without a failure."""
     s = z3.Solver(); s.set("timeout", int(timeout * 1000)); s.add(*smt.assume, *conds)
     r = s.check()
     if r == z3.unknown:  # v0.111: z3 4.9 gives up on `n > 5` with `n + 1` out of range; its other engine answers at once
         s = z3.SimpleSolver(); s.set("timeout", int(min(timeout, 1) * 1000)); s.add(*smt.assume, *conds)
         r = _check(s)
-    if r == z3.unsat: return "proved", None
+    if r == z3.unsat:
+        if WATCH: WATCH(smt, s, [])
+        return "proved", None
     if r == z3.unknown: return "unknown", None
+    open_, ran = None, []  # why an input that was blocked may still be a counterexample; the inputs that are none
     for _ in range(3):
         m = s.model()
         # Z3 occasionally hands back a junk FP model that does not satisfy the constraints
@@ -1136,15 +1178,21 @@ def _solve_refute(smt, conds, timeout):
             valid = z3.is_true(m.eval(z3.And(*conds), model_completion=True))
         except Exception:
             valid = False
-        if valid and cex and _replay_fails(smt.fn, smt.mod, cex)[0]:  # (ok, err) since v0.75
-            return "refuted", cex
+        failed, why = _replay_fails(smt.fn, smt.mod, cex) if cex else (False, None)  # (ok, err) since v0.75
+        if valid and failed: return "refuted", cex
+        if why != "passed" or not _same_input(smt, m, cex):
+            shown = ", ".join(f"{p} = {x[:60]}" for p, x in (cex or {}).items())
+            open_ = open_ or ("counterexample replay timeout (over 2 s)" if why == "timeout" else "a possible counterexample could not be run") + (f": {shown}" if shown else "")
+        else: ran.append(cex)
         block = _block_clause(smt, m)
         if not block:
             return "unknown", "no replayable counterexample found"
         s.add(z3.Not(z3.And(*block)))
         r = _check(s)
-        if r == z3.unsat: return "proved", None
-        if r == z3.unknown: return "unknown", None
+        if r == z3.unsat:
+            if WATCH and not open_: WATCH(smt, s, ran)
+            return ("unknown", open_) if open_ else ("proved", None)
+        if r == z3.unknown: return "unknown", open_
     # last resort: a *small* counterexample (minimize |params|) often replays when the solver's
     # default model keeps landing in extreme regions where the contract happens to hold
     try:
@@ -1159,7 +1207,7 @@ def _solve_refute(smt, conds, timeout):
                 return "refuted", cex
     except Exception:
         pass
-    return "unknown", "no replayable counterexample found"
+    return "unknown", open_ or "no replayable counterexample found"
 
 
 def _block_clause(smt, m):
