@@ -1,42 +1,68 @@
 <p align="center"><img src="./assets/logo.svg" alt="Axon logo: a neuron inside S-expression parentheses whose axon ends in a verification check" width="560"></p>
 
-# Axon: a programming language designed for an LLM author
-
-*All the features LLMs like, none of the features that trouble them.*
+# Axon: a programming language for code that AI writes
 
 [![CI](https://github.com/VladanJ/axon/actions/workflows/ci.yml/badge.svg)](https://github.com/VladanJ/axon/actions/workflows/ci.yml)
 
-Axon is a small working prototype: a human idea, designed by an AI (Claude Opus 5.5, DeepSeek
-v4-Pro), guided by one of its main design principles: every decision is judged by "does this make
-an LLM author more efficient or more correct?" Human readability has zero weight — except that it
-sneaks back in indirectly, because LLMs are trained on human-readable code, so the surface syntax
-looks like what they have seen. Human views are generated on demand (`axon.py render`).
+Code written by an AI nearly always looks right. In Axon a program also says what it promises, and the
+tools answer with a proof, or with the exact input that breaks the promise. The answer is JSON with a
+line and a suggested fix, so that the model that wrote the code can repair it.
 
-<p align="center">
-  <img src="./demo.gif" width="759" alt="30-second Axon demo: write a contract, prove it refuted with the failing obligation, fix it, prove it, test it, run it">
-</p>
+> **Axon is looking for someone to carry it on.** It works, it is tested, and it is free (MIT or
+> Apache-2.0). I have stopped developing it, because a new language is more than one person can build,
+> and I am taking its ideas into tools for Rust. If you want to take over the language, build on
+> it or sponsor its development, please [open an issue](https://github.com/VladanJ/axon/issues).
 
-The loop in 30 seconds: an LLM writes a first function with a slightly wrong precondition,
-`prove` refutes it with the failing obligation and its line (`E_REQUIRES`, "recursive call
-sum_to: requires"), one `sed` fixes the precondition, `prove` says `proved` over **all** inputs,
-300 property tests + the unit test pass, `run` prints 55. (Recorded with asciinema, rendered with agg.)
+## See it in five minutes
 
-**Why now:** the time of human-driven development is ending — the vast majority of code will soon
-be written by LLMs. They use human-designed languages today only because those are what they were
-trained on, and the existing codebases they extend are written in them. There is no strict reason
-to stick to them anymore: completely new languages, designed LLM-first, can be developed. Axon is
-a test of that claim.
+- **[Looks right. Is it?](./showcase/tour/README.md)** Eight short programs, some with a mistake in them.
+  You guess, Axon answers. The real checker and prover run in your browser, and you can change every
+  program.
+- **[Try to crash this station](./showcase/station/README.md)** A railway station whose signals are set by
+  104 lines of Axon. All 498 situations it can get into were checked. Of 170 planted mistakes, ordinary
+  tests notice 105. Axon's tools together notice all 170.
 
-Axon has almost no original ideas, and it is proud of that. **[INFLUENCES.md](./INFLUENCES.md) is
-the influence audit:** every borrowed idea and its source (Eiffel's contracts, Dafny's SMT proofs,
-Koka's effects, Unison's content hashing, Rust's errors, ...), and everything deliberately rejected
-(macros, laziness, catch-all `match` arms, implicit conversions, ...). Every feature has a second
-parent: **[SYNTHESIS.md](./SYNTHESIS.md) maps the findings of the LLM-programming literature**
-(feedback loops, execution feedback, locality, machine-readable output, ...) to the features that
-implement them. The value is in the selection. For human readers, those two documents — not the
-syntax itself — are the recommended reads.
+```rust
+/// A number between two others.
+fn middle(a: Int, b: Int) -> Int
+    requires a <= b
+    ensures a <= result && result <= b
+{
+    (a + b) / 2
+}
+```
 
-> **Core thesis:** an LLM's bottleneck is not typing code. It is (1) limited context, (2) silent semantic mistakes, and (3) not being able to check its own output. So Axon spends its whole design budget on **locality, explicitness and automatic verification**, and almost nothing on syntax.
+```console
+$ python3 axon.py prove middle.axs        # shortened
+"fn": "middle", "status": "refuted", "a": "1", "b": "9223372036854775807",
+"obligation": "Int result fits in i64 (E_OVERFLOW)", "line": 6
+```
+
+## What is here
+
+| Question | Axon's answer |
+|---|---|
+| Does the function keep its promise? | `test` tries random inputs, `prove` covers all of them (z3) |
+| Can bad data exist at all? | `invariant` on a type, checked wherever a value is made |
+| When does it fail? | `fails if` in the signature, checked in both directions |
+| What if things happen in another order? | `model` goes through every order of a few steps and shows the shortest way to a mistake |
+| What did this edit change? | `diff` shows the smallest input it finds on which old and new code differ |
+| Is the promise strong enough? | `mutate` plants mistakes and lists those that nobody notices |
+| What is still unknown? | `??` for a missing part, `assume "..."` for a guess; every report lists them |
+| Can I use it in a real project? | `rust` compiles it to safe Rust |
+
+## What is known, and what is not
+
+- **It runs.** One Python program without dependencies (z3 is optional), over 100 versions, and a test run
+  that also plants mistakes in the tools themselves.
+- **The prover has been wrong.** Several false proofs were found and fixed in the last versions. A second
+  prover, written separately, now compares its answers on thousands of random programs.
+- **It is not shown that models write better programs in Axon than in Rust.** In my benchmarks both solve nearly
+  everything, and Axon costs more tokens ([small tasks](./BENCHMARK.md),
+  [changes to existing programs](./maintenance/results/2026-12-26-hard/README.md)).
+- **A small model can learn it.** After one short training run, a small open model went from 6% to 56% of
+  small tasks solved ([training](./training/README.md)). The same training in Python gives 66% in Python.
+- **It is a prototype.** Few libraries, no package manager, and no known users.
 
 ## Documents
 
@@ -87,6 +113,7 @@ python3 tools/check_all.py --quick                   # the regression gate witho
 python3 tools/check_all.py                           # the full gate (~35 min; needs z3 and cargo)
 python3 tools/recheck_cvc5.py                        # asks a second solver about every proof (needs z3 and cvc5)
 python3 tools/second_prover.py                       # compares `prove` with a second prover, written separately
+python3 tools/tour_page.py                          # builds the tour of the language for the browser (showcase/tour)
 python3 tools/station_mistakes.py                    # plants every small mistake in examples/station.axs: who notices it, and what would happen
 ```
 
