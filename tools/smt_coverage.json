@@ -49,6 +49,8 @@
     "do (values that nothing reads)": "unread_index",
     "names of a contract in the induction hypothesis": "name_clash",
     "let whose type its place tells (None) before a loop": "best_wrong",
-    "elements of a list are 64-bit": "element_min"
+    "elements of a list are 64-bit": "element_min",
+    "string literal with a backslash": "backslash_length",
+    "counterexample that takes too long to run": "slow_counterexample"
   }
 }

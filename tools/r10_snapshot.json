@@ -29,6 +29,20 @@
     "reason": null,
     "status": "refuted"
    },
+   "backslash_equal": {
+    "hint": null,
+    "line": 528,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
+   "backslash_length": {
+    "hint": null,
+    "line": 525,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "bad_abs": {
     "hint": null,
     "line": 200,
@@ -411,7 +425,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "no replayable counterexample found",
+    "reason": "counterexample replay timeout (over 2 s): n = -9223372036854775808",
     "status": "unbounded"
    },
    "no_termination": {
@@ -462,6 +476,13 @@
     "obligation": "ensures: (= result x)",
     "reason": null,
     "status": "refuted"
+   },
+   "slow_counterexample": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "counterexample replay timeout (over 2 s): n = 40000000",
+    "status": "unbounded"
    },
    "tail_sum": {
     "hint": null,
@@ -563,6 +584,20 @@
     "reason": null,
     "status": "refuted"
    },
+   "backslash_equal": {
+    "hint": null,
+    "line": 528,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
+   "backslash_length": {
+    "hint": null,
+    "line": 525,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "bad_abs": {
     "hint": null,
     "line": 200,
@@ -945,7 +980,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "no replayable counterexample found",
+    "reason": "counterexample replay timeout (over 2 s): n = -9175672611528508630",
     "status": "unbounded"
    },
    "no_termination": {
@@ -996,6 +1031,13 @@
     "obligation": "ensures: (= result x)",
     "reason": null,
     "status": "refuted"
+   },
+   "slow_counterexample": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "counterexample replay timeout (over 2 s): n = 40000000",
+    "status": "unbounded"
    },
    "tail_sum": {
     "hint": null,
@@ -1097,6 +1139,20 @@
     "reason": null,
     "status": "refuted"
    },
+   "backslash_equal": {
+    "hint": null,
+    "line": 528,
+    "obligation": "ensures: result",
+    "reason": null,
+    "status": "refuted"
+   },
+   "backslash_length": {
+    "hint": null,
+    "line": 525,
+    "obligation": "ensures: (= result 1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "bad_abs": {
     "hint": null,
     "line": 200,
@@ -1479,7 +1535,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "no replayable counterexample found",
+    "reason": "counterexample replay timeout (over 2 s): n = -9223372036854775808",
     "status": "unbounded"
    },
    "no_termination": {
@@ -1530,6 +1586,13 @@
     "obligation": "ensures: (= result x)",
     "reason": null,
     "status": "refuted"
+   },
+   "slow_counterexample": {
+    "hint": null,
+    "line": null,
+    "obligation": null,
+    "reason": "counterexample replay timeout (over 2 s): n = 40000000",
+    "status": "unbounded"
    },
    "tail_sum": {
     "hint": null,

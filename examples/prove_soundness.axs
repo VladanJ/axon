@@ -506,3 +506,26 @@ fn element_min(xs: List<Int>) -> Bool
 requires xs.len() > 0
 ensures result
 { xs[0] > -9223372036854775807 - 1 }
+
+// ---- v0.113 ----
+
+// "proved" from v0.63 to v0.112: running the counterexample took more than 2 s, and then it was forgotten
+fn slow_counterexample(n: Int) -> Int
+requires n == 40000000
+ensures result == 0
+{
+    var i = 0
+    while i < n invariant 0 <= i && i <= n decreases n - i { i = i + 1 }
+    i
+}
+
+// "proved" up to v0.112: z3 read the six characters \u{41} as the letter A
+fn backslash_length(n: Int) -> Int
+requires n == 0
+ensures result == 1
+{ "\\u{41}".len() + n }
+
+fn backslash_equal(s: Str) -> Bool
+requires s == "A"
+ensures result
+{ s == "\\u{41}" }
