@@ -76,15 +76,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install z3 and zlib (examples/ffi_zlib.ax links libz, ToDo P2-6)
+      - name: Install z3, cvc5 and zlib (examples/ffi_zlib.ax links libz, ToDo P2-6)
         run: |
-          python3 -m pip install "z3-solver==5.4.1.0"
+          python3 -m pip install "z3-solver==5.4.1.0" "cvc5==1.5.0"
           sudo apt-get install -y --no-install-recommends zlib1g-dev
       - name: Show environment
         run: |
           python3 --version
           cargo --version
           rustc --version
+          python3 -c "import cvc5; print('cvc5:', cvc5.__version__)"
           python3 -c "import axon_smt as s; print('z3:', s.Z3_VERSION, s.Z3_REASON)"
       - name: Full gate
         run: python3 tools/check_all.py --json > gate.json

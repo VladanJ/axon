@@ -288,6 +288,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "divide_smallest": {
+    "hint": null,
+    "line": 539,
+    "obligation": "fdiv: not (i64::MIN / -1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "drop_len": {
     "hint": null,
     "line": 102,
@@ -843,6 +850,13 @@
     "reason": null,
     "status": "refuted"
    },
+   "divide_smallest": {
+    "hint": null,
+    "line": 539,
+    "obligation": "fdiv: not (i64::MIN / -1)",
+    "reason": null,
+    "status": "refuted"
+   },
    "drop_len": {
     "hint": null,
     "line": 102,
@@ -980,7 +994,7 @@
     "hint": null,
     "line": null,
     "obligation": null,
-    "reason": "counterexample replay timeout (over 2 s): n = -9175672611528508630",
+    "reason": "no replayable counterexample found",
     "status": "unbounded"
    },
    "no_termination": {
@@ -1395,6 +1409,13 @@
     "hint": null,
     "line": 311,
     "obligation": "fdiv: divisor != 0",
+    "reason": null,
+    "status": "refuted"
+   },
+   "divide_smallest": {
+    "hint": null,
+    "line": 539,
+    "obligation": "fdiv: not (i64::MIN / -1)",
     "reason": null,
     "status": "refuted"
    },

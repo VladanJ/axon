@@ -717,6 +717,7 @@ CASES = [  # (name, program, "ok" (it checks and its tests pass) or the code of 
     ("a return in each of 24 loops", I + "{ var s = 0; " + "".join(f"if n > {i} {{ for x in [n, {i}] {{ if x == {i} + 90 {{ return s; }} }} s += 1; }} " for i in range(24)) + "s }\ntest t: f(5) == 5 && f(99) == 9", "ok"),
     ("a return in each of 20 values", I + "{ var s = 0; " + "".join(f"s += if n > {i} {{ 1 }} else {{ if n == {i} - 90 {{ return 7; }} 2 }}; " for i in range(20)) + "s }\ntest t: f(5) == 35 && f(-85) == 7", "ok"),
     ("16 nested loops and branches", I + "{ var s = 0; " + "".join(f"for i{i} in 0..1 {{ " if i % 2 else f"if n > {i} {{ " for i in range(16)) + "s += 1; if s > 50 { return s; } " + "} s = (s * 2 + 1) % 1000; " * 16 + "s }\ntest t: f(-1) == 1", "ok"),
+    ("the smallest Int divided by -1", I + "{ (-9223372036854775807 - 1) / n }\ntest t fails E_OVERFLOW: f(-1) == 0\ntest u: f(1) < 0 && f(-2) == 4611686018427387904", "ok"),  # v0.114: no error in the interpreter up to v0.113
     ("unread let", I + "{ let x = [1][n]; 3 }" + R, "ok"), ("overwritten var", I + "{ var x = [1][n]; x = 2; x }" + R, "ok"),
     ("unread let in a branch", I + "{ var s = 0; if n > 2 { let x = [1][n]; s += 1; } s }" + R, "ok"),
     ("unread call in a branch", I + "{ var s = 0; if n > 1 { let ok = small(n); s += 1; } s }" + R, "ok"),

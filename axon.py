@@ -3147,7 +3147,7 @@ class Interp:
                 raise AxError("E_REQUIRES", "precondition of builtin 'fdiv' violated: divisor != 0", path,
                               args=[dshow(x) for x in a], fix="establish the divisor is non-zero before the call")
             if isinstance(a[0], U64): return a[0] // a[1]
-            return a[0] / a[1] if isinstance(a[0], float) else _trunc_div(a[0], a[1])
+            return a[0] / a[1] if isinstance(a[0], float) else _i64(_trunc_div(a[0], a[1]), "attempt to divide with overflow", path)
         if h == "to_float":
             try: return float(a[0])
             except OverflowError:  # only reachable with the interpreter's unbounded Int; i64 always fits
