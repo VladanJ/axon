@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.113)
+# Axon language specification (prototype, v0.114)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -216,7 +216,7 @@ under both `axon.py test` and `cargo test`.
 | Operation | Interpreter | Compiled Rust |
 |---|---|---|
 | Int `+ - *`, unary `-`, `abs`, `sum`, `shl` overflow | `E_OVERFLOW`, message = Rust panic (`attempt to add/subtract/multiply/negate/shift left with overflow`) | panic (checked, also in release: `overflow-checks = true`) |
-| Int `quot`/`div` of −2^63 by −1 | `E_OVERFLOW` `attempt to divide with overflow` | panic (checked `a / b`) |
+| Int `quot`/`div`/`fdiv` (surface `/`) of −2^63 by −1 | `E_OVERFLOW` `attempt to divide with overflow` | panic (checked `a / b`) |
 | Int `rem`/`mod` of −2^63 by −1 | `E_OVERFLOW` `attempt to calculate the remainder with overflow` | panic (`a % b`) |
 | Int `quot`/`rem`/`fdiv` | truncation toward zero (C-style) | `a / b`, `a % b`, `ax_quot`/`ax_rem` |
 | Int `div`/`mod` | floor (Python-style) | `ax_div`/`ax_mod` (floor, no overflowing intermediate) |

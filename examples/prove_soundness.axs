@@ -529,3 +529,11 @@ fn backslash_equal(s: Str) -> Bool
 requires s == "A"
 ensures result
 { s == "\\u{41}" }
+
+// ---- v0.114 ----
+
+// "proved" up to v0.113: `/` had no overflow check in the interpreter, so the only counterexample, the smallest Int and -1, ran without an error there (found by tools/second_prover.py)
+fn divide_smallest(a: Int, b: Int) -> Int
+requires b != 0
+ensures true
+{ a / b }

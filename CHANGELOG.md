@@ -4,6 +4,29 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.114: a second prover with a translation of its own; `/` checks its overflow in the interpreter
+
+**What it found.** `-9223372036854775808 / -1` does not fit in an `Int`. The specification asks for `E_OVERFLOW`, and compiled Rust stops there, but the interpreter returned 9223372036854775808, since v0.6. `quot`, `div`, `rem`, `mod` and `%` did check. `prove` asks the
+interpreter whether a counterexample is a real one, so it was misled as well: `fn half(a: Int, b: Int) -> Int requires b != 0 { a / b }` was `proved`. Both are fixed.
+
+**The second prover.** `tools/recheck_cvc5.py` cannot see mistakes in the translation from Axon to questions for a solver. `tools/second_prover.py` (new gate step, needs cvc5) does the same job in another way and shares no code with `axon_smt.py`: it runs the function like the
+interpreter, with unknown inputs. Every `if` and `match` splits the run, an overflow or a broken contract is the end of a run, called functions are run and not trusted, and values of declared types are taken apart. It was written from the interpreter and the specification. When the two provers
+disagree, the interpreter runs the counterexample.
+
+| | Functions | Both say `proved` | `proved`, and no counterexample up to a small size | Both say `refuted` | Contradictions |
+|---|---|---|---|---|---|
+| 12,800 random programs | 15,390 | 3,512 | 3,091 | 8,099 | 0 |
+
+For the rest, at least one of the two gave no answer, or the first one's counterexample was larger than what the second one looks at.
+
+**Does it notice mistakes?** Each of ten mistakes put into the first prover on purpose is noticed: eight of them within 1,000 random programs, two (a backslash read as an escape, and variables with the same name mixed up) only with the cases in `examples/prove_soundness.axs`. In the real v0.112 it finds
+the bug with backslashes. It does not find the other bug fixed in v0.113, because that needs a loop with millions of rounds.
+
+**Limits.** Loops, recursion, lists as inputs and types that contain themselves are followed only up to 3 rounds or elements (fewer if that is too much work), so there it can contradict a proof but not confirm it. It does not understand `U64`, `Float` or functions as values. Both provers use the same parser, the same checker
+and the same interpreter, and have the same author.
+
+In about 3 of 100 random functions the second prover finds a counterexample where `prove` answers `unbounded`. `prove` does not use this yet.
+
 ## v0.113: two false proofs fixed; a second solver checks every proof
 
 Both false proofs were found by reading the prover before the second solver was connected. Both are in `examples/prove_soundness.axs` now.

@@ -414,6 +414,8 @@ def main(argv):
                       ("prove_data_fuzz", ["tools/prove_data_fuzz.py", "--count", "3000" if a.quick else "15000"]),
                       # v0.113: a second solver for every proof; without cvc5 it says that it was skipped
                       ("recheck_cvc5", ["tools/recheck_cvc5.py", "--random", "500" if a.quick else "6000"]),
+                      # v0.114: a second prover with a translation of its own
+                      ("second_prover", ["tools/second_prover.py", "--random", "500" if a.quick else "10000"]),
                       ("maintenance", ["maintenance/bench.py", "selftest"] + (["--tasks", "pay,refund,transfer,net-sales,rename,split"] if a.quick else []))]:
         rc, j = run(["python3", *cmd], timeout=600)
         report["steps"][name] = j if isinstance(j, dict) else {"ok": False, "summary": str(j)}
