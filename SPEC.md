@@ -1,4 +1,4 @@
-# Axon language specification (prototype, v0.116)
+# Axon language specification (prototype, v0.117)
 
 > This is the **core** language: the canonical, hashed, verified form. Since v0.83 (ToDo P3-7) the
 > **surface syntax** ([SURFACE.md](./SURFACE.md), `.axs` files; cheat sheet [AXON_FOR_LLMS.md](./AXON_FOR_LLMS.md))
@@ -267,7 +267,7 @@ Because of rule (3), a non-terminating loop is caught at the first iteration tha
 
 ### 4.2 Named arguments
 
-A call to a user function or constructor is either **positional** `(f a b)` or **named** `(f :x a :y b)`. Named arguments may come in any order; each parameter must be given exactly once, and named and positional arguments cannot be mixed.
+A call to a user function or constructor is **positional** `(f a b)`, **named** `(f :x a :y b)`, or a mix of both. Named arguments may come in any order. They bind first; the positional ones fill the remaining parameters in order, so `(f :y b a)` is `(f a b)`. Each parameter must be given exactly once.
 
 **Rule:** if a callee has **two or more parameters of the same type**, a positional call emits `W_NAMED_REQUIRED` when a swap is **plausible** (v0.83, ToDo P3-7): an argument is a variable named after a *different* parameter of the same type, as in `clamp(lo, x, hi)` for `clamp(x, lo, hi)`. Literals, expressions and unrelated names do not warn (until v0.82 every such positional call warned: 109 warnings over the examples, nearly all noise). The warning's `fix` contains the complete named rewrite of the call, which reveals the swap:
 

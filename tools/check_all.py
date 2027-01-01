@@ -403,6 +403,7 @@ def main(argv):
                       ("split", ["tools/check_split.py"] + (["--rounds", "2", "--cargo", "4", "--random", "20"] if a.quick else ["--rounds", "6", "--cargo", "40", "--random", "60"])),
                       ("programs", ["tools/check_programs.py"] + ([] if a.quick else ["--n", "4000"])),  # v0.105: a program computes what it says
                       ("mistakes", ["tools/check_mistakes.py"] + ([] if a.quick else ["--n", "60"])),  # v0.106: a mistake gets one answer that helps
+                      ("calls", ["tools/check_calls.py"]),  # v0.117: a call reads the same in every message
                       ("programs_rust", ["tools/check_programs.py", "--rust", "--n", "15" if a.quick else "60"]),
                       # v0.108: what the prover says about tuples, records, sum types and Option, against runs on concrete inputs
                       ("measures", ["tools/check_measures.py"]),  # v0.110: the inferred measures of loops
