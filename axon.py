@@ -5550,7 +5550,11 @@ def rx(e):
     if h == "with-resource":
         return f"(with-resource {e[1]} {rx(e[2])} {strip(rx(e[3]))} {strip(rx(e[4]))})"
     if any(is_kw(a) for a in e[1:]):
-        return f"{h}(" + ", ".join(f"{e[i][1:]}={strip(rx(e[i + 1]))}" for i in range(1, len(e) - 1, 2)) + ")"
+        parts, i = [], 1
+        while i < len(e):  # named and positional arguments may be mixed in one call (v0.117)
+            if is_kw(e[i]) and i + 1 < len(e): parts.append(f"{e[i][1:]}={strip(rx(e[i + 1]))}"); i += 2
+            else: parts.append(strip(rx(e[i]))); i += 1
+        return f"{h}(" + ", ".join(parts) + ")"
     return f"{h}(" + ", ".join(rx(x) for x in e[1:]) + ")"
 
 

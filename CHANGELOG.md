@@ -4,6 +4,28 @@ How Axon evolved, and which experiment motivated each change. Every change after
 
 Each entry from v0.3.1 onward corresponds to one git commit, tagged with its version. Earlier versions predate the repository and are included in the initial commit.
 
+## v0.117: calls that mix named and positional arguments are printed correctly
+
+Found and reported by Velibor, who ran Axon v0.91 with five local models and looked into a strange answer. His fix is the one used here.
+
+**The bug.** Named and positional arguments may be mixed in one call, `g(a: 1, true, 2)`. Such calls are computed correctly. But the code that prints a call assumed that its arguments are either all named or all positional. So a test that failed ended in `E_INTERNAL`
+(`'bool' object is not subscriptable`) instead of showing the call, or showed a wrong one: `s(a=1, yz=2)` for `s(a: 1, "xyz", 2)`.
+
+The same line was used in more places than the report says:
+
+- A broken `requires` or `ensures` with such a call gave the same error or a wrong text.
+- `prove` said "unbounded" where it had found a counterexample; it now says "refuted". We found no case where it wrongly said "proved".
+- `render` and `mutate` stopped for the whole file.
+
+`tools/check_calls.py` (new gate step) writes a call of three parameters in all 34 possible ways, for functions and constructors, and checks the text in all of these places. On v0.116 it finds 401 wrong answers for 102 calls.
+
+**Also from his report:**
+
+- `SPEC.md` said that named and positional arguments cannot be mixed. `SURFACE.md` and the code say that they can; `SPEC.md` now says so too.
+- `x > 1 => y > 1` and `x > 1 implies y > 1` in a condition got an error without a hint. They now say what to write, like `==>` did: `!a || b`.
+
+Not changed: Axon prints a named argument as `a=1`, so a printed call cannot be pasted back into a program without changing `=` to `:`.
+
 ## v0.116: a tour of the language in the browser
 
 [`showcase/tour`](./showcase/tour/README.md) shows eight short programs that look right. The reader guesses, and Axon answers with a proof or with the input that breaks the program. Every program can be edited. The station of v0.115 shows what the tools can do, but hardly any of the language; this page is about the language.

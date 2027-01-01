@@ -61,6 +61,10 @@ GOOD = [  # (name, program with a test t, code of the expected warning or None)
 ]
 BAD = [  # (name, program, code, line, a regular expression for the message and the fix)
     ("==>", "fn f(x: Int) -> Int\n  ensures x > 1 ==> result > 1\n{ x }", "E_SYNTAX", 2, "!a"),
+    ("=> in an ensures", "fn f(x: Int) -> Int\n  ensures x > 1 => result > 1\n{ x }", "E_SYNTAX", 2, "!a"), ("=> in a requires", "fn f(x: Int, y: Int) -> Int\n  requires x > 1 => y > 1\n{ x }", "E_SYNTAX", 2, "!a"),
+    ("=> in parentheses", "fn f(x: Int) -> Int\n  ensures (x > 1 => result > 1)\n{ x }", "E_SYNTAX", 2, "!a"), ("=> in a test", "fn f(x: Int) -> Int { x }\ntest a: f(1) == 1 => f(2) == 2", "E_SYNTAX", 2, "!a"),
+    ("=> in an invariant", "type Q {\n    a: Int,\n} invariant a > 1 => a > 2\nfn f(x: Int) -> Int { x }", "E_SYNTAX", 3, "!a"), ("implies", "fn f(x: Int) -> Int\n  ensures x > 1 implies result > 1\n{ x }", "E_SYNTAX", 2, "!a"),
+    ("=> in a body", "fn f(x: Int) -> Bool { x > 1 => x > 2 }", "E_SYNTAX", 1, "!a"), ("=> in a lambda", "fn f(xs: List<Int>) -> Int\n  ensures xs.all(|x| x > 1 => x > 0)\n{ 1 }", "E_SYNTAX", 2, "!a"),
     ("invariant in a model", "model m {\n init [1]\n next |x| [x]\n invariant |x| x == 1\n}", "E_SYNTAX", 4, "always"),
     ("type of another size", "fn f(x: Int,\n     y: i32) -> Int { 1 }", "E_TYPE_SYNTAX", 2, "i32.*use Int"), ("map type", "fn f(x: HashMap<Str, Int>) -> Int { 1 }", "E_TYPE_SYNTAX", 1, "no maps: use List<Entry>"),
     ("Result", "fn f(x: Int) -> Result<Int, Str> { x }", "E_TYPE", 1, r"Ok\(x\).*effects fail"), ("a field twice", "type Q {\n    a: Int,\n    b: Int,\n    a: Str,\n}", "E_FORM", 4, "'a' is declared twice.*rename"),

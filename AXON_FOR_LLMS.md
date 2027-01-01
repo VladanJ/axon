@@ -136,7 +136,7 @@ Named arguments: `clamp(x: v, lo: 0, hi: 10)`.
 - Maps and sets: use a list of records, or `List<Bool>` / `List<Int>` indexed by a number.
 - Methods and `impl`: write functions; `p.f(x)` calls `f(p, x)`.
 - `?`, `unwrap`, exceptions: a call of a function with `effects fail` passes the failure on by itself; `match try f(x) { Ok(v) => ..., Err(e) => ... }` handles it.
-- `==>`: write `!a || b`.
+- `==>`, or `=>` for "implies": write `!a || b`.
 - References, `as`, `x++`, `c ? a : b`, `while let`, `loop`, iterators.
 
 `let mut`, `struct`, `Type::Ctor`, `P { a: 1 }`, `i64`, `String`, `Vec<T>` and `&str` are read as the Axon form with a warning (`W_RUST_SYNTAX`);

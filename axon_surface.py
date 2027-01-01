@@ -35,6 +35,7 @@ MACROS = {"format": "build it with +: `\"n = \" + to_str(n)`", "println": "write
           "unreachable": "write `fail(\"message\")`, and `effects fail` in the head", "todo": "write `??`", "unimplemented": "write `??`", "matches": "write `match x { A => true, _ => false }`"}
 PATHS = {"Vec::new": "write `[]`", "String::new": "write `\"\"`", "String::from": "write the string alone", "Vec::with_capacity": "write `[]`"}
 FOUND = {"in": "write `xs.contains(x)`", "is": "write `==`", "then": "write `if c { a } else { b }`", ":": "a block is written `{ ... }`",
+         "=>": "`=>` stands after a pattern in a `match`; \"if a then b\" is `!a || b`", "implies": "\"a implies b\" is `!a || b`",
          **dict.fromkeys(("step", "by"), "`for` counts in ones: `for k in 0..n { let i = k * 2 ... }`, or use `while`")}
 ITEMS = {"machine": "write `model name { init [...]  next f  always p }`", "enum": "write `type E = A | B(value: Int)`", "impl": "write functions: `fn f(p: P)`; `p.f()` calls it", "trait": "there are no traits: pass a function, `f: Fn(Int) -> Int`", "class": "write `type P { a: Int }` and functions",
          "use": "write `import name`", "mod": "write `module name`", "from": "write `import name`", **dict.fromkeys(("const", "static", "let", "var"), "write a function without parameters: `fn limit() -> Int { 5 }`"),
@@ -442,7 +443,7 @@ class Parser:
             self.eat(":"); return ("test", name, put([], ("expr", self.expr(), ln)), ln, code, trace)
         if self.peek()[:2] == ("ID", "model") and self.peek(1)[0] == "ID": return self.model_decl()
         if self.peek()[:2] == ("ID", "impl"): self.impls += 1
-        raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln, fix=ITEMS.get(self.peek()[1]))
+        raise err(f"expected fn, type, test or module, found {self.peek()[1]!r}", ln, fix=ITEMS.get(self.peek()[1]) or self.hint())
 
     def model_decl(self):
         """`model name { init [...]  next f  always p  reaches p  ends p  limit n }` (v0.112): a test that looks at every state. `model` is a word like any other elsewhere."""
@@ -613,7 +614,7 @@ class Parser:
             elif self.at("doc"):
                 self.eat(); clauses["doc"] = self.eat(kind="STR")[1]
             else:
-                raise err(f"expected requires/ensures/fails if/effects/domain/assume/doc or '{{', found {kw[1]!r}", kw[2])
+                raise err(f"expected requires/ensures/fails if/effects/domain/assume/doc or '{{', found {kw[1]!r}", kw[2], fix=self.hint())
             self.nl()
         clauses["pub"] = pub
         body = self.block()
